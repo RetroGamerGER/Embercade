@@ -1,0 +1,373 @@
+diff -uNr a/es-app/src/EmbercadeGamelistSave.h b/es-app/src/EmbercadeGamelistSave.h
+--- a/es-app/src/EmbercadeGamelistSave.h	1970-01-01 01:00:00.000000000 +0100
++++ b/es-app/src/EmbercadeGamelistSave.h	2026-11-26 19:32:25.105631071 +0100
+@@ -0,0 +1,230 @@
++// Desktop Gamelist persistence for the pinned Linux frontend.
++#pragma once
++
++#include <pugixml/src/pugixml.hpp>
++#include <cerrno>
++#include <cstdlib>
++#include <cstring>
++#include <fcntl.h>
++#include <poll.h>
++#include <sys/file.h>
++#include <cstdio>
++#include <string>
++#include <sys/stat.h>
++#include <sys/xattr.h>
++#include <unistd.h>
++#include <vector>
++
++namespace EmbercadeGamelist
++{
++	inline std::string revision(const std::string& path)
++	{
++		struct stat info;
++		if (lstat(path.c_str(), &info) != 0)
++			return errno == ENOENT ? "absent" : "error";
++		if (!S_ISREG(info.st_mode))
++			return "error";
++		return std::to_string(info.st_dev) + ":" + std::to_string(info.st_ino) + ":" +
++			std::to_string(info.st_size) + ":" + std::to_string(info.st_ctim.tv_sec) + ":" +
++			std::to_string(info.st_ctim.tv_nsec);
++	}
++
++	class Writer : public pugi::xml_writer
++	{
++	public:
++		explicit Writer(FILE* stream) : stream(stream), ok(true) {}
++		void write(const void* data, size_t size) override
++		{
++			if (ok && size && fwrite(data, 1, size, stream) != size)
++				ok = false;
++		}
++		FILE* stream;
++		bool ok;
++	};
++
++	inline bool attributeNames(int fd, std::vector<char>& names)
++	{
++		ssize_t count = flistxattr(fd, nullptr, 0);
++		if (count < 0)
++			return errno == ENOTSUP;
++		names.resize(count);
++		return count == 0 || flistxattr(fd, names.data(), count) == count;
++	}
++
++	inline bool preserveAccess(int source, int target, const struct stat& original)
++	{
++		struct stat temporary;
++		if (fstat(target, &temporary) != 0 ||
++			((temporary.st_uid != original.st_uid || temporary.st_gid != original.st_gid) &&
++			 fchown(target, original.st_uid, original.st_gid) != 0) ||
++			fchmod(target, original.st_mode & 07777) != 0)
++			return false;
++		std::vector<char> from, to;
++		if (!attributeNames(source, from) || !attributeNames(target, to))
++			return false;
++		for (size_t i = 0; i < to.size(); i += strlen(&to[i]) + 1)
++			if (fgetxattr(source, &to[i], nullptr, 0) < 0 &&
++				(errno != ENODATA || fremovexattr(target, &to[i]) != 0))
++				return false;
++		for (size_t i = 0; i < from.size(); i += strlen(&from[i]) + 1)
++		{
++			const char* key = &from[i];
++			ssize_t size = fgetxattr(source, key, nullptr, 0);
++			if (size < 0)
++				return false;
++			std::vector<char> value(size), current(size);
++			if (fgetxattr(source, key, value.data(), size) != size)
++				return false;
++			if (fgetxattr(target, key, current.data(), size) == size && current == value)
++				continue;
++			if (fsetxattr(target, key, value.data(), size, 0) != 0)
++				return false;
++		}
++		return fstat(target, &temporary) == 0 &&
++			(temporary.st_mode & 07777) == (original.st_mode & 07777);
++	}
++
++	template<typename Write>
++	bool replace(const std::string& target, Write write, const std::string& watched = "",
++		const std::string& expected = "")
++	{
++		struct stat existing;
++		bool exists = lstat(target.c_str(), &existing) == 0;
++		if ((exists && (!S_ISREG(existing.st_mode) || access(target.c_str(), W_OK) != 0)) ||
++			(!exists && errno != ENOENT))
++			return false;
++
++		std::string pattern = target + ".tmp-XXXXXX";
++		std::vector<char> name(pattern.begin(), pattern.end());
++		name.push_back('\0');
++		int fd = mkstemp(name.data());
++		if (fd < 0)
++			return false;
++		FILE* output = fdopen(fd, "wb");
++		bool ok = false;
++		if (output)
++		{
++			int source = exists ? open(target.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC) : -1;
++			ok = write(output) && fflush(output) == 0 &&
++				(!exists || (source >= 0 && preserveAccess(source, fd, existing))) && fsync(fd) == 0;
++			if (source >= 0)
++				close(source);
++			if (fclose(output) != 0)
++				ok = false;
++		}
++		else
++			close(fd);
++		size_t slash = target.find_last_of('/');
++		std::string folder = slash == std::string::npos ? "." : target.substr(0, slash + 1);
++		int parent = open(folder.c_str(), O_RDONLY | O_DIRECTORY);
++		ok = ok && parent >= 0 && flock(parent, LOCK_EX | LOCK_NB) == 0 &&
++			(watched.empty() || (expected != "error" && revision(watched) == expected)) &&
++			rename(name.data(), target.c_str()) == 0;
++		if (parent >= 0)
++			close(parent);
++		if (ok)
++			return true;
++		unlink(name.data());
++		return false;
++	}
++
++	// The collection is mounted read-only; a host-side rename is visible on both aliases.
++	inline bool collectionTarget(const std::string& path)
++	{
++		const char* host = getenv("EMBERCADE_HOST_ROMS_ROOT");
++		return getenv("EMBERCADE_GAMELIST_QUEUE") &&
++			(path.compare(0, 15, "/userdata/roms/") == 0 ||
++			 (host && path.find(std::string(host) + "/") == 0));
++	}
++
++	inline bool commit(const std::string& path, const pugi::xml_document* doc,
++		const std::string& expected, int timeoutMs = 300000)
++	{
++		std::string queue = getenv("EMBERCADE_GAMELIST_QUEUE");
++		std::string pattern = queue + "/save-XXXXXX";
++		std::vector<char> name(pattern.begin(), pattern.end());
++		name.push_back('\0');
++		if (!mkdtemp(name.data()))
++			return false;
++		std::string directory = name.data();
++		int session = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++		if (session < 0)
++		{
++			rmdir(directory.c_str());
++			return false;
++		}
++		std::string request = directory + "/request", receipt = directory + "/receipt";
++		FILE* output = fopen(request.c_str(), "wb");
++		bool ok = false;
++		if (output)
++		{
++			Writer writer(output);
++			std::string header = (doc ? "S" : "B") + path + "\n" + expected + "\n";
++			writer.write(header.data(), header.size());
++			if (doc)
++				doc->save(writer);
++			ok = fclose(output) == 0 && writer.ok;
++		}
++		int response = -1, notify = -1;
++		if (ok && mkfifo(receipt.c_str(), 0600) == 0)
++			response = open(receipt.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
++		if (response >= 0)
++			notify = open((queue + "/notify").c_str(), O_WRONLY | O_NONBLOCK | O_CLOEXEC);
++		std::string message = directory.substr(queue.size() + 1) + "\n";
++		ok = notify >= 0 && ::write(notify, message.data(), message.size()) == (ssize_t)message.size();
++		if (notify >= 0)
++			close(notify);
++		if (ok)
++		{
++			pollfd pending = { response, POLLIN, 0 };
++			char result;
++			int status;
++			do { status = poll(&pending, 1, timeoutMs); } while (status < 0 && errno == EINTR);
++			// Serialize cancellation with the worker. An already running commit returns
++			// its final receipt; an unclaimed request is removed under this lock.
++			if (status <= 0)
++				while (flock(session, LOCK_EX) < 0 && errno == EINTR) {}
++			ok = read(response, &result, 1) == 1 && result == '1';
++		}
++		if (response >= 0)
++			close(response);
++		unlink(request.c_str());
++		unlink(receipt.c_str());
++		rmdir(directory.c_str());
++		close(session);
++		return ok;
++	}
++
++	inline bool backup(const std::string& path, const std::string& expected)
++	{
++		if (collectionTarget(path))
++			return commit(path, nullptr, expected);
++		return replace(path + ".old", [&](FILE* output) {
++			FILE* input = fopen(path.c_str(), "rb");
++			if (!input)
++				return false;
++			char buffer[16384];
++			size_t count;
++			bool ok = true;
++			while ((count = fread(buffer, 1, sizeof(buffer), input)) != 0)
++				if (fwrite(buffer, 1, count, output) != count)
++				{
++					ok = false;
++					break;
++				}
++			ok = ok && feof(input) && !ferror(input);
++			return fclose(input) == 0 && ok;
++		}, path, expected);
++	}
++
++	inline bool save(const pugi::xml_document& doc, const std::string& path, const std::string& expected)
++	{
++		if (collectionTarget(path))
++			return commit(path, &doc, expected);
++		return replace(path, [&](FILE* output) {
++			Writer writer(output);
++			doc.save(writer);
++			return writer.ok;
++		}, path, expected);
++	}
++}
+diff -uNr a/es-app/src/Gamelist.cpp b/es-app/src/Gamelist.cpp
+--- a/es-app/src/Gamelist.cpp	2026-11-26 19:24:18.036632620 +0100
++++ b/es-app/src/Gamelist.cpp	2026-11-26 19:30:51.907558805 +0100
+@@ -1,4 +1,5 @@
+ #include "Gamelist.h"
++#include "EmbercadeGamelistSave.h"
+ 
+ #include "utils/FileSystemUtil.h"
+ #include "utils/StringUtil.h"
+@@ -304,8 +305,7 @@
+ 		if (!Utils::FileSystem::exists(folder))
+ 			Utils::FileSystem::createDirectory(folder);
+ 
+-		Utils::FileSystem::removeFile(fileName);
+-		if (!doc.save_file(WINSTRINGW(fileName).c_str()))
++		if (!EmbercadeGamelist::save(doc, fileName, EmbercadeGamelist::revision(fileName)))
+ 		{
+ 			LOG(LogError) << "Error saving metadata to \"" << fileName << "\" (for system " << system->getName() << ")!";
+ 			return false;
+@@ -409,19 +409,23 @@
+ 	pugi::xml_document doc;
+ 	pugi::xml_node root;
+ 	std::string xmlReadPath = system->getGamelistPath(false);
++	const std::string revision = EmbercadeGamelist::revision(xmlReadPath);
+ 
+ 	if(Utils::FileSystem::exists(xmlReadPath))
+ 	{
+ 		//parse an existing file first
+ 		pugi::xml_parse_result result = doc.load_file(WINSTRINGW(xmlReadPath).c_str());
+ 		if(!result)
++		{
+ 			LOG(LogError) << "Error parsing XML file \"" << xmlReadPath << "\"!\n	" << result.description();
++			return;
++		}
+ 
+ 		root = doc.child("gameList");
+ 		if(!root)
+ 		{
+ 			LOG(LogError) << "Could not find <gameList> node in gamelist \"" << xmlReadPath << "\"!";
+-			root = doc.append_child("gameList");
++			return;
+ 		}
+ 	}
+ 	else //set up an empty gamelist to append to		
+@@ -471,7 +475,7 @@
+ 
+ 		LOG(LogInfo) << "Added/Updated " << numUpdated << " entities in '" << xmlReadPath << "'";
+ 
+-		if (!doc.save_file(WINSTRINGW(xmlWritePath).c_str()))
++		if (!EmbercadeGamelist::save(doc, xmlWritePath, revision))
+ 			LOG(LogError) << "Error saving gamelist.xml to \"" << xmlWritePath << "\" (for system " << system->getName() << ")!";
+ 		else
+ 			clearTemporaryGamelistRecovery(system);
+@@ -528,6 +532,7 @@
+ 	}
+ 
+ 	std::string xmlReadPath = system->getGamelistPath(false);
++	const std::string revision = EmbercadeGamelist::revision(xmlReadPath);
+ 	if (!Utils::FileSystem::exists(xmlReadPath))
+ 		return;
+ 
+@@ -615,11 +620,13 @@
+ 		std::string xmlWritePath(system->getGamelistPath(true));
+ 		Utils::FileSystem::createDirectory(Utils::FileSystem::getParent(xmlWritePath));
+ 
+-		std::string oldXml = xmlWritePath + ".old";
+-		Utils::FileSystem::removeFile(oldXml);
+-		Utils::FileSystem::copyFile(xmlWritePath, oldXml);
++		if (!EmbercadeGamelist::backup(xmlReadPath, revision))
++		{
++			LOG(LogError) << "Could not back up gamelist " << xmlReadPath;
++			return;
++		}
+ 
+-		if (!doc.save_file(WINSTRINGW(xmlWritePath).c_str()))
++		if (!EmbercadeGamelist::save(doc, xmlWritePath, revision))
+ 			LOG(LogError) << "Error saving gamelist.xml to \"" << xmlWritePath << "\" (for system " << system->getName() << ")!";
+ 		else
+ 			clearTemporaryGamelistRecovery(system);
+@@ -641,6 +648,7 @@
+ 	}
+ 
+ 	std::string xmlReadPath = system->getGamelistPath(false);
++	const std::string revision = EmbercadeGamelist::revision(xmlReadPath);
+ 	if (!Utils::FileSystem::exists(xmlReadPath))
+ 		return;
+ 
+@@ -794,6 +802,27 @@
+ 		}
+ 	}
+ 
++	if (!EmbercadeGamelist::backup(xmlReadPath, revision))
++	{
++		LOG(LogError) << "Could not back up gamelist " << xmlReadPath;
++		return;
++	}
++
++	// Now write the file
++	if (dirty)
++	{
++		// Make sure the folders leading up to this path exist (or the write will fail)
++		std::string xmlWritePath(system->getGamelistPath(true));
++		Utils::FileSystem::createDirectory(Utils::FileSystem::getParent(xmlWritePath));		
++
++		if (!EmbercadeGamelist::save(doc, xmlWritePath, revision))
++		{
++			LOG(LogError) << "Error saving gamelist.xml to \"" << xmlWritePath << "\" (for system " << system->getName() << ")!";
++			return;
++		}
++	}
++	clearTemporaryGamelistRecovery(system);
++
+ 	// Cleanup unknown files in system rom path
+ 	auto allFiles = Utils::FileSystem::getDirContent(system->getStartPath(), true);
+ 	for (auto dirFile : allFiles)
+@@ -826,23 +855,4 @@
+ 
+ 		Utils::FileSystem::removeFile(dirFile);
+ 	}
+-
+-	// Now write the file
+-	if (dirty)
+-	{
+-		// Make sure the folders leading up to this path exist (or the write will fail)
+-		std::string xmlWritePath(system->getGamelistPath(true));
+-		Utils::FileSystem::createDirectory(Utils::FileSystem::getParent(xmlWritePath));		
+-
+-		std::string oldXml = xmlWritePath + ".old";
+-		Utils::FileSystem::removeFile(oldXml);
+-		Utils::FileSystem::copyFile(xmlWritePath, oldXml);
+-
+-		if (!doc.save_file(WINSTRINGW(xmlWritePath).c_str()))
+-			LOG(LogError) << "Error saving gamelist.xml to \"" << xmlWritePath << "\" (for system " << system->getName() << ")!";
+-		else
+-			clearTemporaryGamelistRecovery(system);
+-	}
+-	else
+-		clearTemporaryGamelistRecovery(system);
+ }

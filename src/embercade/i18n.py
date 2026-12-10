@@ -5,6 +5,7 @@ import os
 
 SUPPORTED_LANGUAGES = ("de", "en")
 GERMAN = {
+    "Setup could not finish (exit {code}). Check the selected folders, permissions and free space. Completed file imports may already be present when you retry.": "Die Einrichtung konnte nicht abgeschlossen werden (Exit {code}). Prüfe die ausgewählten Ordner, Zugriffsrechte und den freien Speicherplatz. Bereits importierte Dateien können beim nächsten Versuch vorhanden sein.",
  'Pacman unavailable': 'Pacman nicht verfügbar',
  'Pacman is not available. Install host software manually or make pacman available on your Arch-based system. No packages have been installed.': 'Pacman ist nicht verfügbar. Installiere Host-Software manuell oder stelle pacman auf deinem Arch-basierten System bereit. Es wurden keine Pakete installiert.',
  'PSP and Xbox system files are optional for Embercade setup. Leave these fields empty or skip this step if you do not need these systems yet.': 'PSP- und Xbox-Systemdateien sind für die Embercade-Einrichtung optional. Lass die Felder leer oder überspringe diesen Schritt, wenn du diese Systeme noch nicht benötigst.',

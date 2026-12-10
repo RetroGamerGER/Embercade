@@ -1,0 +1,191 @@
+// The driver inserts the actual ImageDownloadHandle declaration and implementation.
+#include <FreeImage.h>
+#include <pugixml.hpp>
+#if __has_include("EmbercadeMediaPublish.h")
+#include "EmbercadeMediaPublish.h"
+#endif
+#include <algorithm>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+#include <unistd.h>
+
+using std::string;
+namespace fs = std::filesystem;
+enum class MetaDataId { Image, Video, Manual, Magazine, FanArt, BoxBack, BoxArt, Wheel, TitleShot, Map, Cartridge, Bezel };
+enum AsyncStatus { ASYNC_IN_PROGRESS, ASYNC_DONE, ASYNC_ERROR };
+struct AsyncHandle {
+    AsyncStatus mStatus = ASYNC_IN_PROGRESS;
+    virtual void update() = 0;
+    AsyncStatus status() { if (mStatus == ASYNC_IN_PROGRESS) update(); return mStatus; }
+    int getErrorCode() const { return 1; }
+    string getStatusString() const { return "transfer error"; }
+    void setStatus(AsyncStatus state) { mStatus = state; }
+    void setError(int, const string&) { mStatus = ASYNC_ERROR; }
+};
+#define LOG(level) std::cerr
+#define OVERQUOTA_RETRY_COUNT 5
+#define OVERQUOTA_RETRY_DELAY 15000
+unsigned SDL_GetTicks() { return 100; }
+namespace Utils {
+namespace FileSystem {
+bool exists(const string& path) { return fs::exists(path); }
+auto getFileSize(const string& path) { return fs::file_size(path); }
+string getParent(const string& path) { return fs::path(path).parent_path(); }
+string getExtension(const string& path) { return fs::path(path).extension(); }
+string changeExtension(const string& path, const string& extension) { return fs::path(path).replace_extension(extension); }
+bool renameFile(const string& from, const string& to) { return std::rename(from.c_str(), to.c_str()) == 0; }
+struct FileSystemCache { static void reset(const string&) {} };
+}
+namespace String {
+string toLower(string value) { std::transform(value.begin(), value.end(), value.begin(), ::tolower); return value; }
+string removeHtmlTags(const string& value) { return value; }
+bool startsWith(const string& value, const string& prefix) { return value.rfind(prefix, 0) == 0; }
+int toInteger(const string& value) { return std::stoi(value); }
+std::vector<string> split(const string&, char, bool) { return {}; }
+}
+struct Uri {
+    struct Arguments { void set(const string&, const string&) {} } arguments;
+    string url;
+    explicit Uri(const string& value): url(value) {}
+    string toString() const { return url; }
+};
+}
+
+string readBytes(const string& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    return string(std::istreambuf_iterator<char>(input), {});
+}
+struct HttpReqOptions { string outputFilename; std::vector<string> customHeaders; };
+struct HttpReq {
+    enum Status { REQ_IO_ERROR, REQ_IN_PROGRESS, REQ_429_TOOMANYREQUESTS, REQ_404_NOTFOUND, REQ_SUCCESS };
+    static int active;
+    static Status outcome;
+    static string body, mime;
+    string output;
+    bool transferred = false;
+    HttpReq(const string&, const string& output): output(output) { ++active; }
+    ~HttpReq() { --active; }
+    HttpReq(const string& url, HttpReqOptions* options): HttpReq(url, options->outputFilename) {}
+    Status status()
+    {
+        if (!transferred && outcome == REQ_SUCCESS) {
+            std::ofstream(output, std::ios::binary) << body;
+            transferred = true;
+        }
+        return outcome;
+    }
+    string getErrorMsg() { return "transport failed"; }
+    string getResponseHeader(const string& key) { return key == "Content-Type" ? mime : ""; }
+    string getUrl() { return "fixture"; }
+    int getPercent() { return 100; }
+};
+int HttpReq::active = 0;
+HttpReq::Status HttpReq::outcome = HttpReq::REQ_SUCCESS;
+string HttpReq::body, HttpReq::mime;
+bool failSave = false;
+extern "C" BOOL __real_FreeImage_Save(FREE_IMAGE_FORMAT, FIBITMAP*, const char*, int);
+extern "C" BOOL __wrap_FreeImage_Save(FREE_IMAGE_FORMAT type, FIBITMAP* image, const char* path, int flags)
+{
+    return failSave ? FALSE : __real_FreeImage_Save(type, image, path, flags);
+}
+bool resizeImage(const std::string&, int, int);
+// NATIVE_CLASS
+// NATIVE_METHODS
+
+struct Metadata {
+    void set(MetaDataId, const string&) {}
+    string getName() const { return "game"; }
+};
+struct Item { string url, format; };
+struct Game { string getMetadata(MetaDataId) { return {}; } };
+struct ScraperSearchResult { Metadata mdl; std::map<MetaDataId, Item> urls; };
+struct ScraperSearchParams { Game* game; bool overWriteMedias; };
+struct Scraper {
+    static string getSaveAsPath(Game*, MetaDataId id, const string& ext)
+    { return id == MetaDataId::Image ? "./cover" + ext : "./other" + ext; }
+};
+struct Settings {
+    static Settings* getInstance() { static Settings instance; return &instance; }
+    bool getBool(const string&) { return true; }
+    int getInt(const string&) { return 0; }
+};
+// NATIVE_RESOLVER_CLASS
+// NATIVE_RESOLVER_METHODS
+
+int checkResolver(const string& test)
+{
+    auto expected = test == "cancel" ? HttpReq::REQ_IN_PROGRESS : HttpReq::REQ_IO_ERROR;
+    HttpReq::outcome = expected;
+    Game game;
+    ScraperSearchParams params{&game, true};
+    ScraperSearchResult result;
+    result.urls[MetaDataId::Image] = {"local", ".png"};
+    result.urls[MetaDataId::Video] = {"local", ".mp4"};
+    std::ofstream("cover.png") << "previous";
+    {
+        MDResolveHandle owner(result, params);
+        if (HttpReq::active != 1) return 1;
+        if (test == "queue-error" && owner.status() != ASYNC_ERROR) return 1;
+    }
+    for (const auto& item : fs::directory_iterator("."))
+        if (item.path().filename().string().rfind(".embercade-", 0) == 0) return 1;
+    return HttpReq::active != 0 || readBytes("cover.png") != "previous";
+}
+
+int main(int argc, char** argv)
+{
+    if (argc != 2) return 2;
+    const string test = argv[1];
+    if (test == "cancel" || test == "queue-error") return checkResolver(test);
+    const bool error = test == "io" || test == "invalid" || test == "resize-failure";
+    MetaDataId kind = MetaDataId::Image;
+    string target = "./cover.png";
+    HttpReq::mime = "image/png";
+    HttpReq::body = readBytes("input.png");
+    if (test == "io") HttpReq::outcome = HttpReq::REQ_IO_ERROR;
+    if (test == "invalid") HttpReq::body = "<html>service busy</html>";
+    if (test == "resize-failure") failSave = true;
+    if (test == "mismatch") { target = "./cover.jpg"; HttpReq::mime = "image/jpeg"; }
+    if (test == "svg") { target = "./cover.svg"; HttpReq::body = "<svg xmlns='http://www.w3.org/2000/svg'/>"; }
+    if (test == "pdf") { kind = MetaDataId::Manual; target = "./manual.pdf"; HttpReq::body = readBytes("input.pdf"); }
+    if (test == "video") { kind = MetaDataId::Video; target = "./video.mp4"; HttpReq::body = readBytes("input.mp4"); }
+    const bool fresh = test == "new-media" || test == "new-exclusive";
+    const bool overwrite = test != "keep" && test != "keep-mismatch" && test != "new-exclusive";
+    if (test == "keep-mismatch") target = "./cover.jpg";
+    if (overwrite && !fresh) std::ofstream(target) << "previous";
+    if (fresh) std::ofstream("./reference") << "reference";
+    const bool resize = test == "resize-failure" || test == "resize-success";
+    ImageDownloadHandle handle("local", target, resize ? 2 : 0, resize ? 2 : 0 MEDIA_KIND_ARG);
+    if (!overwrite && !fresh) {
+        // Another ordinary scrape publishes to the actual extension during transfer.
+        std::ofstream("./cover.png") << "first completed";
+        chmod("./cover.png", 0600);
+    }
+    handle.update();
+    struct stat after{}, reference{};
+    if (fresh && (stat(target.c_str(), &after) || stat("./reference", &reference) ||
+                  after.st_mode != reference.st_mode)) return 1;
+    if (!overwrite && !fresh) return !(stat("./cover.png", &after) == 0 && (after.st_mode & 0777) == 0600 &&handle.mStatus == ASYNC_DONE &&
+                            handle.getImageFileName() == "./cover.png" &&
+                            readBytes("./cover.png") == "first completed");
+    if (error) return !(handle.mStatus == ASYNC_ERROR && readBytes(target) == "previous");
+    if (handle.mStatus != ASYNC_DONE) return 1;
+    string final = handle.getImageFileName();
+    if (test == "resize-success") {
+        auto image = FreeImage_Load(FIF_PNG, final.c_str());
+        if (!image) return 1;
+        bool ok = FreeImage_GetWidth(image) == 2 && FreeImage_GetHeight(image) == 2;
+        FreeImage_Unload(image);
+        return !ok;
+    }
+    if (test == "mismatch" && (fs::path(final).extension() != ".png" || readBytes(target) != "previous"))
+        return 1;
+    return readBytes(final) != HttpReq::body;
+}

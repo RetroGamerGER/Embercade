@@ -123,5 +123,6 @@ batocera-commit=$batocera_commit
 architecture=$architecture
 EOF
 
+(cd "$patch_root" && LC_ALL=C sha256sum -- *.patch) > "$runtime_root/launcher-patches.sha256"
 "$project_root/scripts/runtime-smoke"
 printf 'Prepared Embercade compatibility runtime: %s\n' "$runtime_root"

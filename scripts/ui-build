@@ -23,6 +23,13 @@ decoration_patch="$patch_root/0007-embercade-decoration-availability.patch"
 system_decoration_patch="$patch_root/0008-embercade-system-decoration-choices.patch"
 personal_ra_patch="$patch_root/0009-embercade-personal-web-api.patch"
 clipboard_patch="$patch_root/0010-embercade-clipboard-paste.patch"
+gamelist_patch="$patch_root/0011-embercade-gamelist-save.patch"
+media_patch="$patch_root/0012-embercade-media-publish.patch"
+theme_patch="$patch_root/0013-embercade-theme-publish.patch"
+controller_save_patch="$patch_root/0014-embercade-controller-save.patch"
+scraper_commit_patch="$patch_root/0015-embercade-scraper-media-transaction.patch"
+ui_language_patch="$patch_root/0016-embercade-interface-language.patch"
+emulator_settings_patch="$patch_root/0017-embercade-native-emulator-settings.patch"
 personal_ra_header="$patch_root/EmbercadeRetroAchievements.h"
 decoration_header="$patch_root/EmbercadeDecorationAvailability.h"
 frontend_libraries="$project_root/.work/frontend-libs"
@@ -66,6 +73,13 @@ required=(
   "$system_decoration_patch"
   "$personal_ra_patch"
   "$clipboard_patch"
+  "$gamelist_patch"
+  "$media_patch"
+  "$theme_patch"
+  "$controller_save_patch"
+  "$scraper_commit_patch"
+  "$ui_language_patch"
+  "$emulator_settings_patch"
   "$personal_ra_header"
   "$decoration_header"
 )
@@ -87,7 +101,7 @@ if [[ "$(git -C "$es_repo" cat-file -t "$es_commit" 2>/dev/null || true)" != com
 fi
 
 mkdir -p "$ui_root"
-patch_checksum="$(sha256sum "$policy_patch" "$scraper_patch" "$scraper_header" "$startup_patch" "$user_secrets_patch" "$startup_header" "$notice_patch" "$notice_header" "$polish_patch" "$decoration_patch" "$system_decoration_patch" "$decoration_header" "$personal_ra_patch" "$personal_ra_header" "$clipboard_patch" | sha256sum | awk '{print $1}')"
+patch_checksum="$(sha256sum "$policy_patch" "$scraper_patch" "$scraper_header" "$startup_patch" "$user_secrets_patch" "$startup_header" "$notice_patch" "$notice_header" "$polish_patch" "$decoration_patch" "$system_decoration_patch" "$decoration_header" "$personal_ra_patch" "$personal_ra_header" "$clipboard_patch" "$gamelist_patch" "$media_patch" "$theme_patch" "$controller_save_patch" "$scraper_commit_patch" "$ui_language_patch" "$emulator_settings_patch" | sha256sum | awk '{print $1}')"
 source_identity="$es_commit $patch_checksum"
 if [[ ! -f "$source_root/.embercade-source-commit" ]] || \
    [[ "$(<"$source_root/.embercade-source-commit")" != "$source_identity" ]]; then
@@ -110,6 +124,13 @@ if [[ ! -f "$source_root/.embercade-source-commit" ]] || \
   patch --directory "$source_root" --strip=1 --forward < "$system_decoration_patch"
   patch --directory "$source_root" --strip=1 --forward < "$personal_ra_patch"
   patch --directory "$source_root" --strip=1 --forward < "$clipboard_patch"
+  patch --directory "$source_root" --strip=1 --forward < "$gamelist_patch"
+  patch --directory "$source_root" --strip=1 --forward < "$media_patch"
+  patch --directory "$source_root" --strip=1 --forward < "$theme_patch"
+  patch --directory "$source_root" --strip=1 --forward < "$controller_save_patch"
+  patch --directory "$source_root" --strip=1 --forward < "$scraper_commit_patch"
+  patch --directory "$source_root" --strip=1 --forward < "$ui_language_patch"
+  patch --directory "$source_root" --strip=1 --forward < "$emulator_settings_patch"
   cp -- "$personal_ra_header" "$source_root/es-core/src/EmbercadeRetroAchievements.h"
   cp -- "$decoration_header" "$source_root/es-app/src/EmbercadeDecorationAvailability.h"
   cp -- "$scraper_header" "$source_root/es-core/src/EmbercadeScreenScraper.h"
@@ -126,6 +147,13 @@ fi
 
 export PATH="$deps_root/bin:$PATH"
 export LD_LIBRARY_PATH="$deps_root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+EMBERCADE_TEST_DEPS="$deps_root" \
+  python "$project_root/tests/native/check_frontend_publication.py" "$source_root"
+python "$project_root/tests/native/check_scraper_publication.py" "$source_root" "$frontend_libraries" "$deps_root"
+EMBERCADE_TEST_DEPS="$deps_root" \
+  python "$project_root/tests/native/check_controller_save.py" "$source_root"
+python "$project_root/tests/native/check_interface_language.py" "$source_root"
 
 frontend_product_label="$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$project_root/src" \
   python -c 'from embercade.version import FRONTEND_PRODUCT_LABEL; print(FRONTEND_PRODUCT_LABEL)')"
@@ -174,7 +202,7 @@ printf 'Built policy-aware Batocera EmulationStation: %s\n' \
 
 python -m embercade.frontend_build --project-root "$project_root" "${build_options[@]}" finalize
 
-# Compile the patched native translations used by game-specific launch notices.
+# Compile the translations from the same patched sources as the frontend.
 for language in de en_GB; do
   locale_dir="$ui_root/share/emulationstation/locale/$language/LC_MESSAGES"
   mkdir -p "$locale_dir"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 from dataclasses import replace
 from io import StringIO
 import json
@@ -58,7 +59,10 @@ from embercade.installer import (
     print_operations,
     uninstall_user,
 )
-from embercade.launcher import LaunchError, create_launch_plan, prepare_launch_layout, run_launch
+from embercade.emulator_settings import (
+    ProfileBusy, SettingsUnavailable, available_emulators, open_settings, profile_session,
+)
+from embercade.launcher import LaunchError, create_launch_plan, prepare_launch_layout, run_launch, system_provider
 from embercade.libretro_dry_run import (
     LibretroDryRunError,
     build_report as build_libretro_dry_run_report,
@@ -87,7 +91,7 @@ from embercade.runtime import (
     executable_config,
     load_config,
 )
-from embercade.setup_flow import SetupError, choose_source_directory, configure, interactive_setup
+from embercade.setup_flow import SetupDraft, SetupError, choose_source_directory, configure, interactive_setup
 from embercade.steam import SteamError, offer_integration
 from embercade.ui_data import build_ui_data
 from embercade.xemu import XemuRuntimeError, inspect_xemu_files, prepare_xemu_files, prepare_xemu_files_from, xemu_source_environment
@@ -157,6 +161,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"Embercade {__version__}")
     parser.add_argument("--config", type=Path, help="TOML configuration file")
     subparsers = parser.add_subparsers(dest="command")
+    preferences = subparsers.add_parser("emulator-settings", help="open an emulator's configuration window")
+    action = preferences.add_mutually_exclusive_group(required=True)
+    action.add_argument("--list", action="store_true", help="list available emulator profiles and their systems")
+    action.add_argument("--open", metavar="PROVIDER", help="open this provider with Embercade's profile")
+
     start = subparsers.add_parser("start", help="start the installed Embercade frontend")
     start.add_argument("--windowed", action="store_true", help="start ES in a desktop window")
     doctor = subparsers.add_parser("doctor", help="check Embercade setup")
@@ -453,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 purge=args.purge,
                 purge_confirmed=args.yes,
+                config_path=args.config,
             )
         except (InstallationError, OSError, ValueError) as error:
             parser.error(str(error))
@@ -478,7 +488,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     base_paths = EmbercadePaths.from_environment()
-    config_path = args.config if args.config is not None else _default_config_path(base_paths)
+    config_path = args.config
+    if config_path is None and args.command in ("launch", "emulator-settings"):
+        session_config = os.environ.get("EMBERCADE_SESSION_CONFIG")
+        if session_config:
+            config_path = Path(session_config)
+    if config_path is None:
+        config_path = _default_config_path(base_paths)
     if args.command == "wizard":
         if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
             print("Graphical setup needs an active desktop session. The terminal setup remains available: embercade setup", file=sys.stderr)
@@ -503,9 +519,10 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("--roms and --bios must be supplied together")
             if args.xemu_files_from is not None:
                 xemu_source_environment(args.xemu_files_from, os.environ)
+            draft = SetupDraft.read(config_path)
             if args.roms is not None:
                 setup_result = configure(
-                    config_path,
+                    config_path, draft=draft,
                     roms_value=args.roms,
                     bios_value=args.bios,
                     xenia_value=args.xenia_edge,
@@ -513,8 +530,8 @@ def main(argv: list[str] | None = None) -> int:
                     ppsspp_assets_value=(str(args.ppsspp_assets_from) if args.ppsspp_assets_from else None),
                 )
             else:
-                setup_result = interactive_setup(config_path, input_function=input, output=sys.stdout)
-            configured = load_config(config_path)
+                setup_result = interactive_setup(config_path, draft=draft, input_function=input, output=sys.stdout)
+            configured = tomllib.loads(draft.text)
             configured_paths = EmbercadePaths.from_environment(config=configured)
             shadps4_from = args.shadps4_from
             if args.roms is None and sys.stdin.isatty() and shadps4_from is None and "shadps4" not in emulator_provider_config(configured):
@@ -528,10 +545,10 @@ def main(argv: list[str] | None = None) -> int:
                     if executable_config(configured).get("shadps4"):
                         print("shadPS4: explicit override retained; imported copy not selected.")
                     else:
-                        configure(config_path, roms_value=str(setup_result.roms),
+                        configure(config_path, draft=draft, roms_value=str(setup_result.roms),
                                   bios_value=str(setup_result.bios),
                                   shadps4_value=str(selected), exit_hotkey=setup_result.exit_hotkey)
-                        configured = load_config(config_path)
+                        configured = tomllib.loads(draft.text)
             if args.xemu_files_from is not None:
                 prepare_xemu_files_from(configured_paths, args.xemu_files_from, os.environ)
                 print("Xemu system files: isolated working copies ready; source files unchanged.")
@@ -578,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
                         print("Xenia Edge: explicit executable override kept; the imported copy does not replace that selection.")
                     else:
                         setup_result = configure(
-                            config_path,
+                            config_path, draft=draft,
                             roms_value=str(setup_result.roms),
                             bios_value=str(setup_result.bios),
                             xenia_value=str(selected),
@@ -586,8 +603,17 @@ def main(argv: list[str] | None = None) -> int:
                         )
             else:
                 print("AppImages: no import folder selected; existing provider settings kept.")
-            configured = load_config(config_path)
+            configured = tomllib.loads(draft.text)
             configured_paths = EmbercadePaths.from_environment(config=configured)
+            if setup_result.provider_notice:
+                print("Xenia Edge: existing provider needs attention; settings kept. Run 'embercade doctor --verbose'.")
+                if args.verbose:
+                    print(f"  {setup_result.provider_notice}")
+            try:
+                assessment = _assess_host(configured_paths, configured, _project_root())
+            except ValueError as error:
+                raise SetupError(f"invalid Embercade configuration: {error}") from error
+            draft.commit(config_path)
         except (EOFError, KeyboardInterrupt, OSError, ValueError, SetupError, ManagedImportError, XemuRuntimeError) as error:
             parser.error(str(error))
         print("Configuration saved. ROM and BIOS directories are ready.")
@@ -595,20 +621,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Configuration: {setup_result.config_path}")
             print(f"ROM root: {setup_result.roms}")
             print(f"BIOS root: {setup_result.bios}")
-        if setup_result.provider_notice:
-            print("Xenia Edge: existing provider needs attention; settings kept. Run 'embercade doctor --verbose'.")
-            if args.verbose:
-                print(f"  {setup_result.provider_notice}")
-        elif setup_result.xenia_edge:
+        if setup_result.xenia_edge:
             print(f"Xenia Edge: ready" + (f" ({setup_result.xenia_edge})" if args.verbose else ""))
-        else:
+        elif not setup_result.provider_notice:
             print("Xenia Edge: optional, not configured")
         from embercade.exit_hotkey import EXIT_HOTKEYS
         print(f"Exit hotkey: {EXIT_HOTKEYS[setup_result.exit_hotkey].label}")
-        try:
-            assessment = _assess_host(configured_paths, configured, _project_root())
-        except ValueError as error:
-            parser.error(f"invalid Embercade configuration: {error}")
         print("")
         print("Checking Embercade setup...")
         missing_components = [
@@ -689,11 +707,35 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in (None, "start") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
             return main(["--config", str(config_path), "wizard"])
         parser.error(f"invalid Embercade configuration {config_path}: {error}")
-    paths = EmbercadePaths.from_environment(config=config)
+    try:
+        paths = EmbercadePaths.from_environment(config=config)
+    except ValueError as error:
+        parser.error(f"invalid Embercade configuration {config_path}: {error}")
 
     if args.command is None:
         args.command = "start"
         args.windowed = False
+
+    if args.command == "emulator-settings":
+        try:
+            if args.list:
+                for row in available_emulators(config, os.environ):
+                    print("\t".join(row))
+                return 0
+            return open_settings(args.open, paths, config, os.environ, _project_runtime(_project_root()))
+        except subprocess.CalledProcessError as error:
+            print(f"Emulator settings exited with status {error.returncode}.", file=sys.stderr)
+            return 1
+        except ProfileBusy as error:
+            print(error, file=sys.stderr)
+            return 75
+        except SettingsUnavailable as error:
+            print(error, file=sys.stderr)
+            return 69
+        except configparser.Error:
+            parser.error("The emulator's saved configuration could not be read")
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(str(error))
 
     if args.command == "host-install":
         from embercade.first_run import launcher_command
@@ -710,7 +752,7 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("installer language requires --language")
             try:
                 save_language(config_path, args.language)
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, SetupError) as error:
                 parser.error(str(error))
             return 0
         if args.action == "controller":
@@ -726,7 +768,6 @@ def main(argv: list[str] | None = None) -> int:
             plan = create_bootstrap_plan(assessment, aur_helper=AurHelper.detect())
             print(json.dumps(status_report(paths, config, assessment, plan, _project_root())))
             return 0
-        from embercade.rpcs3 import prepare_rpcs3_firmware, Rpcs3RuntimeError
         try:
             if args.action == "desktop":
                 from embercade.desktop_integration import integrate
@@ -820,6 +861,7 @@ def main(argv: list[str] | None = None) -> int:
                 layout,
                 paths,
                 config,
+                config_path=config_path,
                 frontend_arguments=("--windowed",) if args.windowed else (),
             )
         except (OSError, ProductionError, ValueError) as error:
@@ -1250,35 +1292,37 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "launch":
         project_root = _project_root()
         try:
-            prepare_launch_layout(paths, project_root)
-            if args.system == "xbox":
-                prepare_xemu_files(paths, os.environ)
-            if args.system == "ps3":
-                prepare_rpcs3_firmware(paths, config, os.environ)
-            controllers = ()
-            if not args.no_controller:
-                controllers = resolve_player_controllers(
-                    enumerate_sdl_game_controllers(),
-                    es_settings=paths.emulationstation_config / "es_settings.cfg",
-                )
-                if controllers:
-                    write_es_input_overrides(
-                        controllers,
-                        _project_runtime(project_root).share / "emulationstation" / "es_input.cfg",
-                        paths.emulationstation_config / "es_input.cfg",
+            with profile_session(paths, system_provider(args.system), editing=False):
+                prepare_launch_layout(paths, project_root)
+                if args.system == "xbox":
+                    prepare_xemu_files(paths, os.environ)
+                if args.system == "ps3":
+                    prepare_rpcs3_firmware(paths, config, os.environ)
+                controllers = ()
+                if not args.no_controller:
+                    controllers = resolve_player_controllers(
+                        enumerate_sdl_game_controllers(),
+                        es_settings=paths.emulationstation_config / "es_settings.cfg",
                     )
-            plan = create_launch_plan(
-                system=args.system,
-                rom=args.rom,
-                paths=paths,
-                runtime=_project_runtime(project_root),
-                config=config,
-                environment=os.environ,
-                dry_run=args.dry_run,
-                controllers=controllers,
-            )
-            return run_launch(plan)
+                    if controllers:
+                        write_es_input_overrides(
+                            controllers,
+                            _project_runtime(project_root).share / "emulationstation" / "es_input.cfg",
+                            paths.emulationstation_config / "es_input.cfg",
+                        )
+                plan = create_launch_plan(
+                    system=args.system,
+                    rom=args.rom,
+                    paths=paths,
+                    runtime=_project_runtime(project_root),
+                    config=config,
+                    environment=os.environ,
+                    dry_run=args.dry_run,
+                    controllers=controllers,
+                )
+                return run_launch(plan)
         except (
+            ProfileBusy,
             ControllerUnavailable,
             LaunchError,
             Pcsx2RuntimeError,

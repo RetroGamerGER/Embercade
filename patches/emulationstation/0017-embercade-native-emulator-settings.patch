@@ -1,0 +1,356 @@
+diff --git a/es-app/src/ApiSystem.cpp b/es-app/src/ApiSystem.cpp
+index fdb1c4e..bdf5f91 100644
+--- a/es-app/src/ApiSystem.cpp
++++ b/es-app/src/ApiSystem.cpp
+@@ -1,4 +1,5 @@
+ #include "ApiSystem.h"
++#include "EmbercadeEmulatorMenu.h"
+ #include "Settings.h"
+ #include "Log.h"
+ #include "HttpReq.h"
+@@ -627,6 +628,14 @@ bool ApiSystem::launchKodi(Window *window)
+ 	return exitCode == 0;
+ }
+ 
++int ApiSystem::openEmbercadeEmulator(Window* window, const std::string& id)
++{
++	launchExternalWindow_before(window);
++	const int result = EmbercadeEmulatorMenu::open(EmbercadeEmulatorMenu::launcher, id);
++	launchExternalWindow_after(window);
++	return result;
++}
++
+ bool ApiSystem::launchFileManager(Window *window) 
+ {
+ 	LOG(LogDebug) << "ApiSystem::launchFileManager";
+diff --git a/es-app/src/ApiSystem.h b/es-app/src/ApiSystem.h
+index fb4d5c7..cbed09b 100644
+--- a/es-app/src/ApiSystem.h
++++ b/es-app/src/ApiSystem.h
+@@ -222,6 +222,7 @@ public:
+ 
+     virtual bool launchKodi(Window *window);
+     bool launchFileManager(Window *window);
++    int openEmbercadeEmulator(Window* window, const std::string& id);
+ 
+ #ifdef BATOCERA
+     virtual void launchControlcenter();
+diff --git a/es-app/src/EmbercadeEmulatorMenu.h b/es-app/src/EmbercadeEmulatorMenu.h
+new file mode 100644
+index 0000000..8ca721b
+--- /dev/null
++++ b/es-app/src/EmbercadeEmulatorMenu.h
+@@ -0,0 +1,122 @@
++#pragma once
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <sstream>
++#include <string>
++#include <vector>
++
++#ifdef __linux__
++#include <cerrno>
++#include <fcntl.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <unistd.h>
++extern char** environ;
++#endif
++
++namespace EmbercadeEmulatorMenu
++{
++	struct Emulator
++	{
++		std::string id, name;
++		std::vector<std::string> systems;
++
++		bool supports(const std::string& system) const
++		{
++			return std::find(systems.begin(), systems.end(), system) != systems.end();
++		}
++	};
++
++	struct Catalog
++	{
++		bool loaded = false;
++		std::vector<Emulator> emulators;
++	};
++
++	static constexpr char launcher[] = "/app/bin/embercade";
++
++#ifdef __linux__
++	inline int waitFor(pid_t child)
++	{
++		int status;
++		pid_t result;
++		do { result = waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
++		return result == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
++	}
++
++	inline pid_t start(const char* executable, const char* const* args, int output = -1)
++	{
++		posix_spawn_file_actions_t actions;
++		if (posix_spawn_file_actions_init(&actions) != 0)
++			return -1;
++		pid_t child = -1;
++		if (output < 0 || posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) == 0)
++		{
++			if (posix_spawn(&child, executable, &actions, nullptr, const_cast<char* const*>(args), environ) != 0)
++				child = -1;
++		}
++		posix_spawn_file_actions_destroy(&actions);
++		return child;
++	}
++#endif
++
++	inline Catalog readCatalog(const char* executable)
++	{
++		Catalog catalog;
++#ifdef __linux__
++		int pipefd[2];
++		if (pipe2(pipefd, O_CLOEXEC) != 0)
++			return catalog;
++		const char* args[] = { executable, "emulator-settings", "--list", nullptr };
++		pid_t child = start(executable, args, pipefd[1]);
++		close(pipefd[1]);
++		FILE* input = fdopen(pipefd[0], "r");
++		if (!input)
++			close(pipefd[0]);
++		bool complete = false;
++		if (input)
++		{
++			char* line = nullptr;
++			size_t capacity = 0;
++			while (getline(&line, &capacity, input) >= 0)
++			{
++				std::string row(line);
++				if (!row.empty() && row.back() == '\n')
++					row.pop_back();
++				std::istringstream fields(row);
++				Emulator emulator;
++				std::string system;
++				if (!std::getline(fields, emulator.id, '\t') || emulator.id.empty() ||
++					!std::getline(fields, emulator.name, '\t') || emulator.name.empty())
++					continue;
++				while (std::getline(fields, system, ','))
++					if (!system.empty())
++						emulator.systems.push_back(system);
++				if (!emulator.systems.empty())
++					catalog.emulators.push_back(emulator);
++			}
++			complete = feof(input) && !ferror(input);
++			free(line);
++			fclose(input);
++		}
++		if (child > 0 && waitFor(child) == 0 && complete)
++			catalog.loaded = true;
++		else
++			catalog.emulators.clear();
++#endif
++		return catalog;
++	}
++
++	inline int open(const char* executable, const std::string& id)
++	{
++#ifdef __linux__
++		const char* args[] = { executable, "emulator-settings", "--open", id.c_str(), nullptr };
++		pid_t child = start(executable, args);
++		if (child > 0)
++			return waitFor(child);
++#endif
++		return -1;
++	}
++}
+diff --git a/es-app/src/guis/GuiGamelistOptions.cpp b/es-app/src/guis/GuiGamelistOptions.cpp
+index 16e6e80..f41ae9f 100644
+--- a/es-app/src/guis/GuiGamelistOptions.cpp
++++ b/es-app/src/guis/GuiGamelistOptions.cpp
+@@ -247,7 +247,7 @@ GuiGamelistOptions::GuiGamelistOptions(Window* window, IGameListView* gamelist,
+ 			auto srcSystem = file->getSourceFileData()->getSystem();
+ 			auto sysOptions = !mSystem->isGameSystem() || mSystem->isGroupSystem() ? srcSystem : mSystem;
+ 
+-			bool showSystemOptions = ApiSystem::getInstance()->isScriptingSupported(ApiSystem::GAMESETTINGS) && (sysOptions->hasFeatures() || sysOptions->hasEmulatorSelection());
++			bool showSystemOptions = ApiSystem::getInstance()->isScriptingSupported(ApiSystem::GAMESETTINGS) && (sysOptions->hasFeatures() || sysOptions->hasEmulatorSelection() || GuiMenu::hasEmbercadeEmulator(sysOptions->getName()));
+ 			if (showSystemOptions)
+ 			{
+ 				mMenu.addGroup(_("OPTIONS"));
+diff --git a/es-app/src/guis/GuiMenu.cpp b/es-app/src/guis/GuiMenu.cpp
+index 8261190..2f73b34 100644
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -1,6 +1,7 @@
+ #include "guis/GuiMenu.h"
+ #include "EmbercadeInterfaceLanguage.h"
+ #include "EmbercadeDecorationAvailability.h"
++#include "EmbercadeEmulatorMenu.h"
+ 
+ #include "components/OptionListComponent.h"
+ #include "components/SliderComponent.h"
+@@ -131,6 +132,67 @@
+ #define fake_gettext_resolution_max_1K  _("maximum 1920x1080")
+ #define fake_gettext_resolution_max_640 _("maximum 640x480")
+ 
++// Provider discovery starts only when opening settings. Browsing the gamelist
++// and rendering frames must not spawn configuration helpers.
++static const EmbercadeEmulatorMenu::Catalog& embercadeEmulators(bool refresh = false)
++{
++	static EmbercadeEmulatorMenu::Catalog catalog;
++	static bool queried = false;
++	if (refresh || !queried)
++	{
++		catalog = EmbercadeEmulatorMenu::readCatalog(EmbercadeEmulatorMenu::launcher);
++		queried = true;
++	}
++	return catalog;
++}
++
++bool GuiMenu::hasEmbercadeEmulator(const std::string& system)
++{
++	const auto& catalog = embercadeEmulators();
++	return std::any_of(catalog.emulators.begin(), catalog.emulators.end(),
++		[&system](const EmbercadeEmulatorMenu::Emulator& emulator) { return emulator.supports(system); });
++}
++
++static void launchEmbercadeEmulator(Window* window, const std::string& id)
++{
++	const int result = ApiSystem::getInstance()->openEmbercadeEmulator(window, id);
++	if (result == 0)
++		return;
++	std::string message = result == 69 ? _("This emulator is unavailable. Check its installation in Embercade.") :
++		result == 75 ? _("This emulator profile is in use. Close the other session and try again.") :
++		_("Could not open the emulator settings.");
++	window->pushGui(new GuiMsgBox(window, message));
++}
++
++static void openEmbercadeEmulators(Window* window, const std::string& system = {})
++{
++	const auto& catalog = embercadeEmulators(system.empty());
++	std::vector<EmbercadeEmulatorMenu::Emulator> choices;
++	for (const auto& emulator : catalog.emulators)
++		if (system.empty() || emulator.supports(system))
++			choices.push_back(emulator);
++
++	if (choices.empty())
++	{
++		window->pushGui(new GuiMsgBox(window, catalog.loaded
++			? _("No installed emulator offers settings here.") : _("Could not load the list of emulators.")));
++		return;
++	}
++	if (!system.empty() && choices.size() == 1)
++	{
++		launchEmbercadeEmulator(window, choices.front().id);
++		return;
++	}
++
++	auto menu = new GuiSettings(window, _("OPEN EMULATOR SETTINGS"));
++	for (const auto& emulator : choices)
++	{
++		const std::string id = emulator.id;
++		menu->addEntry(emulator.name, false, [window, id] { launchEmbercadeEmulator(window, id); });
++	}
++	window->pushGui(menu);
++}
++
+ static bool embercadePolicyEnabled(const char* capability)
+ {
+ 	const char* value = std::getenv(capability);
+@@ -143,6 +205,7 @@ static void openEmbercadeSettings(Window* window)
+ 	s->addOptionList(_("INTERFACE LANGUAGE"), _("Applies the next time you start Embercade."),
+ 		{ { _("SYSTEM DEFAULT"), "" }, { "Deutsch", "de" }, { "English (US)", "en_US" }, { "English (UK)", "en_GB" } },
+ 		Embercade::InterfaceLanguage, true, nullptr);
++	s->addEntry(_("OPEN EMULATOR SETTINGS"), true, [window] { openEmbercadeEmulators(window); });
+ 	window->pushGui(s);
+ }
+ 
+@@ -3298,7 +3361,7 @@ void GuiMenu::openGamesSettings()
+ 				if (system->hasPlatformId(PlatformIds::PLATFORM_IGNORE))
+ 					continue;
+ 
+-				if (!system->hasFeatures() && !system->hasEmulatorSelection())
++				if (!system->hasFeatures() && !system->hasEmulatorSelection() && !hasEmbercadeEmulator(system->getName()))
+ 					continue;
+ 
+ 				configuration->addEntry(system->getFullName(), true, [this, system, window] {
+@@ -4937,6 +5000,12 @@ void GuiMenu::popSpecificConfigurationGui(Window* mWindow, std::string title, st
+ 		systemConfiguration->addWithLabel(_("Emulator"), emulChoice);
+ 	}
+ 
++	if (!fileData && hasEmbercadeEmulator(systemData->getName()))
++		systemConfiguration->addEntry(_("OPEN EMULATOR SETTINGS"), true, [mWindow, systemConfiguration, systemData] {
++			systemConfiguration->save();
++			openEmbercadeEmulators(mWindow, systemData->getName());
++		});
++
+ 	auto customFeatures = systemData->getCustomFeatures(currentEmulator, currentCore);
+ 
+ 	// Screen ratio choice
+diff --git a/es-app/src/guis/GuiMenu.h b/es-app/src/guis/GuiMenu.h
+index 911f366..2650669 100644
+--- a/es-app/src/guis/GuiMenu.h
++++ b/es-app/src/guis/GuiMenu.h
+@@ -32,6 +32,7 @@ public:
+         std::vector<HelpPrompt> getHelpPrompts() override;      
+         static void openQuitMenu_static(Window *window, bool quickAccessMenu = false, bool animate = true);
+ 
++        static bool hasEmbercadeEmulator(const std::string& system);
+         static void popSystemConfigurationGui(Window* mWindow, SystemData *systemData);
+         static void popGameConfigurationGui(Window* mWindow, FileData* fileData);
+ 
+diff --git a/locale/emulationstation2.pot b/locale/emulationstation2.pot
+index 3a6f27d..a1487c9 100644
+--- a/locale/emulationstation2.pot
++++ b/locale/emulationstation2.pot
+@@ -1857,6 +1857,24 @@ msgstr ""
+ msgid "maximum 640x480"
+ msgstr ""
+ 
++msgid "OPEN EMULATOR SETTINGS"
++msgstr ""
++
++msgid "This emulator is unavailable. Check its installation in Embercade."
++msgstr ""
++
++msgid "This emulator profile is in use. Close the other session and try again."
++msgstr ""
++
++msgid "Could not open the emulator settings."
++msgstr ""
++
++msgid "No installed emulator offers settings here."
++msgstr ""
++
++msgid "Could not load the list of emulators."
++msgstr ""
++
+ msgid "MAIN MENU"
+ msgstr ""
+ 
+diff --git a/locale/lang/de/LC_MESSAGES/emulationstation2.po b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+index 81266b5..f1b0928 100644
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4110,4 +4110,22 @@ msgstr "RetroAchievements hat die Anfragen begrenzt. Warte bitte, bevor du es er
+ msgstr "Um Erfolgslisten und dein Profil hier anzuzeigen, kopiere deinen persönlichen Web-API-Schlüssel von retroachievements.org/controlpanel.php. Erfolge im Emulator funktionieren mit deiner normalen Anmeldung. Füge den Schlüssel im optionalen Feld ein; mit Zurücksetzen entfernst du ihn."
+ 
++msgid "OPEN EMULATOR SETTINGS"
++msgstr "EMULATOR-EINSTELLUNGEN ÖFFNEN"
++
++msgid "This emulator is unavailable. Check its installation in Embercade."
++msgstr "Dieser Emulator ist nicht verfügbar. Prüfe seine Installation in Embercade."
++
++msgid "This emulator profile is in use. Close the other session and try again."
++msgstr "Dieses Emulatorprofil wird bereits verwendet. Beende die andere Sitzung und versuche es erneut."
++
++msgid "Could not open the emulator settings."
++msgstr "Die Emulator-Einstellungen konnten nicht geöffnet werden."
++
++msgid "No installed emulator offers settings here."
++msgstr "Kein installierter Emulator bietet hier Einstellungen an."
++
++msgid "Could not load the list of emulators."
++msgstr "Die Liste der Emulatoren konnte nicht geladen werden."
++
+ msgid "PASTE"
+ msgstr "EINFÜGEN"

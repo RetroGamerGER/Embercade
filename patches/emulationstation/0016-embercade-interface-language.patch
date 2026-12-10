@@ -1,0 +1,130 @@
+--- a/es-core/src/LocaleES.cpp
++++ b/es-core/src/LocaleES.cpp
+@@ -35,6 +35,10 @@
+ 
+ 	clocale = setlocale(LC_CTYPE, "");
+ 	clocale = setlocale(LC_MESSAGES, "");
++	// A frontend selection can still bind its catalogs when the host names
++	// an ungenerated locale. Keep the current messages locale in that case.
++	if (!clocale && !locale.empty())
++		clocale = setlocale(LC_MESSAGES, nullptr);
+ 
+ 	if (clocale == NULL) {
+ 		return "";
+--- /dev/null
++++ b/es-app/src/EmbercadeInterfaceLanguage.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++#include "LocaleES.h"
++#include <clocale>
++#include <cstdlib>
++#include <string>
++
++namespace Embercade
++{
++constexpr char InterfaceLanguage[] = "EmbercadeInterfaceLanguage";
++
++inline void initInterfaceLanguage(const std::string& choice,
++	const char* catalogs = "/usr/share/emulationstation/locale",
++	const char* fallbackLocales = "/run/embercade-locales")
++{
++	const bool explicitChoice = choice == "de" || choice == "en_US" || choice == "en_GB";
++	if (explicitChoice)
++	{
++		// The child launcher restores its caller's LANGUAGE, including unset versus empty.
++		const char* original = std::getenv("LANGUAGE");
++		setenv("EMBERCADE_FRONTEND_PARENT_LANGUAGE", original ? ("=" + std::string(original)).c_str() : "", 1);
++	}
++	EsLocale::init(explicitChoice ? choice : "", catalogs);
++
++	// GNU gettext ignores LANGUAGE in C, POSIX and C.UTF-8. Select a non-C
++	// message locale in this process only, even on hosts with no generated locales.
++	const std::string messages = std::setlocale(LC_MESSAGES, nullptr);
++	if (explicitChoice && (messages == "C" || messages == "POSIX" || messages.compare(0, 2, "C.") == 0))
++	{
++		const char* oldPath = std::getenv("LOCPATH");
++		const bool hadPath = oldPath != nullptr;
++		const std::string savedPath = hadPath ? oldPath : "";
++		setenv("LOCPATH", fallbackLocales, 1);
++		std::setlocale(LC_MESSAGES, "en_US.UTF-8");
++		if (hadPath)
++			setenv("LOCPATH", savedPath.c_str(), 1);
++		else
++			unsetenv("LOCPATH");
++	}
++}
++}
+--- a/es-app/src/main.cpp
++++ b/es-app/src/main.cpp
+@@ -1,4 +1,5 @@
+ #include "EmbercadeStartupSplash.h"
++#include "EmbercadeInterfaceLanguage.h"
+ //EmulationStation, a graphical front-end for ROM browsing. Created by Alec "Aloshi" Lofquist.
+ //http://www.aloshi.com
+ 
+@@ -344,7 +345,10 @@
+ #if WIN32
+ 	std::locale::global(std::locale("en-US"));
+ #else
+-	if (Utils::FileSystem::exists("./locale/lang")) // for local builds
++	const char* desktopPolicy = std::getenv("EMBERCADE_DESKTOP_POLICY");
++	if (desktopPolicy != nullptr && std::string(desktopPolicy) == "1")
++		Embercade::initInterfaceLanguage(Settings::getInstance()->getString(Embercade::InterfaceLanguage));
++	else if (Utils::FileSystem::exists("./locale/lang")) // for local builds
+ 		EsLocale::init("", "./locale/lang");	
+ 	else
+ 		EsLocale::init("", "/usr/share/locale");	
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -1,4 +1,5 @@
+ #include "guis/GuiMenu.h"
++#include "EmbercadeInterfaceLanguage.h"
+ #include "EmbercadeDecorationAvailability.h"
+ 
+ #include "components/OptionListComponent.h"
+@@ -136,6 +137,15 @@
+ 	return value != nullptr && value[0] == '1' && value[1] == '\0';
+ }
+ 
++static void openEmbercadeSettings(Window* window)
++{
++	auto s = new GuiSettings(window, _("EMBERCADE SETTINGS"));
++	s->addOptionList(_("INTERFACE LANGUAGE"), _("Applies the next time you start Embercade."),
++		{ { _("SYSTEM DEFAULT"), "" }, { "Deutsch", "de" }, { "English (US)", "en_US" }, { "English (UK)", "en_GB" } },
++		Embercade::InterfaceLanguage, true, nullptr);
++	window->pushGui(s);
++}
++
+ GuiMenu::GuiMenu(Window *window, bool animate) : GuiComponent(window), mMenu(window, _("MAIN MENU").c_str())
+ {
+ 	// MAIN MENU
+@@ -217,6 +227,9 @@
+ 			(ApiSystem::getInstance()->isScriptingSupported(ApiSystem::THEBEZELPROJECT) && ApiSystem::getInstance()->isScriptingSupported(ApiSystem::DECORATIONS)) ||
+ 			ApiSystem::getInstance()->isScriptingSupported(ApiSystem::UPGRADE))
+ 			addEntry(_("UPDATES & DOWNLOADS"), true, [this] { openUpdatesSettings(); }, "iconUpdates");
++
++		if (embercadePolicyEnabled("EMBERCADE_DESKTOP_POLICY"))
++			addEntry(_("EMBERCADE SETTINGS"), true, [window] { openEmbercadeSettings(window); }, "iconSystem");
+ 
+ 		if (!embercadePolicyEnabled("EMBERCADE_HIDE_SYSTEM_SETTINGS"))
+ 			addEntry(_("SYSTEM SETTINGS").c_str(), true, [this] { openSystemSettings(); }, "iconSystem");
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -2319,4 +2319,16 @@
+ msgstr "DOWNLOAD-STATUS"
+ 
++msgid "EMBERCADE SETTINGS"
++msgstr "EMBERCADE-EINSTELLUNGEN"
++
++msgid "INTERFACE LANGUAGE"
++msgstr "SPRACHE DER OBERFLÄCHE"
++
++msgid "SYSTEM DEFAULT"
++msgstr "SYSTEMVORGABE"
++
++msgid "Applies the next time you start Embercade."
++msgstr "Wird beim nächsten Start von Embercade übernommen."
++
+ msgid "LANGUAGE"
+ msgstr "SPRACHE"

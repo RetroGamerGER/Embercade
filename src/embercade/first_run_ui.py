@@ -980,7 +980,7 @@ class Wizard:
 
     def _setup_done(self, result) -> None:
         if result.returncode:
-            self._message("Setup needs attention", self._failure(result), error=True)
+            self._message("Setup needs attention", self._t("Setup could not finish (exit {code}). Check the selected folders, permissions and free space. Completed file imports may already be present when you retry.", code=result.returncode), error=True)
             return
         try:
             self.state = read_state(self.state.config_path)

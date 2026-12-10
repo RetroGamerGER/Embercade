@@ -1,0 +1,178 @@
+--- /dev/null
++++ b/python-src/batocera-launch/batocera_launch/native_preferences.py
+@@ -0,0 +1,36 @@
++"""Native options saved by an Embercade configuration-only session."""
++
++from __future__ import annotations
++
++import json
++import os
++from pathlib import Path
++import stat
++
++
++def read_native_preferences(directory: Path) -> dict:
++    if os.environ.get('EMBERCADE_DESKTOP') != '1':
++        return {}
++    file = directory / 'embercade-native-settings.json'
++    if any(parent.is_symlink() for parent in file.parents):
++        raise ValueError('Unsafe native emulator settings path')
++    try:
++        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
++    except FileNotFoundError:
++        return {}
++    with os.fdopen(fd, encoding='utf-8') as stream:
++        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
++            raise ValueError('Unsafe native emulator settings file')
++        result = json.load(stream)
++    if not isinstance(result, dict):
++        raise ValueError('Invalid saved native emulator settings')
++    for key, value in result.items():
++        if key.startswith(('GCPad', 'Wiimote')):
++            if not isinstance(value, dict) or not all(v is None or isinstance(v, str) for v in value.values()):
++                raise ValueError('Invalid saved Dolphin controller settings')
++        elif key.startswith('port'):
++            if value is not None and not isinstance(value, str):
++                raise ValueError('Invalid saved Xbox controller settings')
++        elif type(value) is not int:
++            raise ValueError('Invalid saved emulator option')
++    return result
+--- a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
++++ b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
+@@ -10,6 +10,7 @@
+ from batocera_common.paths import CACHE, CONFIGS, ROMS, SAVES
+ from batocera_common.vulkan import get_vulkan_info
+ from batocera_launch import Command, Emulator, HotkeysContext
++from batocera_launch.native_preferences import read_native_preferences
+ 
+ from . import controllers, sysconf
+ from .paths import (
+@@ -90,7 +91,30 @@
+         (DOLPHIN_SAVES / 'StateSaves').mkdir(parents=True, exist_ok=True)
+         (DOLPHIN_SAVES / 'GameSettings').mkdir(parents=True, exist_ok=True)
+ 
++        native = read_native_preferences(DOLPHIN_CONFIG)
+         controllers.generate_controller_config(self, self.controllers, self.metadata, self.wheels, self.rom, self.guns)
++        if native and not (self.config.use_guns or self.config.use_wheels or self.config.get_bool('use_pad_profiles')):
++            for filename, prefix in [('GCPadNew.ini', 'GCPad'), ('WiimoteNew.ini', 'Wiimote')]:
++                if prefix == 'Wiimote' and self.system != 'wii':
++                    continue
++                if prefix == 'Wiimote' and self.config.get('emulatedwiimotes') not in (None, '', 'auto'):
++                    continue
++                path = DOLPHIN_CONFIG / filename
++                sections = [f'{prefix}{i}' for i in range(1, 5) if f'{prefix}{i}' in native]
++                if not sections or not path.is_file():
++                    continue
++                mappings = CaseSensitiveConfigParser(delimiters=('=',), interpolation=None, strict=False)
++                mappings.read(path, encoding='utf-8-sig')
++                for section in sections:
++                    if not mappings.has_section(section):
++                        mappings.add_section(section)
++                    for key, value in native[section].items():
++                        if value is None:
++                            mappings.remove_option(section, key)
++                        else:
++                            mappings.set(section, key, value)
++                with path.open('w', encoding='utf-8') as stream:
++                    mappings.write(stream)
+ 
+         ## [ Qt.ini ] ##
+         qt_ini = CaseSensitiveConfigParser(interpolation=None)
+@@ -132,7 +156,7 @@
+         settings.set(
+             'Core',
+             'SelectedLanguage',
+-            self.config.get_str('gamecube_language') or str(_gamecube_lang_from_environment()),
++            self.config.get_str('gamecube_language') or str(native.get('SelectedLanguage', _gamecube_lang_from_environment())),
+         )
+         settings.set('Core', 'MMU', str(self.config.get_bool('enable_mmu')))
+ 
+@@ -171,7 +195,7 @@
+             ):
+                 settings.set('Core', f'SIDevice{i}', '8')
+             else:
+-                settings.set('Core', f'SIDevice{i}', '6')
++                settings.set('Core', f'SIDevice{i}', str(native.get(f'SIDevice{i}', 6)))
+ 
+         # Triforce wheel: both ports must be GC Steering (8) for baseboard detection.
+         if self.system == 'triforce' and self.config.use_wheels and self.wheels:
+@@ -389,7 +413,7 @@
+         # Update SYSCONF
+         if DOLPHIN_SYSCONF.is_file():
+             try:
+-                sysconf.update(self.config, DOLPHIN_SYSCONF, self.resolution)
++                sysconf.update(self.config, DOLPHIN_SYSCONF, self.resolution, native.get('wii_language'))
+             except Exception:
+                 _logger.debug("couldn't update SYSCONF", exc_info=True)  # don't fail in case of SYSCONF update
+         else:
+--- a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/sysconf.py
++++ b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/sysconf.py
+@@ -118,9 +118,11 @@
+     return 1 if config.get('sensorbar_position') == '1' else 0
+ 
+ 
+-def update(config: SystemConfig, filepath: Path, game_resolution: Resolution) -> None:
++def update(config: SystemConfig, filepath: Path, game_resolution: Resolution, native_language: int | None = None) -> None:
+     wii_lang_str = config.get_str('wii_language')
+-    wii_lang = int(wii_lang_str) if wii_lang_str is not None else _wii_lang_from_environment()
++    wii_lang = _wii_lang_from_environment() if native_language is None else native_language
++    if wii_lang_str is not None:
++        wii_lang = int(wii_lang_str)
+ 
+     read_write_file(
+         filepath,
+--- a/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
++++ b/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
+@@ -11,6 +11,7 @@
+ from batocera_common.paths import CACHE, CONFIGS, SAVES
+ from batocera_common.vulkan import get_vulkan_info
+ from batocera_launch import BatoceraException, Command, Emulator, HotkeysContext
++from batocera_launch.native_preferences import read_native_preferences
+ from batocera_launch.paths import configure_emulator
+ 
+ _logger = logging.getLogger(__name__)
+@@ -102,7 +103,9 @@
+             Console={
+                 'internal_display_resolution': self.config.get_int('xenia_edge_resolution', 8),
+                 'user_country': self.config.get_int('xenia_edge_country', 103),
+-                'user_language': self.config.get_int('xenia_edge_language', 1),
++                'user_language': self.config.get_int(
++                    'xenia_edge_language', read_native_preferences(self.config_dir).get('xenia_language', 1)
++                ),
+                 'widescreen': self.config.get_bool('xenia_edge_widescreen', True),
+                 'use_50Hz_mode': guest_refresh == '50hz',
+             },
+--- a/python-src/batocera-launch/batocera_launch/emulators/xemu.py
++++ b/python-src/batocera-launch/batocera_launch/emulators/xemu.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ 
++import json
+ import logging
+ from os import environ
+ from pathlib import Path
+@@ -10,6 +11,8 @@
+ from batocera_common.paths import BIOS, CACHE, CONFIGS, SAVES, SCREENSHOTS
+ from batocera_common.vulkan import get_vulkan_info
+ from batocera_launch import Command, Emulator, HotkeysContext
++
++from batocera_launch.native_preferences import read_native_preferences
+ 
+ _logger = logging.getLogger(__name__)
+ 
+@@ -136,6 +139,15 @@
+         for nplayer, pad in enumerate(self.controllers[:4], start=1):
+             ini_config.set('input.bindings', f'port{nplayer}', f'"{pad.guid}"')
+ 
++        native = read_native_preferences(self.config_dir)
++        for port in ('port1', 'port2', 'port3', 'port4'):
++            if port in native:
++                guid = native[port]
++                if guid:
++                    ini_config.set('input.bindings', port, json.dumps(guid))
++                else:
++                    ini_config.remove_option('input.bindings', port)
++
+         # https://github.com/xemu-project/xemu/blob/master/config_spec.yml
+         network_type = self.config.get_str('xemu_networktype')
+         if network_type:

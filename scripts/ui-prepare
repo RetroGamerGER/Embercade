@@ -265,13 +265,6 @@ mkdir -p "$share_root/emulationstation/themes" "$share_root/emulationstation/loc
 ln -sfn -- \
   "$reference_bundle/usr-share-emulationstation/themes/es-theme-carbon" \
   "$share_root/emulationstation/themes/es-theme-carbon"
-for language in de en_GB; do
-  locale_dir="$share_root/emulationstation/locale/$language/LC_MESSAGES"
-  mkdir -p "$locale_dir"
-  msgfmt \
-    "$es_assets/locale/lang/$language/LC_MESSAGES/emulationstation2.po" \
-    -o "$locale_dir/emulationstation2.mo"
-done
 
 ln -sfn -- \
   "$batocera_source/package/batocera/emulationstation/batocera-emulationstation/controllers/es_input.cfg" \
@@ -288,7 +281,15 @@ ln -sfn -- \
 es_binary="$ui_root/es-source/emulationstation"
 if [[ ! -x "$es_binary" ]] || \
    [[ "$project_root/scripts/ui-build" -nt "$es_binary" ]] || \
-   [[ "$project_root/patches/emulationstation/0001-embercade-desktop-policy.patch" -nt "$es_binary" ]]; then
+   [[ -n "$(find "$project_root/patches/emulationstation" -name '*.patch' -newer "$es_binary" -print -quit)" ]]; then
   "$project_root/scripts/ui-build"
+else
+  # Refreshing the development UI must retain the installed binary's translations.
+  for language in de en_GB; do
+    locale_dir="$share_root/emulationstation/locale/$language/LC_MESSAGES"
+    mkdir -p "$locale_dir"
+    msgfmt "$ui_root/es-source/locale/lang/$language/LC_MESSAGES/emulationstation2.po" \
+      -o "$locale_dir/emulationstation2.mo"
+  done
 fi
 printf 'Prepared pinned Batocera UI data: %s\n' "$share_root"

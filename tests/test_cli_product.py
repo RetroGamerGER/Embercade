@@ -210,6 +210,8 @@ class ProductCliTests(unittest.TestCase):
     def test_explicit_override_not_silently_replaced_by_import(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
+            collection = root / "collection"
+            collection.mkdir()
             home, source = root / "home", root / "source"
             source.mkdir()
             incoming = source / "renamed.AppImage"
@@ -226,7 +228,7 @@ class ProductCliTests(unittest.TestCase):
                 patch.dict(os.environ, {"HOME": str(home), "PATH": ""}, clear=True),
                 redirect_stdout(output),
             ):
-                self.assertEqual(main(["setup", "--roms", directory, "--bios", directory,
+                self.assertEqual(main(["setup", "--roms", str(collection), "--bios", str(collection),
                                        "--providers-from", str(source)]), 0)
             self.assertEqual(tomllib.loads(config.read_text())["executables"]["xenia-edge"], str(override))
             self.assertIn("override kept", output.getvalue())

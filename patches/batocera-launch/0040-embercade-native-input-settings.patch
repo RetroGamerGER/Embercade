@@ -1,0 +1,66 @@
+--- a/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
++++ b/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
+@@ -868,6 +868,20 @@
+                 pcsx2_ini_config.set(pad_num, 'LargeMotor', sdl_num + '/LargeMotor')
+                 pcsx2_ini_config.set(pad_num, 'SmallMotor', sdl_num + '/SmallMotor')
+ 
++        # Keep explicit native mappings after generating live device defaults.
++        if environ.get('EMBERCADE_DESKTOP') == '1':
++            native_inputs = config_file_name.parent / 'embercade-native-pads.ini'
++            if native_inputs.is_file() and not native_inputs.is_symlink():
++                saved = CaseSensitiveConfigParser(interpolation=None)
++                saved.read(native_inputs)
++                for slot in range(1, 9):
++                    section = f'Pad{slot}'
++                    if saved.has_section(section):
++                        if not pcsx2_ini_config.has_section(section):
++                            pcsx2_ini_config.add_section(section)
++                        for key, value in saved.items(section):
++                            pcsx2_ini_config.set(section, key, value)
++
+         ## [GameList]
+         if not pcsx2_ini_config.has_section('GameList'):
+             pcsx2_ini_config.add_section('GameList')
+--- a/python-src/batocera-launch-rpcs3/batocera_launch_rpcs3/controllers.py
++++ b/python-src/batocera-launch-rpcs3/batocera_launch_rpcs3/controllers.py
+@@ -1,8 +1,11 @@
+ from __future__ import annotations
+ 
++import json
+ import logging
++from os import environ
+ from typing import TYPE_CHECKING, Any, Final
+ 
++from batocera_common.dict import merge
+ from batocera_common.yaml import safe_dump_yaml12
+ 
+ if TYPE_CHECKING:
+@@ -638,4 +641,12 @@
+                 'Buddy Device': '',
+             }
+ 
++    # Generated defaults follow the live controllers. Only mappings edited in
++    # the native settings UI override those defaults; arcade keyboard is separate.
++    if environ.get('EMBERCADE_DESKTOP') == '1':
++        native_inputs = input_dir / 'embercade-native-pads.json'
++        if native_inputs.is_file() and not native_inputs.is_symlink():
++            manual = json.loads(native_inputs.read_text(encoding='utf-8'))
++            merge(controllers_config, manual)
++
+     safe_dump_yaml12(controllers_config, input_dir / 'Default.yml')
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
+@@ -326,6 +326,13 @@
+ 
+         configToAppend: list[Path] = []
+ 
++        # Base preferences saved in RetroArch's isolated menu. Per-system and
++        # per-game overrides, followed by the managed overlay, retain priority.
++        if os.environ.get('EMBERCADE_DESKTOP') == '1':
++            native_inputs = RETROARCH_CONFIG / 'embercade-native-inputs.cfg'
++            if native_inputs.is_file() and not native_inputs.is_symlink():
++                configToAppend.append(native_inputs)
++
+         # Custom configs - per core
+         customCfg = RETROARCH_CONFIG / f"{system.name}.cfg"
+         if customCfg.is_file():

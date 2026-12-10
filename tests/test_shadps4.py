@@ -136,17 +136,19 @@ class Shadps4Tests(unittest.TestCase):
     @patch("embercade.imports._provider_metadata", return_value=IDENTITY)
     def test_wizard_cli_share_backend_and_existing_selection_survives(self, _metadata):
         with TemporaryDirectory() as directory:
+            collection = Path(directory) / "collection"
+            collection.mkdir()
             root = Path(directory)
             provider = fixture(root / "Source with spaces.AppImage")
-            args = setup_arguments(root / "config", roms=directory, bios=directory,
+            args = setup_arguments(root / "config", roms=str(collection), bios=str(collection),
                                    exit_hotkey="back-start", shadps4_from=str(provider))
             self.assertEqual(args[args.index("--shadps4-from") + 1], str(provider))
-            self.assertNotIn("--shadps4-from", setup_arguments(root / "config", roms=directory, bios=directory, exit_hotkey="back-start"))
+            self.assertNotIn("--shadps4-from", setup_arguments(root / "config", roms=str(collection), bios=str(collection), exit_hotkey="back-start"))
             managed, = imports.import_providers(provider, root / ".local/share/embercade", provider="shadps4").imported_paths
-            configure(root / "config", roms_value=directory, bios_value=directory, shadps4_value=str(managed), environment={"HOME": directory, "PATH": ""})
+            configure(root / "config", roms_value=str(collection), bios_value=str(collection), shadps4_value=str(managed), environment={"HOME": directory, "PATH": ""})
             original = (root / "config").read_bytes()
             self.assertEqual(read_state(root / "config", {"HOME": directory, "PATH": ""}).shadps4, str(managed))
-            configure(root / "config", roms_value=directory, bios_value=directory, environment={"HOME": directory, "PATH": ""})
+            configure(root / "config", roms_value=str(collection), bios_value=str(collection), environment={"HOME": directory, "PATH": ""})
             self.assertEqual((root / "config").read_bytes(), original)
 
     def test_wizard_back_forward_preserves_unsubmitted_appimage(self):

@@ -18,3 +18,6 @@ resized, converted or substituted with the previous captured bezel collection.
 License: https://creativecommons.org/licenses/by-nc-sa/4.0/
 The full CC BY-NC-SA 4.0 text accompanies this notice. Original file-level
 exceptions/credits remain part of the collection, not a blanket new grant.
+
+The public package omits the Amiga 1200 and Amiga CD32 unglazed frames,
+their corresponding layouts and aliases. The standard fallback remains available.

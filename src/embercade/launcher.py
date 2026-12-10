@@ -86,10 +86,21 @@ SIMPLE_LIBRETRO_SYSTEMS = frozenset(
         "zx81", "zxspectrum",
     }
 )
-STANDALONE_LAUNCH_SYSTEMS = frozenset(
-    {"gamecube", "ps2", "ps3", "ps4", "wii", "xbox", "xbox360"}
-)
+_STANDALONE_PROVIDERS = {
+    "gamecube": "dolphin", "wii": "dolphin", "ps2": "pcsx2", "ps3": "rpcs3",
+    "ps4": "shadps4", "xbox": "xemu", "xbox360": "xenia-edge",
+}
+STANDALONE_LAUNCH_SYSTEMS = frozenset(_STANDALONE_PROVIDERS)
 SUPPORTED_LAUNCH_SYSTEMS = SIMPLE_LIBRETRO_SYSTEMS | STANDALONE_LAUNCH_SYSTEMS
+
+
+def system_provider(system: str) -> str:
+    if system in SIMPLE_LIBRETRO_SYSTEMS:
+        return "retroarch"
+    try:
+        return _STANDALONE_PROVIDERS[system]
+    except KeyError:
+        raise LaunchError(f"Embercade has no implemented launch path for system '{system}'") from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +224,42 @@ def prepare_launch_layout(paths: EmbercadePaths, project_root: Path) -> None:
         shutil.copyfile(source, es_settings)
 
 
+def emulator_environment(paths: EmbercadePaths, source_env: Mapping[str, str]) -> dict[str, str]:
+    """Keep desktop sockets reachable when switching to the emulator XDG roots."""
+    launch_env = dict(source_env)
+    launch_env.pop("PYTHONPATH", None)
+    host_runtime_dir = launch_env.get("XDG_RUNTIME_DIR")
+    if host_runtime_dir and Path(host_runtime_dir).is_absolute():
+        launch_env.setdefault("EMBERCADE_HOST_SESSION_RUNTIME_ROOT", host_runtime_dir)
+    if wayland_display := launch_env.get("WAYLAND_DISPLAY"):
+        wayland_socket = Path(wayland_display)
+        if not wayland_socket.is_absolute():
+            if not host_runtime_dir:
+                raise LaunchError("WAYLAND_DISPLAY requires the host XDG_RUNTIME_DIR")
+            wayland_socket = Path(host_runtime_dir) / wayland_socket
+        if not wayland_socket.is_socket():
+            raise LaunchError(f"Desktop Wayland socket is unavailable: {wayland_socket}")
+        launch_env["WAYLAND_DISPLAY"] = str(wayland_socket)
+    if not launch_env.get("PULSE_SERVER") and host_runtime_dir:
+        pulse_socket = Path(host_runtime_dir) / "pulse" / "native"
+        if not pulse_socket.is_socket():
+            raise LaunchError(f"Desktop PulseAudio compatibility socket is unavailable: {pulse_socket}")
+        launch_env["PULSE_SERVER"] = f"unix:{pulse_socket}"
+    launch_env.update(
+        {
+            "PYTHONNOUSERSITE": "1",
+            "XDG_CONFIG_HOME": str(paths.config),
+            "XDG_DATA_HOME": str(paths.data),
+            "XDG_CACHE_HOME": str(paths.cache),
+            "XDG_STATE_HOME": str(paths.state),
+            "XDG_RUNTIME_DIR": str(paths.runtime),
+            "EMBERCADE_DESKTOP": "1",
+            "SDL_JOYSTICK_HIDAPI_WII": "0",
+        }
+    )
+    return launch_env
+
+
 def create_launch_plan(
     *,
     system: str,
@@ -266,15 +313,7 @@ def create_launch_plan(
         providers=emulator_provider_config(config),
         environment=source_env,
     )
-    executable_name = {
-        "gamecube": "dolphin",
-        "ps2": "pcsx2",
-        "ps3": "rpcs3",
-        "ps4": "shadps4",
-        "wii": "dolphin",
-        "xbox": "xemu",
-        "xbox360": "xenia-edge",
-    }.get(system, "retroarch")
+    executable_name = system_provider(system)
     try:
         executable_resolution = resolver.resolve(executable_name)
         executable = executable_resolution.path
@@ -302,15 +341,7 @@ def create_launch_plan(
     core_name: str | None = None
     core_dir = Path("/usr/lib/libretro")
     libretro_share = _configured_path(config, "share", runtime.share / "libretro")
-    effective_emulator = {
-        "gamecube": "dolphin",
-        "ps2": "pcsx2",
-        "ps3": "rpcs3",
-        "ps4": "shadps4",
-        "wii": "dolphin",
-        "xbox": "xemu",
-        "xbox360": "xenia-edge",
-    }.get(system)
+    effective_emulator = executable_name
     if system in SIMPLE_LIBRETRO_SYSTEMS:
         try:
             choice = batocera_choice or resolve_system_choice(
@@ -370,37 +401,12 @@ def create_launch_plan(
             resources.validate()
     except ResourceError as error:
         raise LaunchError(str(error)) from error
-    launch_env = dict(source_env)
-    launch_env.pop("PYTHONPATH", None)
-    host_runtime_dir = launch_env.get("XDG_RUNTIME_DIR")
-    if host_runtime_dir and Path(host_runtime_dir).is_absolute():
-        launch_env.setdefault("EMBERCADE_HOST_SESSION_RUNTIME_ROOT", host_runtime_dir)
+    launch_env = emulator_environment(paths, source_env)
+    host_runtime_dir = source_env.get("XDG_RUNTIME_DIR")
     if system in {"ps2", "xbox", "gamecube", "wii"} and host_runtime_dir:
         launch_env["EMBERCADE_DECORATION_SESSION_RUNTIME"] = host_runtime_dir
-    if wayland_display := launch_env.get("WAYLAND_DISPLAY"):
-        wayland_socket = Path(wayland_display)
-        if not wayland_socket.is_absolute():
-            if not host_runtime_dir:
-                raise LaunchError("WAYLAND_DISPLAY requires the host XDG_RUNTIME_DIR")
-            wayland_socket = Path(host_runtime_dir) / wayland_socket
-        if not wayland_socket.is_socket():
-            raise LaunchError(f"Desktop Wayland socket is unavailable: {wayland_socket}")
-        launch_env["WAYLAND_DISPLAY"] = str(wayland_socket)
-    if not launch_env.get("PULSE_SERVER") and host_runtime_dir:
-        pulse_socket = Path(host_runtime_dir) / "pulse" / "native"
-        if not pulse_socket.is_socket():
-            raise LaunchError(f"Desktop PulseAudio compatibility socket is unavailable: {pulse_socket}")
-        launch_env["PULSE_SERVER"] = f"unix:{pulse_socket}"
     launch_env.update(
         {
-            "PYTHONNOUSERSITE": "1",
-            "XDG_CONFIG_HOME": str(paths.config),
-            "XDG_DATA_HOME": str(paths.data),
-            "XDG_CACHE_HOME": str(paths.cache),
-            "XDG_STATE_HOME": str(paths.state),
-            "XDG_RUNTIME_DIR": str(paths.runtime),
-            "EMBERCADE_DESKTOP": "1",
-            "SDL_JOYSTICK_HIDAPI_WII": "0",
             "EMBERCADE_EXIT_HOTKEY": resolve_exit_hotkey(config).key,
             "EMBERCADE_DISPLAY_WIDTH": str(display_resolution.width),
             "EMBERCADE_DISPLAY_HEIGHT": str(display_resolution.height),

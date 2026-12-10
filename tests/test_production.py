@@ -16,6 +16,7 @@ from embercade.production import (
     ProductionError,
     ProductionLayout,
     _frontend_splash_arguments,
+    _nvidia_graphics_mounts,
     _prepare_compatibility_root,
     _optional_host_sources,
     _runtime_mounts,
@@ -35,6 +36,19 @@ from embercade.version import FRONTEND_PRODUCT_LABEL
 
 
 class ProductionTests(unittest.TestCase):
+    def test_nvidia_mounts_only_graphics_character_devices(self):
+        with TemporaryDirectory() as directory:
+            dev = Path(directory)
+            self.assertEqual(_nvidia_graphics_mounts(dev), [])
+            for name in ("nvidia0", "nvidiactl", "nvidia-modeset", "nvidia-uvm", "nvidia1"):
+                (dev / name).touch()
+            (dev / "nvidia2").symlink_to("nvidia0")
+            with patch.object(Path, "is_char_device", lambda path: path.name != "nvidia1"):
+                mounts = _nvidia_graphics_mounts(dev)
+            expected = ["nvidia-modeset", "nvidia0", "nvidiactl"]
+            self.assertEqual(mounts, [arg for name in expected
+                                      for arg in ("--dev-bind", str(dev / name), str(dev / name))])
+
     def test_optional_host_xemu_mount_does_not_require_eeprom(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -286,10 +300,13 @@ else:
                     "--dev-bind", "/dev/hidraw42", "/dev/hidraw42")),
                 patch("embercade.production.Path.is_dir", return_value=True),
             ):
+                selected_config = root / "custom frontend profile.toml"
+                selected_config.write_text("[executables]\n")
                 command = production_command(
                     layout,
                     paths,
                     {"paths": {"roms": str(roms), "bios": str(bios)}},
+                    config_path=selected_config,
                     environment={
                         "PATH": "/usr/bin",
                         "HOME": str(root / "home"),
@@ -301,6 +318,12 @@ else:
                 )
 
             joined = "\n".join(command)
+            mounts = tuple(zip(command, command[1:], command[2:]))
+            self.assertIn(("--ro-bind", str(selected_config), "/run/embercade-selected-config.toml"), mounts)
+            self.assertIn(("--ro-bind-try", "/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES",
+                           "/run/embercade-locales/en_US.UTF-8/LC_MESSAGES/SYS_LC_MESSAGES"), mounts)
+            self.assertIn(("--unsetenv", "EMBERCADE_FRONTEND_PARENT_LANGUAGE"), zip(command, command[1:]))
+            self.assertIn(("--setenv", "EMBERCADE_SESSION_CONFIG", "/run/embercade-selected-config.toml"), mounts)
             self.assertIn("/app/share/embercade/frontend/emulationstation", command)
             self.assertIn("/app/share/embercade/runtime", command)
             self.assertIn("/userdata/system/xdg/config", command)

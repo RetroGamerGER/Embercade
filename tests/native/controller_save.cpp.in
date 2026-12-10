@@ -1,0 +1,107 @@
+// The actual InputManager method and GuiInputConfig OK callback are inserted by the runner.
+#include <pugixml/src/pugixml.hpp>
+#include <cassert>
+#include <cerrno>
+#include <cstring>
+#include <iostream>
+#include <fstream>
+#include <functional>
+#include <filesystem>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
+#if __has_include("EmbercadeControllerSave.h")
+#include "EmbercadeControllerSave.h"
+#endif
+#define WINSTRINGW(s) (s)
+#define LOG(x) std::cerr
+#define _(s) (s)
+namespace Utils { namespace FileSystem { using std::filesystem::exists; } }
+struct Scripting { static inline int events = 0; static void fireEvent(const char*) { ++events; } };
+struct InputConfig {
+    std::string name;
+    std::string getDeviceGUIDString() { return name; }
+    std::string getDeviceName() { return name; }
+    void writeToXML(pugi::xml_node& parent) {
+        auto node = parent.append_child("inputConfig");
+        node.append_attribute("deviceGUID") = name.c_str();
+        node.append_attribute("deviceName") = name.c_str();
+    }
+};
+struct InputManager {
+    bool initialized() { return true; }
+    std::string getConfigPath() { return "./es_input.cfg"; }
+    std::string getTemporaryConfigPath() { return "./es_last_input.cfg"; }
+    void doOnFinish() {}
+    void loadInputConfig(InputConfig*) {}
+    static InputManager* getInstance() { static InputManager singleton; return &singleton; }
+    RETURN_TYPE writeDeviceConfig(InputConfig*);
+};
+// NATIVE_METHOD
+struct Window;
+struct GuiMsgBox { GuiMsgBox(Window*, const char*) {} };
+struct Window { bool error = false; void pushGui(GuiMsgBox* box) { error = true; delete box; } };
+struct Dialog {
+    Window* mWindow;
+    InputConfig* mTargetConfig;
+    void submit(std::function<void()> okCallback) {
+        std::function<void()> okFunction = // GUI_CALLBACK
+        okFunction();
+    }
+};
+std::string readFile(const char* name) {
+    std::ifstream input(name);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+static bool rejectSync;
+extern "C" int __real_fsync(int);
+extern "C" int __wrap_fsync(int fd) {
+    if (rejectSync) { errno = EIO; return -1; }
+    return __real_fsync(fd);
+}
+int main(int argc, char** argv) {
+    std::string which = argv[1];
+    const char* path = "es_input.cfg";
+    const std::string previous = which == "malformed" ? "<inputList>" :
+        "<inputList><inputConfig deviceName='Existing'/></inputList>";
+    if (which != "permissions" && which != "readonly")
+        std::ofstream(path) << previous;
+    const auto original = readFile(path);
+    if (which == "sidecar") std::filesystem::create_directory("es_last_input.cfg");
+    rejectSync = which == "ioerror";
+    Window window;
+    InputConfig mapping{"New"};
+    bool completed = false;
+    auto dialog = new Dialog{&window, &mapping};
+    if (which == "concurrent") {
+        int fd = open(".", O_RDONLY | O_DIRECTORY);
+        assert(fd >= 0 && flock(fd, LOCK_EX) == 0);
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) {
+            close(fd);
+            dialog->submit([&] { completed = true; });
+            _exit(completed ? 0 : 1);
+        }
+        usleep(150000);
+        std::ofstream(path) << "<inputList><inputConfig deviceName='Peer'/></inputList>";
+        close(fd);
+        int status;
+        assert(waitpid(child, &status, 0) == child && status == 0);
+        auto data = readFile(path);
+        assert(data.find("New") != data.npos && data.find("Peer") != data.npos);
+        delete dialog;
+    } else {
+        dialog->submit([&] { completed = true; });
+        if (which == "merge" || which == "permissions") {
+            assert(completed && !window.error && Scripting::events == 2);
+            if (which == "merge") assert(readFile(path).find("Existing") != std::string::npos);
+            assert(readFile(path).find("New") != std::string::npos);
+        } else {
+            assert(!completed && window.error && Scripting::events == 0);
+            assert(readFile(path) == original);
+            delete dialog;
+        }
+    }
+}

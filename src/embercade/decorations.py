@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,29 @@ FALLBACK = "default_unglazed"
 
 class DecorationResourceError(RuntimeError):
     pass
+
+
+# These two upstream frames are excluded from distribution. Check content
+# identity so duplicate files and links to the frames cannot survive staging.
+EXCLUDED_FRAMES = {
+    315236: "9dc12ee13d9e4f2c883d1b1824d875cf494fcca7b86716d438bbcd564a415429",
+    200096: "7a6399838b277d8657ec67a89d61b23d39a10293854d85974997c47590e985a6",
+}
+
+
+def exclude_frames(root: Path) -> list[str]:
+    removed = set()
+    for image in root.rglob("*.png"):
+        if not image.is_file():
+            continue
+        expected = EXCLUDED_FRAMES.get(image.stat().st_size)
+        if expected:
+            with image.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() == expected:
+                    removed.update((image, image.with_suffix(".info")))
+    for path in removed:
+        path.unlink(missing_ok=True)
+    return sorted(path.relative_to(root).as_posix() for path in removed)
 
 
 def prepare_collection(source: Path, destination: Path, lock_path: Path) -> dict:
@@ -92,11 +116,13 @@ def prepare_collection(source: Path, destination: Path, lock_path: Path) -> dict
     (destination / "animated" / ".embercade-unavailable").write_text(
         "Animated decoration playback is not implemented by this renderer.\n"
     )
+    removed = exclude_frames(destination)
     report = validate_collection(destination)
+    report["excluded_frame_entries"] = removed
     report.update(commit=lock["commit"], repository=lock["repository"],
                   license_decision=lock["distribution_decision"],
-                  legacy_selection={"consoles": FALLBACK}, normalized_text_aliases=sorted(aliases),
-                  same_system_fallback_links=sorted(fallbacks))
+                  legacy_selection={"consoles": FALLBACK}, normalized_text_aliases=sorted(set(aliases) - set(removed)),
+                  same_system_fallback_links=sorted(set(fallbacks) - set(removed)))
     (destination / "embercade-collection.json").write_text(json.dumps(report, indent=2) + "\n")
     shutil.copy2(lock_path, destination / "embercade-decorations.lock")
     return report

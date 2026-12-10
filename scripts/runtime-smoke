@@ -12,6 +12,13 @@ if [[ ! -x "$runtime_python" || ! -x "$launcher" || ! -f "$batocera_license" ]];
   exit 1
 fi
 
+# Staging may reuse this build. Accept it only with its original generator patches.
+if ! (cd "$project_root/patches/batocera-launch" && LC_ALL=C sha256sum -- *.patch) | \
+     cmp --silent - "$runtime_root/launcher-patches.sha256"; then
+  printf 'Runtime launcher patches changed. Run scripts/runtime-prepare.\n' >&2
+  exit 1
+fi
+
 export HOME="$runtime_root/home"
 export PYTHONNOUSERSITE=1
 unset PYTHONPATH || true

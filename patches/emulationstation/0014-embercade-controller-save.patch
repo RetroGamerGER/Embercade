@@ -1,0 +1,274 @@
+diff -uNr '--exclude=external' a/es-core/src/EmbercadeControllerSave.h b/es-core/src/EmbercadeControllerSave.h
+--- a/es-core/src/EmbercadeControllerSave.h	1970-01-01 01:00:00.000000000 +0100
++++ b/es-core/src/EmbercadeControllerSave.h	2026-11-26 19:32:10.413571233 +0100
+@@ -0,0 +1,106 @@
++// Linux desktop controller profiles. Both Embercade writers lock the parent directory.
++#pragma once
++#include <pugixml/src/pugixml.hpp>
++#include <cerrno>
++#include <cstdio>
++#include <fcntl.h>
++#include <string>
++#include <vector>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <sys/xattr.h>
++#include <unistd.h>
++
++namespace EmbercadeController
++{
++class DirectoryLock
++{
++public:
++    explicit DirectoryLock(const std::string& path) {
++        fd = open(path.substr(0, path.find_last_of('/')).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++        locked = fd >= 0 && flock(fd, LOCK_EX) == 0;
++    }
++    ~DirectoryLock() { if (fd >= 0) close(fd); }
++    bool locked;
++private:
++    int fd;
++};
++
++inline bool copyPermissions(int source, int output, const struct stat& before)
++{
++    struct stat staged;
++    if (fstat(output, &staged) != 0 ||
++        ((before.st_uid != staged.st_uid || before.st_gid != staged.st_gid) &&
++         fchown(output, before.st_uid, before.st_gid) != 0) ||
++        fchmod(output, before.st_mode & 07777) != 0)
++        return false;
++    const char* key = "system.posix_acl_access";
++    ssize_t size = fgetxattr(source, key, nullptr, 0);
++    if (size < 0) {
++        if (errno == ENOTSUP) return true;
++        if (errno != ENODATA) return false;
++        return fremovexattr(output, key) == 0 || errno == ENODATA || errno == ENOTSUP;
++    }
++    std::vector<char> acl(size);
++    return fgetxattr(source, key, acl.data(), acl.size()) == size &&
++        fsetxattr(output, key, acl.data(), acl.size(), 0) == 0;
++}
++
++class Output : public pugi::xml_writer
++{
++public:
++    explicit Output(const std::string& target) : path(target) {}
++    ~Output() {
++        if (fd >= 0) close(fd);
++        if (source >= 0) close(source);
++        if (!temporary.empty()) unlink(temporary.c_str());
++    }
++
++    bool inspect() {
++        source = open(path.c_str(), O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
++        if (source < 0) return errno == ENOENT;
++        return fstat(source, &previous) == 0 && S_ISREG(previous.st_mode);
++    }
++
++    bool exists() const { return source >= 0; }
++
++    void write(const void* data, size_t size) override {
++        const char* bytes = static_cast<const char*>(data);
++        while (ok && size > 0) {
++            ssize_t n = ::write(fd, bytes, size);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) { ok = false; break; }
++            bytes += n;
++            size -= n;
++        }
++    }
++
++    bool stage(const pugi::xml_document& doc) {
++        std::string pattern = path + ".tmp-XXXXXX";
++        std::vector<char> name(pattern.begin(), pattern.end());
++        name.push_back(0);
++        fd = mkstemp(name.data());
++        if (fd < 0) return false;
++        temporary = name.data();
++        doc.save(*this);
++        return ok && (!exists() || copyPermissions(source, fd, previous)) && fsync(fd) == 0;
++    }
++
++    bool publish() {
++        if (!exists()) return link(temporary.c_str(), path.c_str()) == 0;
++        struct stat now;
++        if (lstat(path.c_str(), &now) != 0 || now.st_dev != previous.st_dev ||
++            now.st_ino != previous.st_ino || now.st_ctim.tv_sec != previous.st_ctim.tv_sec ||
++            now.st_ctim.tv_nsec != previous.st_ctim.tv_nsec)
++            return false;
++        if (rename(temporary.c_str(), path.c_str()) != 0) return false;
++        temporary.clear();
++        return true;
++    }
++private:
++    std::string path, temporary;
++    int fd = -1, source = -1;
++    struct stat previous{};
++    bool ok = true;
++};
++}
+diff -uNr '--exclude=external' a/es-core/src/InputManager.cpp b/es-core/src/InputManager.cpp
+--- a/es-core/src/InputManager.cpp	2026-11-26 19:32:10.406571216 +0100
++++ b/es-core/src/InputManager.cpp	2026-11-26 19:32:10.424659558 +0100
+@@ -1,4 +1,5 @@
+ #include "InputManager.h"
++#include "EmbercadeControllerSave.h"
+ 
+ #include "utils/FileSystemUtil.h"
+ #include "CECInput.h"
+@@ -599,7 +600,8 @@
+ 
+ 			if (!mappingString.empty() && loadFromSdlMapping(mInputConfigs[joyId], mappingString))
+ 			{
+-				InputManager::getInstance()->writeDeviceConfig(mInputConfigs[joyId]);
++				if (!InputManager::getInstance()->writeDeviceConfig(mInputConfigs[joyId]))
++					LOG(LogError) << "Could not save controller configuration";
+ 				LOG(LogInfo) << "Creating joystick from SDL Game Controller mapping " << deviceName << " (GUID: " << guid << ", instance ID: " << joyId << ", device index: " << idx << ", device path : " << devicePath << ").";
+ 			}
+ 			else
+@@ -1167,67 +1169,48 @@
+ #endif
+ }
+ 
+-void InputManager::writeDeviceConfig(InputConfig* config)
++bool InputManager::writeDeviceConfig(InputConfig* config)
+ {
+-	assert(initialized());
+-
+-	std::string path = getConfigPath();
+-
+-	pugi::xml_document doc;
+-
+-	if (Utils::FileSystem::exists(path))
+-	{
+-		// merge files
+-		pugi::xml_parse_result result = doc.load_file(WINSTRINGW(path).c_str());
+-		if (!result)
+-		{
+-			LOG(LogError) << "Error parsing input config: " << result.description();
+-		}
+-		else
+-		{
+-			// successfully loaded, delete the old entry if it exists
+-			pugi::xml_node root = doc.child("inputList");
+-			if (root)
+-			{				
+-				pugi::xml_node oldEntry(NULL);
+-				for (pugi::xml_node item = root.child("inputConfig"); item; item = item.next_sibling("inputConfig")) 
+-				{
+-					if (strcmp(config->getDeviceGUIDString().c_str(), item.attribute("deviceGUID").value()) == 0
+-#if !WIN32
+-						&& strcmp(config->getDeviceName().c_str(), item.attribute("deviceName").value()) == 0
+-#endif
+-						) 
+-					{
+-						oldEntry = item;
+-						break;
+-					}
+-				}
+-				if (oldEntry)
+-					root.remove_child(oldEntry);
+-			}
+-		}
+-	}
+-
+-	pugi::xml_node root = doc.child("inputList");
+-	if(!root)
+-		root = doc.append_child("inputList");
+-
+-	config->writeToXML(root);
+-	doc.save_file(WINSTRINGW(path).c_str());
+-        
+-	/* create a es_last_input.cfg so that people can easily share their config */
+-	pugi::xml_document lastdoc;
+-	pugi::xml_node lastroot = lastdoc.append_child("inputList");
+-	config->writeToXML(lastroot);
+-	std::string lastpath = getTemporaryConfigPath();
+-	lastdoc.save_file(WINSTRINGW(lastpath).c_str());
++    assert(initialized());
++    const std::string path = getConfigPath();
++    {
++        EmbercadeController::DirectoryLock lock(path);
++        EmbercadeController::Output profile(path), last(getTemporaryConfigPath());
++        if (!lock.locked || !profile.inspect() || !last.inspect())
++            return false;
++
++        pugi::xml_document doc;
++        pugi::xml_node root;
++        if (profile.exists())
++        {
++            if (!doc.load_file(path.c_str()) || !(root = doc.child("inputList")))
++                return false;
++            for (auto entry = root.child("inputConfig"); entry; entry = entry.next_sibling("inputConfig"))
++            {
++                if (config->getDeviceGUIDString() == entry.attribute("deviceGUID").value() &&
++                    config->getDeviceName() == entry.attribute("deviceName").value())
++                {
++                    root.remove_child(entry);
++                    break;
++                }
++            }
++        }
++        else
++            root = doc.append_child("inputList");
++
++        config->writeToXML(root);
++        pugi::xml_document lastdoc;
++        auto lastroot = lastdoc.append_child("inputList");
++        config->writeToXML(lastroot);
++        if (!profile.stage(doc) || !last.stage(lastdoc) || !last.publish() || !profile.publish())
++            return false;
++    }
+ 
+-	Scripting::fireEvent("config-changed");
+-	Scripting::fireEvent("controls-changed");
+-	
+-	// execute any onFinish commands and re-load the config for changes
+-	doOnFinish();
+-	loadInputConfig(config);
++    Scripting::fireEvent("config-changed");
++    Scripting::fireEvent("controls-changed");
++    doOnFinish();
++    loadInputConfig(config);
++    return true;
+ }
+ 
+ void InputManager::doOnFinish()
+diff -uNr '--exclude=external' a/es-core/src/InputManager.h b/es-core/src/InputManager.h
+--- a/es-core/src/InputManager.h	2026-11-26 19:32:10.409571224 +0100
++++ b/es-core/src/InputManager.h	2026-11-26 19:32:10.424940898 +0100
+@@ -36,7 +36,7 @@
+ 
+ 	virtual ~InputManager();
+ 
+-	void writeDeviceConfig(InputConfig* config);
++	bool writeDeviceConfig(InputConfig* config);
+ 	void doOnFinish();
+ 	static std::string getConfigPath();
+ 
+diff -uNr '--exclude=external' a/es-core/src/guis/GuiInputConfig.cpp b/es-core/src/guis/GuiInputConfig.cpp
+--- a/es-core/src/guis/GuiInputConfig.cpp	2026-11-26 19:32:10.411571228 +0100
++++ b/es-core/src/guis/GuiInputConfig.cpp	2026-11-26 19:32:10.425558561 +0100
+@@ -256,7 +256,11 @@
+ 	// buttons
+ 	std::vector< std::shared_ptr<ButtonComponent> > buttons;
+ 	std::function<void()> okFunction = [this, okCallback] {
+-		InputManager::getInstance()->writeDeviceConfig(mTargetConfig); // save
++		if (!InputManager::getInstance()->writeDeviceConfig(mTargetConfig))
++        {
++            mWindow->pushGui(new GuiMsgBox(mWindow, _("COULD NOT SAVE CONTROLLER CONFIGURATION.")));
++            return;
++        }
+ 		if(okCallback)
+ 			okCallback();
+ 		delete this; 
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4102,3 +4102,6 @@
+ 
+ msgid "The clipboard has no usable text. Copy the full key again and try Paste."
+ msgstr "Die Zwischenablage enthält keinen nutzbaren Text. Kopiere den vollständigen Schlüssel erneut und wähle Einfügen."
++
++msgid "COULD NOT SAVE CONTROLLER CONFIGURATION."
++msgstr "Die Controller-Konfiguration konnte nicht gespeichert werden."

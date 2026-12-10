@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import configparser
 import hashlib
 import json
 import os
@@ -14,6 +15,8 @@ from embercade.controller import ControllerDevice, write_es_input_override
 from embercade.dolphin_dry_run import execute_dry_run as execute_dolphin_dry_run
 from embercade.launcher import create_launch_plan, prepare_launch_layout
 from embercade.paths import EmbercadePaths
+from embercade.native_inputs import settings_changes
+from embercade.native_provider_settings import settings_changes as provider_settings_changes
 from embercade.runtime import ProjectRuntime
 from embercade.rpcs3 import prepare_rpcs3_firmware
 from embercade.xemu import prepare_xemu_files
@@ -73,6 +76,20 @@ class VisualRuntimeTests(unittest.TestCase):
                     self.assertNotIn('--set-shader', shlex.split(final.partition('=')[2]))
                     self.assertIn('video_shader_enable = false', settings.read_text())
                     self.assertEqual(paths.batocera_conf.read_text(), defaults)
+
+            with settings_changes("retroarch", paths, ProjectRuntime(project)) as args:
+                cfg = Path(args[2])
+                cfg.write_text(cfg.read_text() + 'user_language = "4"\n')
+            system_cfg = settings.parent / "gb.cfg"
+            system_cfg.write_text('user_language = "1"\n')
+            completed = subprocess.run(plan.command, env=dict(plan.environment), capture_output=True,
+                                       text=True, timeout=30, check=True)
+            command = next(line.partition('=')[2] for line in completed.stdout.splitlines()
+                           if line.startswith('EMBERCADE_FINAL_COMMAND='))
+            argv = shlex.split(command)
+            appended = argv[argv.index("--appendconfig") + 1].split("|")
+            self.assertLess(appended.index(str(settings.parent / "embercade-native-inputs.cfg")),
+                            appended.index(str(system_cfg)))
 
     def test_libretro_launch_replaces_legacy_qt_autostart_but_keeps_user_overrides(self) -> None:
         project = Path(__file__).resolve().parents[1]
@@ -364,6 +381,7 @@ class VisualRuntimeTests(unittest.TestCase):
             environment.update(
                 {
                     "HOME": str(root / "home"),
+                    "LANG": "de_DE.UTF-8",
                     "PATH": f"{fake_bin}:{environment.get('PATH', '')}",
                     "EMBERCADE_CONFIG_HOME": str(root / "isolated/config"),
                     "EMBERCADE_DATA_HOME": str(root / "isolated/data"),
@@ -427,6 +445,49 @@ class VisualRuntimeTests(unittest.TestCase):
             self.assertEqual(row["nand_root"], str(paths.saves / "dolphin-emu/Wii"))
             self.assertEqual(row["special_controller_validation"], "PENDING")
             self.assertFalse((root / "home/.config/dolphin-emu").exists())
+
+            with provider_settings_changes("dolphin", paths):
+                ini = configparser.RawConfigParser()
+                ini.optionxform = str
+                ini.read(dolphin_ini)
+                ini.set("Core", "SelectedLanguage", "4")
+                ini.set("Core", "SIDevice0", "5")
+                with dolphin_ini.open("w") as stream:
+                    ini.write(stream)
+            for explicit, language, port in (("", 4, 5), ("wii.gamecube_language=3\nwii.dolphin_port_1_type=6b\n", 3, 6)):
+                with self.subTest(native_language=language, native_port=port):
+                    paths.batocera_conf.write_text(original_config + "\n" + explicit)
+                    execute_dolphin_dry_run(with_graphics_probe(plan, True), paths)
+                    ini.read(dolphin_ini)
+                    self.assertEqual(ini.getint("Core", "SelectedLanguage"), language)
+                    self.assertEqual(ini.getint("Core", "SIDevice0"), port)
+
+            paths.batocera_conf.write_text(original_config.replace("wii.emulatedwiimotes=true", "wii.emulatedwiimotes=auto"))
+            execute_dolphin_dry_run(with_graphics_probe(plan, True), paths)
+            wiimotes = dolphin_ini.with_name("WiimoteNew.ini")
+            mappings = configparser.RawConfigParser(delimiters=("=",), strict=False)
+            mappings.optionxform = str
+            mappings.read(wiimotes, encoding="utf-8-sig")
+            with provider_settings_changes("dolphin", paths):
+                mappings.set("Wiimote1", "Buttons/A", "Button 13")
+                with wiimotes.open("w") as stream:
+                    mappings.write(stream)
+            execute_dolphin_dry_run(with_graphics_probe(plan, True), paths)
+            mappings.read(wiimotes, encoding="utf-8-sig")
+            self.assertEqual(mappings.get("Wiimote1", "Buttons/A"), "Button 13")
+
+            sysconf = paths.saves / "dolphin-emu/Wii/shared2/sys/SYSCONF"
+            self.assertFalse(sysconf.exists())
+            sysconf.parent.mkdir(parents=True, exist_ok=True)
+            prefix = b"SCv0\x00\x01\x00\x0a\x00\x13\x66IPL.LNG"
+            with provider_settings_changes("dolphin", paths):
+                sysconf.write_bytes(prefix + b"\x01")
+            execute_dolphin_dry_run(with_graphics_probe(plan, True), paths)
+            self.assertEqual(sysconf.read_bytes(), prefix + b"\x02")
+            with provider_settings_changes("dolphin", paths):
+                sysconf.write_bytes(prefix + b"\x01")
+            execute_dolphin_dry_run(with_graphics_probe(plan, True), paths)
+            self.assertEqual(sysconf.read_bytes(), prefix + b"\x01")
 
     def test_cd32_disc_dry_run_uses_amiga_bios_and_isolated_writes(self) -> None:
         project = Path(__file__).resolve().parents[1]
@@ -869,6 +930,13 @@ class VisualRuntimeTests(unittest.TestCase):
                 },
             )
 
+            input_profile = config_dir / "input_configs/global/Default.yml"
+            with settings_changes("rpcs3", paths, runtime):
+                input_profile.write_text(input_profile.read_text().replace("Handler: SDL", "Handler: DualSense"))
+            subprocess.run(plan.command, env=dict(plan.environment), capture_output=True,
+                           text=True, timeout=30, check=True)
+            self.assertIn("Handler: DualSense", input_profile.read_text())
+
     def test_pcsx2_plugin_generates_an_isolated_desktop_launch(self) -> None:
         project = Path(__file__).resolve().parents[1]
         runtime = ProjectRuntime(project)
@@ -989,6 +1057,15 @@ class VisualRuntimeTests(unittest.TestCase):
                 },
             )
 
+            ini = config_dir / "inis/PCSX2.ini"
+            with settings_changes("pcsx2", paths, runtime):
+                ini.write_text(generated.replace("Cross = SDL-0/FaceSouth", "Cross = SDL-0/FaceNorth"))
+            subprocess.run(injected.command, env=dict(injected.environment), capture_output=True,
+                           text=True, timeout=30, check=True)
+            ini_text = ini.read_text()
+            self.assertIn("Cross = SDL-0/FaceNorth", ini_text)
+            self.assertIn("ShutdownVM = SDL-0/Back & SDL-0/Start", ini_text)
+
     def test_xemu_generator_writes_only_isolated_desktop_configuration(self) -> None:
         project = Path(__file__).resolve().parents[1]
         runtime = ProjectRuntime(project)
@@ -1092,6 +1169,12 @@ class VisualRuntimeTests(unittest.TestCase):
             self.assertIn(f'dvd_path = "{rom}"', generated)
             self.assertIn(f'screenshot_dir = "{paths.screenshots}"', generated)
             self.assertIn(f'port1 = "{controller.guid}"', generated)
+            changed_guid = "03000000de280000ff11000001000000"
+            with provider_settings_changes("xemu", paths):
+                config.write_text(generated.replace(f'port1 = "{controller.guid}"', f'port1 = "{changed_guid}"'))
+            subprocess.run(plan.command, env=dict(plan.environment), capture_output=True,
+                           text=True, timeout=30, check=True)
+            self.assertIn(f'port1 = "{changed_guid}"', config.read_text())
             self.assertNotIn("/userdata", generated)
             self.assertNotIn("/usr/share/xemu", generated)
             self.assertNotIn(str(Path.home() / ".local/share/xemu"), generated)

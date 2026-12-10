@@ -5,9 +5,12 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Iterable
 import ctypes
 import ctypes.util
+import errno
+import fcntl
 import json
 import os
 import re
@@ -422,7 +425,70 @@ def write_es_input_overrides(
         raise ControllerUnavailable(f"Cannot read Batocera controller database: {database}") from error
 
     candidates = list(source_root.findall("./inputConfig"))
-    if destination.is_file():
+    destination = destination.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # A directory lock stays on the same inode when the XML is replaced.
+    directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        devices = tuple(controllers)
+        for _ in range(3):
+            previous = _mapping_stat(destination)
+            result = _merge_es_input_overrides(devices, candidates, destination, previous)
+            if result is not None:
+                return result
+        raise ControllerUnavailable(f"ES controller mapping changed repeatedly: {destination}")
+    finally:
+        os.close(directory)
+
+
+def _mapping_stat(path: Path) -> os.stat_result | None:
+    try:
+        return path.stat()
+    except FileNotFoundError:
+        return None
+
+
+def _mapping_version(info: os.stat_result | None) -> tuple[int, ...] | None:
+    if info is None:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+
+def _copy_mapping_permissions(destination: Path, output: int, previous: os.stat_result) -> None:
+    # Check write access on the existing inode, including any POSIX ACL. A
+    # writable parent alone must not turn a read-only profile into an editable one.
+    with destination.open("r+b") as current:
+        staged = os.fstat(output)
+        if (previous.st_uid, previous.st_gid) != (staged.st_uid, staged.st_gid):
+            os.fchown(output, previous.st_uid, previous.st_gid)
+        os.fchmod(output, stat.S_IMODE(previous.st_mode))
+        key = "system.posix_acl_access"
+        try:
+            acl = os.getxattr(current.fileno(), key)
+        except OSError as error:
+            if error.errno == errno.ENOTSUP:
+                return
+            if error.errno != errno.ENODATA:
+                raise
+            try:
+                os.removexattr(output, key)
+            except OSError as absent:
+                if absent.errno not in (errno.ENODATA, errno.ENOTSUP):
+                    raise
+        else:
+            os.setxattr(output, key, acl)
+
+
+def _merge_es_input_overrides(
+    controllers: tuple[ControllerDevice, ...],
+    candidates: list[ET.Element],
+    destination: Path,
+    previous: os.stat_result | None,
+) -> tuple[ControllerMappingSource, ...] | None:
+    if previous is not None:
+        if not stat.S_ISREG(previous.st_mode):
+            raise ControllerUnavailable(f"Invalid ES controller mapping: {destination}")
         try:
             output_root = ET.parse(destination).getroot()
         except (OSError, ET.ParseError) as error:
@@ -497,9 +563,26 @@ def write_es_input_overrides(
         output_root.append(mapping)
         changed = True
         sources.append(mapping_source)
-    if changed or not destination.is_file():
+    if changed or previous is None:
         tree = ET.ElementTree(output_root)
         ET.indent(tree, space="\t")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        tree.write(destination, encoding="utf-8", xml_declaration=True)
+        with NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                if previous is not None:
+                    _copy_mapping_permissions(destination, output.fileno(), previous)
+                tree.write(output, encoding="utf-8", xml_declaration=True)
+                output.flush()
+                os.fsync(output.fileno())
+                if _mapping_version(_mapping_stat(destination)) != _mapping_version(previous):
+                    return None
+                if previous is None:
+                    try:
+                        os.link(temporary, destination)
+                    except FileExistsError:
+                        return None
+                else:
+                    os.replace(temporary, destination)
+            finally:
+                temporary.unlink(missing_ok=True)
     return tuple(sources)

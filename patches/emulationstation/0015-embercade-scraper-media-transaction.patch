@@ -1,0 +1,366 @@
+--- a/es-app/src/scrapers/Scraper.cpp
++++ b/es-app/src/scrapers/Scraper.cpp
+@@ -9,6 +9,9 @@
+ #include "SystemData.h"
+ #include <FreeImage.h>
+ #include <fstream>
++#include <pugixml/src/pugixml.hpp>
++#include <unistd.h>
++#include "EmbercadeMediaPublish.h"
+ #include "utils/FileSystemUtil.h"
+ #include "utils/StringUtil.h"
+ #include <thread>
+@@ -446,16 +449,16 @@
+ 			continue;
+ 		}
+ 
+-		mFuncs.push_back(new ResolvePair(
+-			[this, url, resourcePath, resize] 
++		mFuncs.push_back(std::make_unique<ResolvePair>(
++			[this, url, resourcePath, resize, overWriteMedias] 
+ 			{ 
+-				return downloadImageAsync(url.second.url, resourcePath, resize); 
++				return downloadImageAsync(url.second.url, resourcePath, resize, url.first, overWriteMedias); 
+ 			},
+ 			[this, url](ImageDownloadHandle* result)
+ 			{
+ 				auto finalFile = result->getImageFileName();
+ 
+-				if (Utils::FileSystem::getFileSize(finalFile) > 0)
++				if (!finalFile.empty() && Utils::FileSystem::getFileSize(finalFile) > 0)
+ 					mResult.mdl.set(url.first, finalFile);
+ 
+ 				if (mResult.urls.find(url.first) != mResult.urls.cend())
+@@ -487,7 +490,7 @@
+ 		return;
+ 	}
+ 
+-	ResolvePair* pPair = (*it);
++	ResolvePair* pPair = it->get();
+ 		
+ 	if (pPair->handle->status() == ASYNC_IN_PROGRESS)
+ 		mPercent = pPair->handle->getPercent();
+@@ -495,8 +498,7 @@
+ 	if (pPair->handle->status() == ASYNC_ERROR)
+ 	{
+ 		setError(pPair->handle->getErrorCode(), pPair->handle->getStatusString());
+-		for (auto fc : mFuncs)
+-			delete fc;
++		mFuncs.clear();
+ 
+ 		return;
+ 	}
+@@ -504,7 +506,6 @@
+ 	{		
+ 		pPair->onFinished(pPair->handle.get());
+ 		mFuncs.erase(it);
+-		delete pPair;
+ 
+ 		auto next = mFuncs.cbegin();
+ 		if (next != mFuncs.cend())
+@@ -519,17 +520,82 @@
+ 		setStatus(ASYNC_DONE);
+ }
+ 
+-std::unique_ptr<ImageDownloadHandle> MDResolveHandle::downloadImageAsync(const std::string& url, const std::string& saveAs, bool resize)
++std::unique_ptr<ImageDownloadHandle> MDResolveHandle::downloadImageAsync(const std::string& url, const std::string& saveAs, bool resize, MetaDataId kind, bool overwrite)
+ {
+ 	LOG(LogDebug) << "downloadImageAsync -> " << saveAs;
+ 
+ 	return std::unique_ptr<ImageDownloadHandle>(new ImageDownloadHandle(url, saveAs, 
+ 		resize ? Settings::getInstance()->getInt("ScraperResizeWidth") : 0,
+-		resize ? Settings::getInstance()->getInt("ScraperResizeHeight") : 0));
++		resize ? Settings::getInstance()->getInt("ScraperResizeHeight") : 0, kind, overwrite));
+ }
+ 
+-ImageDownloadHandle::ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight) : 
+-	mSavePath(path), mMaxWidth(maxWidth), mMaxHeight(maxHeight)
++// Identify the candidate before exposing it as an existing collection asset.
++// For streaming formats this checks the container signature, not the whole film.
++static bool prepareScrapedMedia(const std::string& candidate, std::string& extension,
++                                MetaDataId kind, int maxWidth, int maxHeight)
++{
++	std::ifstream input(candidate, std::ios::binary);
++	char buffer[1024];
++	input.read(buffer, sizeof(buffer));
++	const std::string header(buffer, static_cast<size_t>(input.gcount()));
++	if (header.empty())
++		return false;
++
++	if (kind == MetaDataId::Manual || kind == MetaDataId::Magazine)
++	{
++		if (header.find("%PDF-") == std::string::npos)
++			return false;
++		extension = ".pdf";
++		return true;
++	}
++	if (kind == MetaDataId::Video)
++	{
++		if (header.size() >= 12 && (header.compare(4, 4, "ftyp") == 0 ||
++		    header.compare(4, 4, "moov") == 0 || header.compare(4, 4, "mdat") == 0))
++			extension = extension == ".mov" || extension == ".m4v" ? extension : ".mp4";
++		else if (header.compare(0, 4, "\x1a\x45\xdf\xa3") == 0)
++			extension = extension == ".webm" ? extension : ".mkv";
++		else if (header.size() >= 12 && header.compare(0, 4, "RIFF") == 0 && header.compare(8, 4, "AVI ") == 0)
++			extension = ".avi";
++		else if (header.compare(0, 4, "OggS") == 0)
++			extension = ".ogv";
++		else if (header.compare(0, 3, "FLV") == 0)
++			extension = ".flv";
++		else if (header.compare(0, 4, "\x30\x26\xb2\x75") == 0)
++			extension = ".wmv";
++		else if (header.compare(0, 3, std::string("\0\0\1", 3)) == 0)
++			extension = ".mpg";
++		else if (header.size() > 188 && header[0] == 0x47 && header[188] == 0x47)
++			extension = ".ts";
++		else
++			return false;
++		return true;
++	}
++
++	const auto format = FreeImage_GetFileType(candidate.c_str(), 0);
++	switch (format)
++	{
++		case FIF_JPEG: extension = extension == ".jpeg" ? extension : ".jpg"; break;
++		case FIF_PNG: extension = ".png"; break;
++		case FIF_BMP: extension = ".bmp"; break;
++		case FIF_GIF: extension = ".gif"; break;
++		case FIF_WEBP: extension = ".webp"; break;
++		case FIF_TIFF: extension = extension == ".tiff" ? extension : ".tif"; break;
++		default:
++		{
++			pugi::xml_document svg;
++			if (header.find('<') == std::string::npos || !svg.load_file(candidate.c_str()) ||
++			    std::string(svg.document_element().name()) != "svg")
++				return false;
++			extension = ".svg";
++			return true;
++		}
++	}
++	return resizeImage(candidate, maxWidth, maxHeight);
++}
++
++ImageDownloadHandle::ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight, MetaDataId kind, bool overwrite) :
++	mRequest(nullptr), mSavePath(path), mMediaKind(kind), mOverwriteMedia(overwrite), mMaxWidth(maxWidth), mMaxHeight(maxHeight)
+ {
+ 	mRetryCount = 0;
+ 	mOverQuotaPendingTime = 0;
+@@ -537,7 +603,14 @@
+ 	mOverQuotaRetryCount = OVERQUOTA_RETRY_COUNT;
+ 
+ 	HttpReqOptions options;
+-	options.outputFilename = path;
++	// A completed HTTP transfer is still an unvalidated media candidate.
++	int fd = embercade::createMediaStage(path, mPendingPath);
++	if (fd < 0 || close(fd) != 0)
++	{
++		setError(HttpReq::REQ_IO_ERROR, "Cannot stage scraper media");
++		return;
++	}
++	options.outputFilename = mPendingPath;
+ 
+ 	if (url.find("screenscraper") != std::string::npos && url.find("/medias/") != std::string::npos)
+ 	{
+@@ -570,11 +643,12 @@
+ ImageDownloadHandle::~ImageDownloadHandle()
+ {
+ 	delete mRequest;
++	embercade::removeMediaStage(mPendingPath);
+ }
+ 
+ int ImageDownloadHandle::getPercent()
+ {
+-	if (mRequest->status() == HttpReq::REQ_IN_PROGRESS)
++	if (mRequest && mRequest->status() == HttpReq::REQ_IN_PROGRESS)
+ 		return mRequest->getPercent();
+ 
+ 	return -1;
+@@ -582,6 +656,8 @@
+ 
+ void ImageDownloadHandle::update()
+ {
++	if (mStatus != ASYNC_IN_PROGRESS)
++		return;
+ 	if (mOverQuotaPendingTime > 0)
+ 	{
+ 		int lastTime = SDL_GetTicks();
+@@ -593,7 +669,7 @@
+ 
+ 			std::string url = mRequest->getUrl();
+ 			delete mRequest;
+-			mRequest = new HttpReq(url, mSavePath);
++			mRequest = new HttpReq(url, mPendingPath);
+ 		}
+ 
+ 		return;
+@@ -609,7 +685,8 @@
+ 		mRetryCount++;
+ 		if (mRetryCount >= mOverQuotaRetryCount)
+ 		{
+-			setStatus(ASYNC_DONE); // Ignore error
++			mSavePath.clear();
++			setStatus(ASYNC_DONE); // No media available
+ 			return;
+ 		}
+ 
+@@ -628,8 +705,9 @@
+ 	}
+ 
+ 	// Ignored errors
+-	if (status == HttpReq::REQ_404_NOTFOUND || status == HttpReq::REQ_IO_ERROR)
++	if (status == HttpReq::REQ_404_NOTFOUND)
+ 	{
++		mSavePath.clear();
+ 		setStatus(ASYNC_DONE);
+ 		return;
+ 	}
+@@ -641,49 +719,39 @@
+ 		return;
+ 	}
+ 
+-	if (status == HttpReq::REQ_SUCCESS && mStatus == ASYNC_IN_PROGRESS)
++	std::string extension = Utils::String::toLower(Utils::FileSystem::getExtension(mSavePath));
++	std::string target = mSavePath;
++	if (!prepareScrapedMedia(mPendingPath, extension, mMediaKind, mMaxWidth, mMaxHeight))
++	{
++		setError(HttpReq::REQ_IO_ERROR, "Cannot validate or resize downloaded media");
++		return;
++	}
++	if (Utils::String::toLower(Utils::FileSystem::getExtension(target)) != extension)
++		target = Utils::FileSystem::changeExtension(target, extension);
++	bool published = false;
++	bool keepExisting = false;
++	if (mOverwriteMedia)
++		published = embercade::publishMedia(mPendingPath, target);
++	else
+ 	{
+-		std::string ext = Utils::String::toLower(Utils::FileSystem::getExtension(mSavePath));
+-
+-		// Make sure extension is the good one, according to the response 'Content-Type'
+-		std::string contentType = mRequest->getResponseHeader("Content-Type");
+-		if (!contentType.empty())
+-		{
+-			std::string trueExtension;
+-			if (Utils::String::startsWith(contentType, "image/"))
+-			{
+-				trueExtension = "." + contentType.substr(6);
+-				if (trueExtension == ".jpeg")
+-					trueExtension = ".jpg";
+-				else if (trueExtension == ".svg+xml")
+-					trueExtension = ".svg";
+-
+-			}
+-			else if (Utils::String::startsWith(contentType, "video/"))
+-			{
+-				trueExtension = "." + contentType.substr(6);
+-				if (trueExtension == ".quicktime")
+-					trueExtension = ".mov";
+-			}
+-
+-			if (!trueExtension.empty() && trueExtension != ext)
+-			{
+-				auto newFileName = Utils::FileSystem::changeExtension(mSavePath, trueExtension);
+-				if (Utils::FileSystem::renameFile(mSavePath, newFileName))
+-				{
+-					mSavePath = newFileName;
+-					ext = trueExtension;
+-				}
+-			}
+-		}
+-
+-		// It's an image ?
+-		if (mSavePath.find("-fanart") == std::string::npos && mSavePath.find("-bezel") == std::string::npos && mSavePath.find("-map") == std::string::npos && (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".bmp" || ext == ".gif"))
++		// The no-overwrite choice also applies to the final, content-derived name.
++		published = syscall(SYS_renameat2, AT_FDCWD, mPendingPath.c_str(),
++		                     AT_FDCWD, target.c_str(), RENAME_NOREPLACE) == 0;
++		if (!published && errno == EEXIST)
+ 		{
+-			try { resizeImage(mSavePath, mMaxWidth, mMaxHeight); }
+-			catch(...) { }
++			struct stat existing;
++			keepExisting = lstat(target.c_str(), &existing) == 0 &&
++			               S_ISREG(existing.st_mode) && existing.st_size > 0 &&
++			               access(target.c_str(), R_OK) == 0;
+ 		}
+ 	}
++	if (!published && !keepExisting)
++	{
++		setError(HttpReq::REQ_IO_ERROR, "Cannot publish downloaded media");
++		return;
++	}
++	Utils::FileSystem::FileSystemCache::reset(target);
++	mSavePath = target;
+ 
+ 	setStatus(ASYNC_DONE);
+ }
+@@ -691,9 +759,6 @@
+ //you can pass 0 for width or height to keep aspect ratio
+ bool resizeImage(const std::string& path, int maxWidth, int maxHeight)
+ {
+-	// nothing to do
+-	if(maxWidth == 0 && maxHeight == 0)
+-		return true;
+ 
+ 	FREE_IMAGE_FORMAT format = FIF_UNKNOWN;
+ 	FIBITMAP* image = NULL;
+@@ -727,12 +792,21 @@
+ 		return false;
+ 	}
+ 
++	if (!image)
++		return false;
++
+ 	float width = (float)FreeImage_GetWidth(image);
+ 	float height = (float)FreeImage_GetHeight(image);
+ 
+ 	if (width == 0 || height == 0)
+ 	{
+ 		FreeImage_Unload(image);
++		return false;
++	}
++
++	if (maxWidth == 0 && maxHeight == 0)
++	{
++		FreeImage_Unload(image);
+ 		return true;
+ 	}
+ 
+--- a/es-app/src/scrapers/Scraper.h
++++ b/es-app/src/scrapers/Scraper.h
+@@ -139,7 +139,7 @@
+ class ImageDownloadHandle : public AsyncHandle
+ {
+ public:
+-	ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight);
++	ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight, MetaDataId kind, bool overwrite);
+ 	~ImageDownloadHandle();
+ 
+ 	void update() override;
+@@ -156,6 +156,9 @@
+ 	int mOverQuotaRetryCount;
+ 
+ 	std::string mSavePath;
++	std::string mPendingPath;
++	MetaDataId mMediaKind;
++	bool mOverwriteMedia;
+ 	int mMaxWidth;
+ 	int mMaxHeight;
+ };
+@@ -182,7 +185,7 @@
+ 		return mPercent;
+ 	}
+ 
+-	std::unique_ptr<ImageDownloadHandle> downloadImageAsync(const std::string& url, const std::string& saveAs, bool resize = true);
++	std::unique_ptr<ImageDownloadHandle> downloadImageAsync(const std::string& url, const std::string& saveAs, bool resize, MetaDataId kind, bool overwrite);
+ 
+ private:
+ 	ScraperSearchResult mResult;
+@@ -213,7 +216,7 @@
+ 		std::function<std::unique_ptr<ImageDownloadHandle>()> func;
+ 	};
+ 
+-	std::vector<ResolvePair*> mFuncs;
++	std::vector<std::unique_ptr<ResolvePair>> mFuncs;
+ 	std::string mCurrentItem;
+ 	std::string mSource;
+ 	int mPercent;

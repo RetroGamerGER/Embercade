@@ -266,11 +266,13 @@ class SetupFlowTests(unittest.TestCase):
 
     def test_damaged_provider_does_not_prevent_setup_or_erase_path(self):
         with TemporaryDirectory() as directory:
+            collection = Path(directory) / "collection"
+            collection.mkdir()
             root = Path(directory)
             config = root / "embercade.toml"
             original = '[emulators.xenia-edge]\nprovider="appimage"\nexecutable="/missing/Xenia.AppImage"\n'
             config.write_text(original)
-            result = configure(config, roms_value=directory, bios_value=directory,
+            result = configure(config, roms_value=str(collection), bios_value=str(collection),
                                environment={"HOME": directory, "PATH": ""})
             self.assertIsNone(result.xenia_edge)
             self.assertIn("needs attention", result.provider_notice)
@@ -292,10 +294,12 @@ class SetupFlowTests(unittest.TestCase):
 
     def test_invalid_provider_type_has_clear_preserved_setting_notice(self):
         with TemporaryDirectory() as directory:
+            collection = Path(directory) / "collection"
+            collection.mkdir()
             config = Path(directory) / "embercade.toml"
             original = '[emulators.xenia-edge]\nprovider="typo"\nexecutable="/bad/AppImage"\n'
             config.write_text(original)
-            result = configure(config, roms_value=directory, bios_value=directory,
+            result = configure(config, roms_value=str(collection), bios_value=str(collection),
                                environment={"HOME": directory, "PATH": ""})
             self.assertIn("needs attention", result.provider_notice)
             self.assertIn(original, config.read_text())

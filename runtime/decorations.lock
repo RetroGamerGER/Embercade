@@ -6,3 +6,4 @@ source_sha256 = "083ef02bd71ed8b4f9fd3fd6e884a2d4efa73138daa9cfb8e78e15c661dbd54
 fallback = "default_unglazed"
 legacy_selection = "consoles"
 distribution_decision = "CC-BY-NC-SA-4.0; original individual notices retained"
+public_exclusions = ["default_unglazed/systems/amiga1200.png", "default_unglazed/systems/amigacd32.png"]

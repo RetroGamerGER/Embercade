@@ -22,7 +22,7 @@ from embercade.paths import EmbercadePaths
 from embercade.ppsspp import PpssppAssetsError, resolve_ppsspp_assets
 from embercade.policy import DesktopPolicy
 from embercade.runtime import ProjectRuntime, probe_runtime
-from embercade.scraper_access import metadata_mounts, secret_mounts
+from embercade.scraper_access import gamelist_commit_queue, metadata_mounts, secret_mounts
 
 
 class ProductionError(RuntimeError):
@@ -306,6 +306,17 @@ def _optional_host_sources(
     return mounts, variables
 
 
+def _nvidia_graphics_mounts(dev: Path = Path("/dev")) -> list[str]:
+    mounts = []
+    for node in sorted(dev.glob("nvidia*")):
+        suffix = node.name.removeprefix("nvidia")
+        if suffix not in ("ctl", "-modeset") and not (suffix.isascii() and suffix.isdecimal()):
+            continue
+        if not node.is_symlink() and node.is_char_device():
+            mounts.extend(("--dev-bind", str(node), str(node)))
+    return mounts
+
+
 def production_command(
     layout: ProductionLayout,
     paths: EmbercadePaths,
@@ -313,6 +324,9 @@ def production_command(
     *,
     environment: Mapping[str, str] | None = None,
     frontend_arguments: Sequence[str] = (),
+    config_path: Path | None = None,
+    gamelist_endpoint: Path | None = None,
+    gamelists: dict[str, Path] | None = None,
 ) -> tuple[str, ...]:
     env = os.environ if environment is None else environment
     immutable_roots = [layout.prefix]
@@ -327,7 +341,9 @@ def production_command(
     failures = layout.validate()
     if failures:
         raise ProductionError("; ".join(failures))
-    validations = paths.validate_collection_roots()
+    from embercade.launcher import _required_directories, prepare_launch_layout
+
+    validations = paths.validate_collection_roots(extra_writable=_required_directories(paths))
     unconfigured = [item.label for item in validations if not item.configured]
     if unconfigured:
         raise ProductionError(
@@ -350,7 +366,6 @@ def production_command(
     except DisplayResolutionError as error:
         raise ProductionError(str(error)) from error
 
-    from embercade.launcher import prepare_launch_layout
 
     prepare_launch_layout(paths, layout.application)
     compatibility_root, runtime_session = _prepare_compatibility_root(paths)
@@ -383,10 +398,25 @@ def production_command(
         gamescope_display,
     ) = _runtime_mounts(env)
     optional_mounts, optional_variables = _optional_host_sources(paths, config, env)
+    if config_path is not None and config_path.absolute() != paths.config / "embercade.toml":
+        # The frontend and its children share the selected configuration, even
+        # when the host file lives outside the mounted Embercade profile.
+        child_config = "/run/embercade-selected-config.toml"
+        if config_path.is_file():
+            optional_mounts += ["--ro-bind", str(config_path.resolve(strict=True)), child_config]
+        else:
+            # An explicitly absent configuration was loaded as an empty table.
+            child_config = "/dev/null"
+        optional_variables += ["--setenv", "EMBERCADE_SESSION_CONFIG", child_config]
+    else:
+        optional_variables += ["--unsetenv", "EMBERCADE_SESSION_CONFIG"]
     scraper_mounts, scraper_variables = secret_mounts(paths)
     library_mounts, unavailable_metadata = metadata_mounts(
-        paths, layout.resources / "emulationstation" / "es_systems.cfg"
+        paths, layout.resources / "emulationstation" / "es_systems.cfg", gamelists=gamelists
     )
+    if gamelist_endpoint is not None:
+        library_mounts += ["--bind", str(gamelist_endpoint), "/run/embercade-gamelist",
+                           "--setenv", "EMBERCADE_GAMELIST_QUEUE", "/run/embercade-gamelist"]
     if unavailable_metadata:
         print("Embercade: some library metadata/media destinations are read-only; "
               "scraping there is unavailable. Game files remain protected.", file=sys.stderr)
@@ -432,6 +462,10 @@ def production_command(
         "--overlay-src", "/usr/share",
         "--tmp-overlay", "/usr/share",
         "--ro-bind", str(layout.resources / "emulationstation"), "/usr/share/emulationstation",
+        # GNU gettext ignores LANGUAGE under C and C.UTF-8. Supply a non-C
+        # name for glibc's messages category inside this frontend session.
+        "--ro-bind-try", "/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES",
+        "/run/embercade-locales/en_US.UTF-8/LC_MESSAGES/SYS_LC_MESSAGES",
         "--ro-bind", str(layout.resources / "batocera"), "/usr/share/batocera",
         "--ro-bind", str(shader_root), "/usr/share/batocera/shaders",
         *shader_mounts,
@@ -452,6 +486,7 @@ def production_command(
     command += wii_device_mounts()
     command += [
         "--dev-bind", "/dev/dri", "/dev/dri",
+        *_nvidia_graphics_mounts(),
         "--proc", "/proc",
         "--bind", str(compatibility_root), "/userdata",
         "--bind", str(paths.config), "/userdata/system/xdg/config/embercade",
@@ -504,6 +539,7 @@ def production_command(
         *optional_variables,
         "--unsetenv", "EMBERCADE_SCREENSCRAPER_SECRET_FILE",
         "--unsetenv", "EMBERCADE_SCREENSCRAPER_BUILD_SECRET_FILE",
+        "--unsetenv", "EMBERCADE_FRONTEND_PARENT_LANGUAGE",
         *scraper_variables,
         *policy_variables,
         "--chdir", "/userdata",
@@ -521,12 +557,12 @@ def run_production(
     *,
     environment: Mapping[str, str] | None = None,
     frontend_arguments: Sequence[str] = (),
+    config_path: Path | None = None,
 ) -> int:
-    command = production_command(
-        layout,
-        paths,
-        config,
-        environment=environment,
-        frontend_arguments=frontend_arguments,
-    )
-    return subprocess.run(command, check=False).returncode
+    gamelists: dict[str, Path] = {}
+    with gamelist_commit_queue(gamelists, paths.rom_root, paths.state / "gamelist-backups") as endpoint:
+        command = production_command(
+            layout, paths, config, environment=environment, frontend_arguments=frontend_arguments,
+            gamelist_endpoint=endpoint, gamelists=gamelists, config_path=config_path,
+        )
+        return subprocess.run(command, check=False).returncode

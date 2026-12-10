@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Mapping
 import os
 import shutil
@@ -108,6 +109,17 @@ _BIOS_SOURCE_NAMES = {
 }
 
 
+def _existing_workfile(destination: Path, field: str) -> bool:
+    if not destination.exists() and not destination.is_symlink():
+        return False
+    if (not destination.is_symlink() and destination.is_file()
+            and os.access(destination, os.R_OK | os.W_OK)):
+        return True
+    raise XemuRuntimeError(
+        f"Existing isolated Xemu {field} is not a readable, writable file: {destination}"
+    )
+
+
 def prepare_xemu_files(
     paths: EmbercadePaths,
     environment: Mapping[str, str] | None = None,
@@ -117,12 +129,8 @@ def prepare_xemu_files(
     files = isolated_xemu_files(paths)
     for field, source_variable in _SOURCE_ENV.items():
         destination = getattr(files, field)
-        if destination.exists() or destination.is_symlink():
-            if not destination.is_symlink() and destination.is_file() and os.access(destination, os.R_OK | os.W_OK):
-                continue
-            raise XemuRuntimeError(
-                f"Existing isolated Xemu {field} is not a readable, writable file: {destination}"
-            )
+        if _existing_workfile(destination, field):
+            continue
         source_text = env.get(source_variable)
         source = (
             Path(source_text).expanduser().absolute()
@@ -142,12 +150,14 @@ def prepare_xemu_files(
                 f"or provide {paths.bios_root / _BIOS_SOURCE_NAMES[field]}"
             )
         destination.parent.mkdir(parents=True, exist_ok=True)
-        temporary = destination.with_name(f".{destination.name}.embercade-copy")
-        try:
-            shutil.copyfile(source, temporary)
-            temporary.replace(destination)
-        finally:
-            temporary.unlink(missing_ok=True)
+        with NamedTemporaryFile(dir=destination.parent) as temporary:
+            shutil.copyfile(source, temporary.name)
+            os.fsync(temporary.fileno())
+            try:
+                os.link(temporary.name, destination)
+            except FileExistsError:
+                if not _existing_workfile(destination, field):
+                    raise XemuRuntimeError(f"Isolated Xemu {field} disappeared: {destination}")
     return files
 
 

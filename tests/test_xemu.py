@@ -1,5 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import shutil
 import hashlib
 import unittest
 
@@ -36,6 +38,29 @@ class XemuRuntimeTests(unittest.TestCase):
             self.assertEqual(files.eeprom.stat().st_mtime_ns, before)
             self.assertEqual(sorted(p.name for p in source.iterdir()),
                              ["Complex_4627.bin", "mcpx_1.0.bin", "xbox_hdd.qcow2"])
+
+    def test_seed_preserves_state_created_while_copying(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            paths = EmbercadePaths.from_environment({"HOME": str(root / "home")})
+            files = isolated_xemu_files(paths)
+            destinations = {"eeprom.bin": files.eeprom, "xbox_hdd.qcow2": files.hdd}
+            for name in ("Complex_4627.bin", "mcpx_1.0.bin", *destinations):
+                (source / name).write_bytes(b"seed")
+            copy = shutil.copyfile
+
+            def copy_during_initialization(src, dst):
+                copy(src, dst)
+                if src.name in destinations:
+                    destinations[src.name].write_bytes(b"new emulator state")
+
+            with patch("embercade.xemu.shutil.copyfile", side_effect=copy_during_initialization):
+                prepare_xemu_files_from(paths, source, {})
+            for destination in destinations.values():
+                self.assertEqual(destination.read_bytes(), b"new emulator state")
+            self.assertCountEqual(files.eeprom.parent.iterdir(), destinations.values())
 
     def test_missing_explicit_eeprom_backup_is_not_silently_regenerated(self) -> None:
         with TemporaryDirectory() as directory:

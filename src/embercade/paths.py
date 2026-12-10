@@ -73,15 +73,15 @@ class EmbercadePaths:
         user_home = _expanded(home if home is not None else env.get("HOME", Path.home()))
         configured_paths = _path_config(config)
 
-        config_base = _expanded(env.get("XDG_CONFIG_HOME", user_home / ".config"), home=user_home)
-        data_base = _expanded(env.get("XDG_DATA_HOME", user_home / ".local/share"), home=user_home)
-        cache_base = _expanded(env.get("XDG_CACHE_HOME", user_home / ".cache"), home=user_home)
-        state_base = _expanded(env.get("XDG_STATE_HOME", user_home / ".local/state"), home=user_home)
+        def xdg_base(name: str, default: Path) -> Path:
+            value = Path(env.get(name, ""))
+            return value if value.is_absolute() else default
 
-        # XDG_RUNTIME_DIR has no specification-defined fallback.  A private
-        # state-directory fallback keeps diagnostics deterministic without
-        # silently using a shared /tmp location.
-        runtime_base = _expanded(env.get("XDG_RUNTIME_DIR", state_base / "runtime"), home=user_home)
+        config_base = xdg_base("XDG_CONFIG_HOME", user_home / ".config")
+        data_base = xdg_base("XDG_DATA_HOME", user_home / ".local/share")
+        cache_base = xdg_base("XDG_CACHE_HOME", user_home / ".cache")
+        state_base = xdg_base("XDG_STATE_HOME", user_home / ".local/state")
+        runtime_base = xdg_base("XDG_RUNTIME_DIR", state_base / "runtime")
 
         config_root = _expanded(env.get("EMBERCADE_CONFIG_HOME", config_base / "embercade"), home=user_home)
         data = _expanded(env.get("EMBERCADE_DATA_HOME", data_base / "embercade"), home=user_home)
@@ -89,10 +89,10 @@ class EmbercadePaths:
         state = _expanded(env.get("EMBERCADE_STATE_HOME", state_base / "embercade"), home=user_home)
         runtime = _expanded(env.get("EMBERCADE_RUNTIME_HOME", runtime_base / "embercade"), home=user_home)
 
-        roms_configured = "EMBERCADE_ROMS_ROOT" in env or "roms" in configured_paths
-        bios_configured = "EMBERCADE_BIOS_ROOT" in env or "bios" in configured_paths
-        roms_value = env.get("EMBERCADE_ROMS_ROOT", configured_paths.get("roms", data / "roms"))
-        bios_value = env.get("EMBERCADE_BIOS_ROOT", configured_paths.get("bios", data / "bios"))
+        roms_value = env.get("EMBERCADE_ROMS_ROOT", configured_paths.get("roms", ""))
+        bios_value = env.get("EMBERCADE_BIOS_ROOT", configured_paths.get("bios", ""))
+        roms_configured = bool(roms_value.strip())
+        bios_configured = bool(bios_value.strip())
 
         return cls(
             config=config_root,
@@ -100,8 +100,8 @@ class EmbercadePaths:
             cache=cache,
             state=state,
             runtime=runtime,
-            roms=_expanded(roms_value, home=user_home),
-            bios=_expanded(bios_value, home=user_home),
+            roms=_expanded(roms_value, home=user_home) if roms_configured else data / "roms",
+            bios=_expanded(bios_value, home=user_home) if bios_configured else data / "bios",
             roms_configured=roms_configured,
             bios_configured=bios_configured,
         )
@@ -119,8 +119,9 @@ class EmbercadePaths:
         """Embercade-owned firmware workspace, separate from the read-only BIOS root."""
         return self.data / "bios"
 
-    @staticmethod
-    def _validate_root(label: str, path: Path, configured: bool) -> RootValidation:
+    def _validate_root(
+        self, label: str, path: Path, configured: bool, writable_paths: Mapping[str, Path],
+    ) -> RootValidation:
         if not configured:
             return RootValidation(label, path, False, "NOT CONFIGURED")
         if not path.exists():
@@ -129,13 +130,23 @@ class EmbercadePaths:
             return RootValidation(label, path, True, "NOT A DIRECTORY")
         if not os.access(path, os.R_OK | os.X_OK):
             return RootValidation(label, path, True, "NOT READABLE")
+        resolved = path.resolve()
+        for name, writable in writable_paths.items():
+            if resolved.is_relative_to(writable) or writable.is_relative_to(resolved):
+                return RootValidation(label, path, True, f"OVERLAPS WRITABLE {name if name.startswith('/') else name.upper()} DIRECTORY")
         return RootValidation(label, path, True, "OK")
 
-    def validate_collection_roots(self) -> tuple[RootValidation, RootValidation]:
+    def validate_collection_roots(self, *, extra_writable: tuple[Path, ...] = ()) -> tuple[RootValidation, RootValidation]:
         """Validate only root structure without enumerating any ROM or BIOS content."""
+        writable = {name: getattr(self, name).resolve()
+                    for name in ("config", "data", "cache", "state", "runtime")}
+        for path in (self.runtime / "frontend-root", self.runtime / "session", self.data / "cores",
+                     self.data / "providers/xenia", self.data / "providers/shadps4",
+                     self.isolated_bios / "xemu", self.saves / "xbox", *extra_writable):
+            writable[str(path)] = path.resolve()
         return (
-            self._validate_root("ROM root", self.rom_root, self.roms_configured),
-            self._validate_root("BIOS root", self.bios_root, self.bios_configured),
+            self._validate_root("ROM root", self.rom_root, self.roms_configured, writable),
+            self._validate_root("BIOS root", self.bios_root, self.bios_configured, writable),
         )
 
     @property

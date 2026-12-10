@@ -3,6 +3,34 @@
 For the graphical first-time walkthrough, start with [Getting Started](GETTING_STARTED.md).
 This page keeps the existing command-line, development and maintenance instructions.
 
+## Change the interface language or configure an emulator
+
+Open the main menu and choose **Embercade Settings → Interface Language**.
+Select **System Default**, **Deutsch**, **English (US)** or **English (UK)**.
+Leave the menu with **Back**, then restart Embercade. This choice applies to
+the frontend. Each emulator has its own language options.
+
+To configure an emulator without starting a game, choose **Embercade Settings
+→ Open Emulator Settings**. You can also open **Advanced System Options** from
+the game list and choose **Open Emulator Settings** for that system. Embercade
+shows the available emulators for its desktop launch routes and uses the same
+isolated profiles as the game launcher.
+
+Save changes in the emulator and close its window to return to Embercade.
+In RetroArch, choose **Configuration File → Save Current Configuration**
+before closing. All systems that use that emulator's base profile share its
+settings. A system or game may also have its own overrides.
+
+For shadPS4, this opens Big Picture. Choose **Settings** there.
+
+Dolphin initializes a new Wii profile in English. If Embercade normally
+launches Wii games in another language and you want English, first launch
+a Wii game once. Then open Dolphin from Embercade and select English.
+
+In Xenia Edge, the console language under **Configuration → Main → Language**
+persists. The **Controllers → Slot** assignment lasts for the current Xenia
+session. For a persistent SDL mapping, use **Configuration → HID/SDL**.
+
 ## Verify a download
 
 Keep the AppImage, checksum and manifest together. Use the exact filename of your downloaded release:

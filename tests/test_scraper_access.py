@@ -207,6 +207,157 @@ else: raise AssertionError('BIOS write was allowed')
         self.assertEqual(self.rom.read_bytes(), b'read only game')
         self.assertEqual(bios.read_bytes(), b'firmware')
 
+    def test_commit_keeps_both_aliases_read_only_and_preserves_failed_save(self):
+        from io import BytesIO
+        from embercade.scraper_access import _commit_gamelist, _gamelist_revision
+
+        targets = {}
+        mounts, missing = metadata_mounts(self.paths, self.catalog, gamelists=targets)
+        self.assertFalse(missing)
+        xml = self.system / "gamelist.xml"
+        self.assertEqual(targets, {str(xml): xml, "/userdata/roms/nes/gamelist.xml": xml})
+        self.assertNotIn(str(xml), mounts)
+        original = xml.read_bytes()
+        backups = self.paths.state / "gamelist-backups"
+        revision = _gamelist_revision(xml.stat())
+        _commit_gamelist(b"B", BytesIO(), xml, self.paths.rom_root, backups, revision)
+        with self.assertRaises(ET.ParseError):
+            _commit_gamelist(b"S", BytesIO(b"<gameList>"), xml, self.paths.rom_root, backups, revision)
+        self.assertEqual(xml.read_bytes(), original)
+        with patch("embercade.scraper_access.os.replace", side_effect=OSError):
+            with self.assertRaises(OSError):
+                _commit_gamelist(b"S", BytesIO(b"<gameList/>"), xml, self.paths.rom_root, backups, revision)
+        self.assertEqual(xml.read_bytes(), original)
+        _commit_gamelist(b"S", BytesIO(b"<gameList/>"), xml, self.paths.rom_root, backups, revision)
+        self.assertEqual(xml.read_bytes(), b"<gameList/>")
+        self.assertEqual([p.read_bytes() for p in backups.rglob("*.xml")], [original])
+        self.assertFalse(list(self.system.glob(".embercade-gamelist-*")))
+
+    @unittest.skipUnless(shutil.which("setfacl"), "ACL tools required")
+    def test_gamelist_shared_access_survives_replace_and_write_revocation(self):
+        from io import BytesIO
+        from embercade.scraper_access import _commit_gamelist, _gamelist_revision
+
+        xml = self.system / "gamelist.xml"
+        xml.write_bytes(b"<gameList/>")
+        subprocess.run(["setfacl", "-m", f"u:{os.getuid()}:r--", xml], check=True)
+        os.setxattr(xml, "user.fixture", b"shared metadata")
+        backups = self.paths.state / "backups"
+        previous = xml.stat()
+        permissions = {key: os.getxattr(xml, key) for key in os.listxattr(xml)}
+        self.assertIn("system.posix_acl_access", permissions)
+        _commit_gamelist(b"S", BytesIO(b"<gameList><game/></gameList>"), xml,
+                         self.paths.rom_root, backups, _gamelist_revision(previous))
+        after = xml.stat()
+        self.assertEqual((after.st_uid, after.st_gid, after.st_mode),
+                         (previous.st_uid, previous.st_gid, previous.st_mode))
+        self.assertEqual({key: os.getxattr(xml, key) for key in os.listxattr(xml)}, permissions)
+        xml.chmod(0o400)
+        if os.getuid() != 0:
+            with self.assertRaises(PermissionError):
+                _commit_gamelist(b"S", BytesIO(b"<gameList/>"), xml, self.paths.rom_root,
+                                 backups, _gamelist_revision(xml.stat()))
+        self.assertEqual(xml.read_bytes(), b"<gameList><game/></gameList>")
+
+    @unittest.skipUnless(shutil.which("g++") and shutil.which("bwrap"), "C++ and Bubblewrap required")
+    def test_native_gamelist_commits_across_two_sessions_and_timeout(self):
+        """Run with EMBERCADE_TEST_PUGIXML_SOURCE set to the pinned pugixml src directory."""
+        from contextlib import ExitStack
+        import threading
+        from embercade.scraper_access import gamelist_commit_queue
+
+        pugi = Path(os.environ.get("EMBERCADE_TEST_PUGIXML_SOURCE",
+                                  PROJECT / ".work/ui/es-source/external/pugixml/src"))
+        if not (pugi / "pugixml.cpp").is_file():
+            self.skipTest("pinned pugixml sources required")
+        compiler = self.base / "fixture"
+        include = self.base / "include/pugixml"
+        include.mkdir(parents=True)
+        (include / "src").symlink_to(pugi.resolve(), target_is_directory=True)
+        native_patch = PROJECT / "patches/emulationstation/0011-embercade-gamelist-save.patch"
+        subprocess.run(["git", "apply", "--include=es-app/src/EmbercadeGamelistSave.h",
+                        str(native_patch)], cwd=self.base, check=True)
+        cpp = self.base / "probe.cpp"
+        cpp.write_text(r'''
+#include "EmbercadeGamelistSave.h"
+#include <iostream>
+int main(int argc, char** argv) {
+    const std::string path = argv[1], name = argv[2];
+    const auto revision = EmbercadeGamelist::revision(path);
+    pugi::xml_document doc;
+    if (!doc.load_file(path.c_str())) return 2;
+    doc.child("gameList").append_child("game").text().set(name.c_str());
+    std::cout << "loaded" << std::endl;
+    char action;
+    while (std::cin >> action) {
+        bool ok = action == 'B' ? EmbercadeGamelist::backup(path, revision) :
+            action == 'T' ? EmbercadeGamelist::commit(path, &doc, revision, 150) :
+            EmbercadeGamelist::save(doc, path, revision);
+        std::cout << (ok ? "ok" : "failed") << std::endl;
+    }
+}
+''')
+        subprocess.run(["g++", "-std=c++17", "-I" + str(include.parent),
+                        "-I" + str(self.base / "es-app/src"), str(cpp), str(pugi / "pugixml.cpp"),
+                        "-o", str(compiler)], check=True)
+        xml = self.system / "gamelist.xml"
+        xml.write_bytes(b"<gameList><!--previous--></gameList>")
+        original = xml.read_bytes()
+        backups = self.paths.state / "backups"
+        target_a, target_b = {}, {}
+        mounts, _ = metadata_mounts(self.paths, self.catalog, gamelists=target_a)
+        metadata_mounts(self.paths, self.catalog, gamelists=target_b)
+
+        def ask(client, action):
+            client.stdin.write(action + "\n")
+            client.stdin.flush()
+            return client.stdout.readline().strip()
+
+        with ExitStack() as stack:
+            def start(targets, alias, name):
+                endpoint = stack.enter_context(gamelist_commit_queue(targets, self.paths.rom_root, backups))
+                client = subprocess.Popen(
+                    ["bwrap", "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
+                     "--ro-bind", "/lib64", "/lib64", "--ro-bind", str(self.paths.rom_root),
+                     str(self.paths.rom_root), "--ro-bind", str(self.paths.rom_root), "/userdata/roms",
+                     *mounts, "--bind", str(endpoint), "/queue", "--setenv", "EMBERCADE_GAMELIST_QUEUE",
+                     "/queue", "--setenv", "EMBERCADE_HOST_ROMS_ROOT", str(self.paths.rom_root),
+                     "--ro-bind", str(compiler), "/probe", "--", "/probe", alias, name],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                def finish():
+                    client.stdin.close()
+                    client.wait(timeout=10)
+                    client.stdout.close()
+                stack.callback(finish)
+                self.assertEqual(client.stdout.readline().strip(), "loaded")
+                return client
+
+            a = start(target_a, str(xml), "first")
+            b = start(target_b, "/userdata/roms/nes/gamelist.xml", "stale")
+            self.assertEqual(ask(b, "B"), "ok")
+            self.assertEqual(ask(a, "S"), "ok")
+            self.assertEqual(ask(b, "S"), "failed")
+            self.assertEqual(ask(b, "B"), "failed")
+            self.assertEqual([p.read_bytes() for p in backups.rglob("*.xml")], [original])
+            c = start(target_b, "/userdata/roms/nes/gamelist.xml", "second")
+            self.assertEqual(ask(c, "S"), "ok")
+            self.assertEqual([node.text for node in ET.parse(xml).findall("game")], ["first", "second"])
+            d = start(target_a, str(xml), "late")
+            copied = shutil.copyfileobj
+            resume = threading.Event()
+            completed = threading.Event()
+            def slow_copy(source, destination):
+                resume.wait(timeout=5)
+                copied(source, destination)
+                completed.set()
+            with patch("embercade.scraper_access.shutil.copyfileobj", side_effect=slow_copy):
+                try:
+                    self.assertEqual(ask(d, "T"), "failed")
+                finally:
+                    resume.set()
+                self.assertTrue(completed.wait(timeout=5))
+        self.assertEqual([node.text for node in ET.parse(xml).findall("game")], ["first", "second"])
+
     def test_build_contains_no_credentials_and_enables_existing_provider(self):
         build = (PROJECT / 'scripts/ui-build').read_text()
         patch = (PROJECT / 'patches/emulationstation/0002-embercade-screenscraper.patch').read_text()

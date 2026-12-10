@@ -13,10 +13,15 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 import tempfile
 import uuid
 
-from embercade.runtime import load_config
+from embercade.cores import read_retroarch_paths
+from embercade.executables import ProviderType
+from embercade.imports import KNOWN_APPIMAGES
+from embercade.paths import EmbercadePaths
+from embercade.runtime import emulator_provider_config, executable_config
 from embercade.version import __version__
 
 
@@ -596,53 +601,150 @@ def install_user(
     return result
 
 
-def _is_within(path: Path, parent: Path) -> bool:
+def _purge_path(value: object, home: Path) -> Path:
+    if not isinstance(value, str) or not value.strip():
+        raise InstallationError("purge needs a non-empty path for each configured reference")
+    if value == "~" or value.startswith("~/"):
+        path = home / value[2:]
+    else:
+        path = Path(value).expanduser()
+    if not path.is_absolute() or ".." in path.parts:
+        raise InstallationError(f"ambiguous purge reference: {value}")
+    return path
+
+
+def _canonical_purge_path(path: Path) -> Path:
+    # Permit missing suffixes but propagate access errors, dangling links and loops.
     try:
-        path.absolute().relative_to(parent.absolute())
-    except ValueError:
-        return False
-    return True
+        return path.resolve(strict=True)
+    except FileNotFoundError:
+        if path.is_symlink() or path == path.parent:
+            raise
+        return _canonical_purge_path(path.parent) / path.name
 
 
-def _purge_protected_paths(paths: UserInstallPaths) -> tuple[Path, ...]:
-    config_path = paths.config_root / "embercade.toml"
-    config = load_config(config_path)
-    protected: list[Path] = []
-    path_section = config.get("paths", {})
-    if isinstance(path_section, Mapping):
-        for name in ("roms", "bios"):
-            value = path_section.get(name)
-            if isinstance(value, str):
-                protected.append(Path(value).expanduser().absolute())
-    for section_name in ("executables", "emulators"):
-        section = config.get(section_name, {})
-        if not isinstance(section, Mapping):
+def _purge_protected_paths(
+    paths: UserInstallPaths, env: Mapping[str, str], config_path: Path | None,
+) -> list[Path]:
+    runtime_paths = EmbercadePaths.from_environment(env)
+    default_config = runtime_paths.config / "embercade.toml"
+    protected = []
+    fields = {
+        "paths": {"roms": "EMBERCADE_ROMS_ROOT", "bios": "EMBERCADE_BIOS_ROOT"},
+        "libretro": {"cores": "EMBERCADE_LIBRETRO_USER_CORES", "info": "EMBERCADE_LIBRETRO_USER_INFO",
+                     "share": None, "ppsspp_assets": "EMBERCADE_PPSSPP_ASSETS"},
+        "pcsx2": {"bios": "EMBERCADE_PCSX2_BIOS_SOURCE", "resources": "EMBERCADE_PCSX2_RESOURCES_SOURCE"},
+        "rpcs3": {"firmware_source": "EMBERCADE_RPCS3_FIRMWARE_SOURCE", "icons": "EMBERCADE_RPCS3_ICONS_SOURCE"},
+    }
+    for keys in fields.values():
+        for key in keys.values():
+            if key is not None and key in env:
+                protected.append(_purge_path(env[key], paths.home))
+    for key in (
+        "EMBERCADE_XEMU_FLASHROM_SOURCE", "EMBERCADE_XEMU_BOOTROM_SOURCE",
+        "EMBERCADE_XEMU_EEPROM_SOURCE", "EMBERCADE_XEMU_HDD_SOURCE",
+        "EMBERCADE_HOST_SLANG_ROOT", "EMBERCADE_SHADER_RESOURCES", "EMBERCADE_DECORATION_RESOURCES",
+    ):
+        if key in env:
+            protected.append(_purge_path(env[key], paths.home))
+
+    retroarch = Path(env.get("XDG_CONFIG_HOME", paths.home / ".config")) / "retroarch"
+    for key, default in (
+        ("EMBERCADE_RETROARCH_USER_CONFIG", retroarch / "retroarch.cfg"),
+        ("EMBERCADE_RETROARCH_SYSTEM_CONFIG", Path("/etc/retroarch.cfg")),
+    ):
+        file = _purge_path(env[key], paths.home) if key in env else default
+        protected.append(file)
+        canonical = _canonical_purge_path(file)
+        try:
+            mode = canonical.stat().st_mode
+        except FileNotFoundError:
+            if key in env:
+                raise InstallationError(f"missing configured RetroArch file: {file}")
             continue
-        for value in section.values():
-            candidate = value.get("executable") if isinstance(value, Mapping) else value
-            if isinstance(candidate, str) and os.sep in candidate:
-                executable = Path(candidate).expanduser().absolute()
-                # Imported known providers belong to Embercade's own data root.
-                # External provider paths still block an unsafe purge.
-                if any(_is_within(executable, paths.data_root / "providers" / name)
-                       for name in ("xenia", "shadps4")):
+        if not stat.S_ISREG(mode):
+            raise InstallationError(f"invalid RetroArch configuration file: {file}")
+        protected.extend(read_retroarch_paths(file, home=paths.home).values())
+    for name in ("cores", "info"):
+        protected.append(paths.home / ".config" / "retroarch" / name)
+    # Preserve references from the classic install as well as the active profile.
+    for file in dict.fromkeys((paths.config_root / "embercade.toml", default_config, config_path)):
+        if file is None:
+            continue
+        try:
+            canonical = _canonical_purge_path(file.absolute())
+            if not stat.S_ISREG(canonical.stat().st_mode):
+                raise InstallationError(f"invalid purge configuration file: {file}")
+        except FileNotFoundError:
+            if file == config_path or file.is_symlink():
+                raise InstallationError(f"missing purge configuration file: {file}")
+            # Detect dangling directory links in an otherwise optional default path.
+            _canonical_purge_path(file.parent.absolute())
+            continue
+        with canonical.open("rb") as stream:
+            config = tomllib.load(stream)
+        for section_name, keys in fields.items():
+            section = config.get(section_name, {})
+            if not isinstance(section, Mapping):
+                raise InstallationError(f"invalid purge configuration table: {section_name}")
+            protected.extend(_purge_path(section[key], paths.home) for key in keys if key in section)
+        overrides = config.get("libretro", {}).get("core_overrides", {})
+        if not isinstance(overrides, Mapping):
+            raise InstallationError("invalid libretro core overrides")
+        protected.extend(_purge_path(value, paths.home) for value in overrides.values())
+        executables = list(executable_config(config).values())
+        for name, provider in emulator_provider_config(config).items():
+            if provider.executable is None:
+                continue
+            if provider.provider_type is not ProviderType.NATIVE:
+                path = _purge_path(provider.executable, paths.home)
+                if provider.provider_type is ProviderType.APPIMAGE and name in KNOWN_APPIMAGES:
+                    directory = paths.data_root / "providers" / KNOWN_APPIMAGES[name][0]
+                    # Imports allow regular AppImages directly inside a real managed
+                    # directory, including previously imported copies with another name.
+                    if (path.parent == directory and path.suffix.casefold() == ".appimage"
+                            and not any(part.is_symlink() for part in (directory.parent, directory, path))
+                            and _canonical_purge_path(path) == _canonical_purge_path(paths.data_root)
+                            / path.relative_to(paths.data_root)):
+                        continue
+            executables.append(provider.executable)
+        for executable in executables:
+            if not executable.strip():
+                raise InstallationError("empty executable in purge configuration")
+            if os.sep not in executable:
+                located = shutil.which(executable, path=env.get("PATH", os.defpath))
+                if located is None:
                     continue
-                protected.append(executable)
-    return tuple(protected)
+                executable = located
+            path = _purge_path(executable, paths.home)
+            protected.append(path)
+    return protected
 
 
-def _validate_purge(paths: UserInstallPaths) -> None:
+def _validate_purge(paths: UserInstallPaths, env: Mapping[str, str], config_path: Path | None) -> None:
     owned = (paths.config_root, paths.data_root, paths.cache_root, paths.state_root)
-    for root in owned:
-        _require_exact_child(root, root.parent, "purge")
-        if root == paths.home:
-            raise InstallationError(f"refusing unsafe purge root: {root}")
-    for protected in _purge_protected_paths(paths):
+    try:
+        for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+                    "XDG_STATE_HOME", "EMBERCADE_CONFIG_HOME"):
+            if key in env and not Path(env[key]).is_absolute():
+                raise InstallationError(f"purge needs an absolute {key}")
+        roots = []
         for root in owned:
-            if _is_within(protected, root):
-                raise InstallationError(
-                    f"refusing purge because protected external content is inside {root}: {protected}"
-                )
+            _require_exact_child(root, root.parent, "purge")
+            canonical = _canonical_purge_path(root)
+            if (_canonical_purge_path(paths.home).is_relative_to(canonical)
+                    or ".." in root.parts or (root.exists() and not root.is_dir())):
+                raise InstallationError(f"refusing unsafe purge root: {root}")
+            roots.extend((root, canonical))
+        for protected in _purge_protected_paths(paths, env, config_path):
+            for path in (protected, _canonical_purge_path(protected)):
+                for root in roots:
+                    if path.is_relative_to(root) or root.is_relative_to(path):
+                        raise InstallationError(f"refusing purge: protected path {path} overlaps {root}")
+    except (OSError, ValueError, RuntimeError) as error:
+        if isinstance(error, InstallationError):
+            raise
+        raise InstallationError(f"cannot verify purge paths: {error}") from error
 
 
 def uninstall_user(
@@ -651,12 +753,13 @@ def uninstall_user(
     dry_run: bool = False,
     purge: bool = False,
     purge_confirmed: bool = False,
+    config_path: Path | None = None,
 ) -> InstallResult:
     paths = UserInstallPaths.from_environment(environment)
     if purge and not purge_confirmed:
         raise InstallationError("purge requires explicit confirmation")
     if purge:
-        _validate_purge(paths)
+        _validate_purge(paths, os.environ if environment is None else environment, config_path)
     manifest = _load_install_manifest(paths)
     if manifest is None:
         leftovers = any(

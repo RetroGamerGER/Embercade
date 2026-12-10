@@ -1,0 +1,224 @@
+// Local filesystem fixture. The Python driver inserts code from the pinned, patched ES tree.
+#include <cstring>
+#include "zip_file.hpp"
+#include "EmbercadeMediaPublish.h"
+#include <cerrno>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+#include <fcntl.h>
+#include <linux/fs.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using std::string;
+using Progress = std::function<void(const string)>;
+
+void require(bool condition, const char* message)
+{
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+string read(const string& path)
+{
+    std::ifstream input(path);
+    return string(std::istreambuf_iterator<char>(input), {});
+}
+
+namespace Utils { namespace FileSystem {
+struct FileSystemCache {
+    static void reset() {}
+    static void reset(const string&) {}
+};
+bool exists(const string& path) { return fs::exists(path); }
+bool createDirectory(const string& path) { return fs::create_directories(path) || fs::is_directory(path); }
+bool isDirectory(const string& path) { return fs::is_directory(path); }
+bool deleteDirectoryFiles(const string& path, bool) { return fs::remove_all(path) > 0; }
+bool removeFile(const string& path) { return fs::remove(path); }
+string getFileName(const string& path) { return fs::path(path).filename(); }
+bool renameFile(const string& src, const string& dst) { return std::rename(src.c_str(), dst.c_str()) == 0; }
+bool copyFile(const string& src, const string& dst)
+{
+    std::error_code ec;
+    return fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+}
+} }
+
+enum Status { REQ_PENDING, REQ_SUCCESS, REQ_IO_ERROR, REQ_FILESTREAM_ERROR };
+struct Request {
+    string mFilePath, mTempStreamPath;
+    FILE* mFile = nullptr;
+    Status mStatus = REQ_PENDING;
+    int mPosition = 0;
+    void onError(const char*) {}
+    void closeStream();
+    void open(const string& outputFilename)
+    {
+        mFilePath = outputFilename;
+        // MEDIA_OPEN
+    }
+    ~Request()
+    {
+        closeStream();
+        // MEDIA_CLEANUP
+    }
+};
+
+// MEDIA_CLOSE
+
+void publish(Request* req)
+{
+    req->closeStream();
+    // MEDIA_COMMIT
+}
+
+void checkMedia()
+{
+    std::ofstream("cover") << "old";
+    require(chmod("cover", 0640) == 0, "fixture permissions");
+    Request complete;
+    complete.open("cover");
+    require(complete.mFile && read("cover") == "old", "opening output discarded previous media");
+    std::fputs("complete", complete.mFile);
+    {
+        Request aborted;
+        aborted.open("cover");
+        require(aborted.mFile && aborted.mTempStreamPath != complete.mTempStreamPath,
+                "overlapping transfers share staging");
+        std::fputs("partial", aborted.mFile);
+    }
+    require(fs::exists(complete.mTempStreamPath) && read("cover") == "old",
+            "aborted request removed another request's data");
+    publish(&complete);
+    require(complete.mStatus == REQ_SUCCESS && read("cover") == "complete",
+            "completed media did not replace previous media");
+
+    struct stat info;
+    require(stat("cover", &info) == 0 && (info.st_mode & 0777) == 0640, "lost shared file mode");
+
+    for (const string directory : {"normal", "shared"}) {
+        auto reference = directory + "/reference";
+        std::ofstream(reference) << "reference";
+        Request fresh;
+        fresh.open(directory + "/fresh");
+        require(fresh.mFile, "cannot stage first download");
+        std::fputs("new", fresh.mFile);
+        publish(&fresh);
+        require(fresh.mStatus == REQ_SUCCESS, "first download failed");
+    }
+
+    Request diskFull;
+    diskFull.mFile = std::fopen("/dev/full", "wb");
+    require(diskFull.mFile != nullptr, "Linux disk-full fixture unavailable");
+    std::fputs("partial", diskFull.mFile);
+    diskFull.closeStream();
+    require(diskFull.mStatus == REQ_FILESTREAM_ERROR && read("cover") == "complete",
+            "buffered write failure was ignored");
+
+    Request failed;
+    failed.open("cover");
+    failed.closeStream();
+    fs::remove(failed.mTempStreamPath);
+    publish(&failed);
+    require(failed.mStatus == REQ_IO_ERROR && read("cover") == "complete",
+            "publication failure damaged previous media");
+}
+
+string _(const string& message) { return message; }
+namespace Paths {
+string getUserThemesPath() { return "."; }
+string getThemesPath() { return "."; }
+string getUserEmulationStationPath() { return "."; }
+}
+struct Theme { string name = "theme", url = "repo"; int size = 1; };
+std::vector<Theme> getBatoceraThemesList() { return {Theme()}; }
+string getGitRepositoryDefaultBranch(const string&) { return "main"; }
+
+thread_local string contents;
+thread_local bool overlap = false;
+std::mutex mutex;
+std::condition_variable ready;
+std::vector<string> staged;
+bool downloadGitRepository(const string&, const string&, const string& output, const string&,
+                           const Progress&, long long)
+{
+    fs::copy_file(contents + ".zip", output);
+    if (overlap) {
+        std::unique_lock<std::mutex> lock(mutex);
+        staged.push_back(fs::path(output).parent_path());
+        ready.notify_all();
+        ready.wait(lock, [] { return staged.size() == 2; });
+    }
+    return true;
+}
+
+namespace Utils { namespace Zip {
+struct ZipFile {
+    mz_zip_archive archive{};
+    mz_zip_archive* mZipArchive = &archive;
+    bool mZipFile = false;
+    bool load(const string& path) { return mZipFile = mz_zip_reader_init_file(&archive, path.c_str(), 0); }
+    ~ZipFile() { if (mZipFile) mz_zip_reader_end(&archive); }
+    bool extractTheme(const string& destination);
+};
+// THEME_EXTRACT
+} }
+// THEME_VALIDATION
+struct ApiSystem {
+    std::pair<string, int> installBatoceraTheme(string, const Progress&);
+};
+// THEME_INSTALL
+
+void checkThemes()
+{
+    ApiSystem api;
+    fs::create_directory("repo");
+    std::ofstream("repo/old") << "old";
+    contents = "partial";
+    require(api.installBatoceraTheme("theme", nullptr).second != 0 && read("repo/old") == "old",
+            "partial extraction displaced installed theme");
+    contents = "missing";
+    require(api.installBatoceraTheme("theme", nullptr).second != 0 && read("repo/old") == "old",
+            "theme without a descriptor displaced installed theme");
+    int abortStatus, successStatus;
+    auto update = [&](const string& value, int& status) {
+        contents = value;
+        overlap = true;
+        status = api.installBatoceraTheme("theme", nullptr).second;
+    };
+    std::thread abort(update, "partial", std::ref(abortStatus));
+    std::thread success(update, "finished", std::ref(successStatus));
+    abort.join();
+    success.join();
+    require(staged[0] != staged[1] && !fs::exists(staged[0]) && !fs::exists(staged[1]),
+            "theme staging ownership or cleanup failed");
+    require(abortStatus != 0 && successStatus == 0 && read("repo/member") == "finished",
+            "overlapping theme updates published incomplete data");
+
+    fs::rename("repo", "saved-theme");
+    std::ofstream("repo") << "occupied";
+    contents = "finished";
+    require(api.installBatoceraTheme("theme", nullptr).second != 0 && read("repo") == "occupied",
+            "failed theme activation damaged existing target");
+    fs::remove("repo");
+    require(api.installBatoceraTheme("theme", nullptr).second == 0 && read("repo/member") == "finished",
+            "first installation failed");
+}
+
+int main()
+{
+    checkMedia();
+    checkThemes();
+    std::cout << "Media and theme publication tests passed.\n";
+}

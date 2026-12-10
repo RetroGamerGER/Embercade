@@ -1,8 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import os
+import struct
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -37,6 +40,13 @@ def controller(*, device_path: Path = Path("/dev/input/event23")) -> ControllerD
         usb_product="028e",
         kernel_driver="xpad",
     )
+
+
+def mapped_controller() -> ControllerDevice:
+    return replace(controller(), mapping=(
+        "guid,pad,a:b0,b:b1,guide:b12,start:b11,dpup:h0.1,dpdown:h0.4,"
+        "dpleft:h0.8,dpright:h0.2,"
+    ))
 
 
 class ControllerTests(unittest.TestCase):
@@ -276,6 +286,100 @@ deviceName="Xbox 360 Controller" deviceGUID="030081b85e0400008e02000010010000">
             saved = ET.parse(destination).getroot().findall("./inputConfig")
             self.assertEqual(len(saved), 2)
             self.assertEqual(saved[0].find("./input").get("id"), "7")
+
+    def test_failed_xml_write_preserves_previous_mapping(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / "es_input.cfg"
+            database = root / "database.xml"
+            original = b'<inputList><inputConfig deviceName="Custom"/></inputList>'
+            destination.write_bytes(original)
+            database.write_text("<inputList/>")
+            device = mapped_controller()
+
+            def interrupted(target, **kwargs):
+                if isinstance(target, Path):
+                    target.write_bytes(b"<input")
+                else:
+                    target.write(b"<input")
+                raise OSError("simulated incomplete write")
+
+            with patch.object(ET.ElementTree, "write", side_effect=interrupted):
+                with self.assertRaises(OSError):
+                    write_es_input_override(device, database, destination)
+            self.assertEqual(destination.read_bytes(), original)
+
+    def test_mapping_update_preserves_posix_acl_and_readonly_profile(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "database.xml"
+            destination = root / "es_input.cfg"
+            database.write_text("<inputList/>")
+            destination.write_text("<inputList/>")
+            entries = [(1, 6, -1), (2, 4, os.getuid()), (4, 0, -1), (16, 4, -1), (32, 0, -1)]
+            acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+            os.setxattr(destination, "system.posix_acl_access", acl)
+            device = mapped_controller()
+            write_es_input_override(device, database, destination)
+            self.assertEqual(os.getxattr(destination, "system.posix_acl_access"), acl)
+            destination.chmod(0o400)
+            if not os.access(destination, os.W_OK):
+                original = destination.read_bytes()
+                with self.assertRaises(PermissionError):
+                    write_es_input_override(replace(device, name="Another pad"), database, destination)
+                self.assertEqual(destination.read_bytes(), original)
+
+    def test_mapping_changed_during_serialization_is_merged(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / "es_input.cfg"
+            database = root / "database.xml"
+            database.write_text("<inputList/>")
+            destination.write_text("<inputList/>")
+            device = mapped_controller()
+            write = ET.ElementTree.write
+            edited = False
+
+            def external_edit(tree, target, **kwargs):
+                nonlocal edited
+                write(tree, target, **kwargs)
+                if not edited:
+                    edited = True
+                    destination.write_text('<inputList><inputConfig deviceName="Edited"/></inputList>')
+
+            with patch.object(ET.ElementTree, "write", external_edit):
+                write_es_input_overrides(iter([device]), database, destination)
+            names = [item.get("deviceName") for item in ET.parse(destination).getroot()]
+            self.assertCountEqual(names, [device.name, "Edited"])
+
+    def test_overlapping_controller_updates_merge_both_devices(self) -> None:
+        with TemporaryDirectory() as directory, ThreadPoolExecutor(2) as pool:
+            root = Path(directory)
+            destination = root / "es_input.cfg"
+            database = root / "database.xml"
+            database.write_text("<inputList/>")
+            device = mapped_controller()
+            entered, release = Event(), Event()
+
+            def delayed_devices():
+                entered.set()
+                release.wait(5)
+                yield device
+
+            first = pool.submit(write_es_input_overrides, delayed_devices(), database, destination)
+            self.assertTrue(entered.wait(5))
+            second = pool.submit(write_es_input_override, replace(device, name="Pad B"),
+                                 database, destination)
+            try:
+                second.result(timeout=0.25)
+            except TimeoutError:
+                pass  # A serialized writer waits until the first operation commits.
+            finally:
+                release.set()
+            first.result()
+            second.result()
+            names = [item.get("deviceName") for item in ET.parse(destination).getroot()]
+            self.assertCountEqual(names, [device.name, "Pad B"])
 
     def test_live_sdl_mapping_fills_gap_in_pinned_database(self) -> None:
         with TemporaryDirectory() as directory:

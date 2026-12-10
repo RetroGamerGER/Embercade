@@ -8,13 +8,38 @@ import tomllib
 import unittest
 
 from embercade.cli import main
+from embercade.launcher import LaunchError
+from embercade.paths import EmbercadePaths
+from embercade.rpcs3 import Rpcs3RuntimeError
 from tests.test_imports import elf, XENIA_METADATA
 
 
 class ProviderConfigurationCliTests(unittest.TestCase):
+    def test_frontend_child_uses_selected_config_with_explicit_override(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = root / "frontend.toml"
+            override = root / "override.toml"
+            for config in (session, override):
+                config.write_text(f'[executables]\nretroarch = "/{config.stem}/retroarch"\n')
+            with (
+                patch.dict(os.environ, {"HOME": directory, "EMBERCADE_SESSION_CONFIG": str(session)}, clear=True),
+                patch("embercade.cli.prepare_launch_layout"),
+                patch("embercade.cli.create_launch_plan") as plan,
+                patch("embercade.cli.run_launch", return_value=0),
+            ):
+                for args, selected in (([], session), (["--config", str(override)], override)):
+                    with self.subTest(selected=selected):
+                        self.assertEqual(main([*args, "launch", "--system", "nes", "--rom", "fixture.nes",
+                                               "--no-controller", "--dry-run"]), 0)
+                        self.assertEqual(plan.call_args.kwargs["config"]["executables"]["retroarch"],
+                                         f"/{selected.stem}/retroarch")
+
     def test_setup_reports_invalid_provider_type_and_preserves_its_settings(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
+            collection = root / "collection"
+            collection.mkdir()
             config = root / "embercade.toml"
             provider = {"provider": "typo", "executable": "/external/Provider.AppImage"}
             config.write_text(
@@ -26,7 +51,7 @@ class ProviderConfigurationCliTests(unittest.TestCase):
                 redirect_stdout(output), redirect_stderr(errors),
                 self.assertRaises(SystemExit) as exit_status,
             ):
-                main(["--config", str(config), "setup", "--roms", directory, "--bios", directory])
+                main(["--config", str(config), "setup", "--roms", str(collection), "--bios", str(collection)])
             self.assertEqual(exit_status.exception.code, 2)
             self.assertIn("existing provider needs attention; settings kept", output.getvalue())
             self.assertIn("invalid Embercade configuration", errors.getvalue())
@@ -80,6 +105,87 @@ class ProviderConfigurationCliTests(unittest.TestCase):
             self.assertIn("Every [executables] value must be a string", errors.getvalue())
             self.assertNotIn("Traceback", output.getvalue() + errors.getvalue())
             self.assertEqual(config.read_text(), original)
+
+
+class Rpcs3LaunchCliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        environment = {"HOME": str(self.root / "home"), "PATH": ""}
+        patcher = patch.dict(os.environ, environment, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config = self.root / "embercade.toml"
+        self.config.write_text("")
+        self.paths = EmbercadePaths.from_environment()
+
+    def _installed_firmware(self) -> dict[Path, bytes]:
+        profile = self.paths.emulator_configs / "rpcs3"
+        for name in ("dev_flash/vsh/etc", "dev_flash2", "dev_flash3"):
+            (profile / name).mkdir(parents=True)
+        (profile / "dev_flash/vsh/etc/version.txt").write_text("release:04.9000:build:test\n")
+        return {p: p.read_bytes() for p in profile.rglob("*") if p.is_file()}
+
+    def test_ps3_launch_prepares_existing_firmware_and_reaches_launch_runner(self) -> None:
+        original = self._installed_firmware()
+        plan = object()
+        with (
+            patch("embercade.cli.prepare_launch_layout"),
+            patch("embercade.cli.create_launch_plan", return_value=plan) as create,
+            patch("embercade.cli.run_launch", return_value=0) as run,
+        ):
+            result = main(["--config", str(self.config), "launch", "--system", "ps3",
+                           "--rom", str(self.root / "Game.ps3"), "--dry-run", "--no-controller"])
+        self.assertEqual(result, 0)
+        self.assertEqual(create.call_args.kwargs["system"], "ps3")
+        self.assertEqual(create.call_args.kwargs["controllers"], ())
+        run.assert_called_once_with(plan)
+        self.assertEqual({p: p.read_bytes() for p in original}, original)
+
+    def test_ps3_firmware_error_is_reported_before_emulator_launch(self) -> None:
+        errors = StringIO()
+        with (
+            patch("embercade.cli.prepare_launch_layout"),
+            patch("embercade.cli.prepare_rpcs3_firmware",
+                  side_effect=Rpcs3RuntimeError("RPCS3 firmware source is unavailable")),
+            patch("embercade.cli.create_launch_plan") as create,
+            patch("embercade.cli.run_launch") as run,
+            redirect_stderr(errors),
+            self.assertRaises(SystemExit) as status,
+        ):
+            main(["--config", str(self.config), "launch", "--system", "ps3",
+                  "--rom", str(self.root / "Game.ps3"), "--dry-run", "--no-controller"])
+        self.assertEqual(status.exception.code, 2)
+        self.assertIn("RPCS3 firmware source is unavailable", errors.getvalue())
+        self.assertNotIn("Traceback", errors.getvalue())
+        create.assert_not_called()
+        run.assert_not_called()
+
+    def test_other_emulator_launch_error_keeps_its_original_diagnostic(self) -> None:
+        errors = StringIO()
+        with (
+            patch("embercade.cli.prepare_launch_layout"),
+            patch("embercade.cli.create_launch_plan",
+                  side_effect=LaunchError("Selected ROM is not readable")),
+            patch("embercade.cli.run_launch") as run,
+            redirect_stderr(errors),
+            self.assertRaises(SystemExit) as status,
+        ):
+            main(["--config", str(self.config), "launch", "--system", "nes",
+                  "--rom", str(self.root / "Game.nes"), "--dry-run", "--no-controller"])
+        self.assertEqual(status.exception.code, 2)
+        self.assertIn("Selected ROM is not readable", errors.getvalue())
+        self.assertNotIn("Traceback", errors.getvalue())
+        run.assert_not_called()
+
+    def test_installer_reuses_installed_firmware_without_opening_emulator(self) -> None:
+        original = self._installed_firmware()
+        with patch("embercade.cli.open_firmware_installer") as open_installer:
+            result = main(["--config", str(self.config), "installer", "firmware"])
+        self.assertEqual(result, 0)
+        open_installer.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in original}, original)
 
 
 if __name__ == "__main__":

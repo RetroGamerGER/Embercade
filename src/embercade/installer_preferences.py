@@ -9,8 +9,7 @@ import tomllib
 
 from embercade.exit_hotkey import EXIT_HOTKEYS
 from embercade.i18n import SUPPORTED_LANGUAGES
-from embercade.runtime import load_config
-from embercade.setup_flow import _replace_table_values, write_config_atomic
+from embercade.setup_flow import _replace_table_values, read_config_text, write_config_atomic
 
 
 def saved_language(config: Mapping) -> str | None:
@@ -22,11 +21,12 @@ def saved_language(config: Mapping) -> str | None:
 def save_language(path: Path, language: str) -> None:
     if language not in SUPPORTED_LANGUAGES:
         raise ValueError("Unsupported installer language")
-    config = load_config(path)  # Refuse to repair/replace malformed existing configuration.
+    original = read_config_text(path)
+    text = original or ""
+    config = tomllib.loads(text)
     if not isinstance(config.get("installer", {}), Mapping):
         raise ValueError("[installer] must be a TOML table")
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    write_config_atomic(path, _replace_table_values(text, "installer", {"language": json.dumps(language)}))
+    write_config_atomic(path, _replace_table_values(text, "installer", {"language": json.dumps(language)}), expected=original)
 
 
 def save_exit_hotkey(path: Path, hotkey: str) -> None:
@@ -40,13 +40,14 @@ def save_exit_hotkey(path: Path, hotkey: str) -> None:
         raise ValueError("Unsupported controller exit hotkey")
     if path.is_symlink():
         raise ValueError("Refusing to replace symlinked configuration")
-    config = load_config(path)
+    original = read_config_text(path)
+    text = original or ""
+    config = tomllib.loads(text)
     section = config.get("controller", {})
     if not isinstance(section, Mapping):
         raise ValueError("[controller] must be a TOML table")
     if section.get("exit_hotkey") == hotkey:
         return
-    text = path.read_bytes().decode("utf-8") if path.exists() else ""
     expected = {**config, "controller": {**section, "exit_hotkey": hotkey}}
     value = json.dumps(hotkey)
     newline = "\r\n" if "\r\n" in text else "\n"
@@ -58,7 +59,7 @@ def save_exit_hotkey(path: Path, hotkey: str) -> None:
             return False
         if not matches:
             return False
-        write_config_atomic(path, candidate)
+        write_config_atomic(path, candidate, expected=original)
         return True
 
     # Replace only a scalar's value, retaining its indentation and inline comment.
