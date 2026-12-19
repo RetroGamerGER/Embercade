@@ -32,7 +32,7 @@ You provide your own legally obtained games, BIOS/firmware files and compatible 
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.5, the filename is `Embercade-1.0.5-x86_64.AppImage`.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.6, the filename is `Embercade-1.0.6-x86_64.AppImage`.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -383,7 +383,7 @@ To update manually, follow these steps.
 
 1. Close Embercade completely.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
-3. [Verify the 1.0.5 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+3. [Verify the 1.0.6 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
 4. Open the **new download** with the [setup wizard](#optional-using-the-terminal) using the `wizard` argument. To keep the current layout, choose **Update local AppImage** on the welcome page (1.0.5 or later). **Check existing setup** runs checks only. The full setup also offers **Keep a stable local AppImage copy** under **Desktop integration**.
 5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Embercade Settings → Software Updates**.
 
@@ -427,23 +427,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.5. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.6. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.5-x86_64.AppImage
-./Embercade-1.0.5-x86_64.AppImage
+chmod +x Embercade-1.0.6-x86_64.AppImage
+./Embercade-1.0.6-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.5-x86_64.AppImage wizard
+./Embercade-1.0.6-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.5-x86_64.AppImage doctor
+./Embercade-1.0.6-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

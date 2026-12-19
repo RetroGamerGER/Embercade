@@ -24,6 +24,42 @@ from embercade.provider_runner import (
 
 
 class ProviderRunnerTests(unittest.TestCase):
+    def test_host_child_starts_providers_without_wrapper_pythonpath(self) -> None:
+        # The user manager launches the child by path with its own environment.
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            provider = root / "Test provider"
+            provider.write_text('#!/bin/sh\nprintf "%s\\n" "$1"\n', encoding="utf-8")
+            provider.chmod(0o700)
+            for name in ("xenia-edge", "shadps4"):
+                with self.subTest(provider=name):
+                    environment = {
+                        "EMBERCADE_EXTERNAL_PROVIDER_EXECUTABLE": str(provider),
+                        "EMBERCADE_EXTERNAL_PROVIDER_ID": name,
+                        "EMBERCADE_EXTERNAL_PROVIDER_HOME": directory,
+                        "EMBERCADE_EXTERNAL_PROVIDER_TMPDIR": directory,
+                        "XDG_CONFIG_HOME": directory,
+                        "XDG_CACHE_HOME": directory,
+                        "XDG_STATE_HOME": directory,
+                        "XDG_RUNTIME_DIR": directory,
+                    }
+                    command = build_host_provider_command(
+                        ("Test Game",), environment=environment, working_directory=root,
+                        systemd_run=Path("/usr/bin/systemd-run"),
+                    )
+                    child_env = dict(
+                        arg.removeprefix("--setenv=").split("=", 1)
+                        for arg in command if arg.startswith("--setenv=")
+                    )
+                    self.assertNotIn("PYTHONPATH", child_env)
+                    child = subprocess.run(
+                        command[command.index("--") + 1:], cwd=root,
+                        env=dict(child_env, PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1"),
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(child.returncode, 0, child.stderr)
+                    self.assertEqual(child.stdout, "Test Game\n")
+
     def test_service_control_uses_host_runtime_without_changing_provider_environment(self) -> None:
         environment = {
             "XDG_RUNTIME_DIR": "/userdata/system/xdg/runtime/embercade",

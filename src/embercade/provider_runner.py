@@ -14,6 +14,10 @@ import subprocess
 import sys
 import time
 
+# systemd runs --host-child by file path without the wrapper's PYTHONPATH.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from embercade.controller_exit import watch_forwarded_exit
 
 

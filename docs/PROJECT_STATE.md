@@ -1,5 +1,12 @@
 # Embercade Project State
 
+## External emulator launches in 1.0.6
+
+The host process for Xenia Edge and shadPS4 AppImages loads Embercade's
+controller support relative to its own file. This fixes a startup failure
+introduced in 1.0.5 when the user service launched the helper without the
+wrapper's Python search path. The fix covers games and emulator settings.
+
 ## Stability changes for 1.0.5
 
 The pinned batocera-launch runtime retains its Configgen Libretro adapter.

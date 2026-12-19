@@ -4,9 +4,9 @@
 
 Open the [latest release](https://github.com/RetroGamerGER/Embercade/releases/latest)
 or choose your AppImage version in the [release history](https://github.com/RetroGamerGER/Embercade/releases).
-For v1.0.5, use `Embercade-1.0.5-sources-and-notices.tar.gz` and the
-matching `Embercade-1.0.5-sources.manifest.json`. The Git bundle
-`Embercade-1.0.5-public-source.bundle` contains the public project history
+For v1.0.6, use `Embercade-1.0.6-sources-and-notices.tar.gz` and the
+matching `Embercade-1.0.6-sources.manifest.json`. The Git bundle
+`Embercade-1.0.6-public-source.bundle` contains the public project history
 through the build revision. See [Software updates](SOFTWARE_UPDATES.md#verifying-the-first-download)
 for the signed release metadata and the public key fingerprint.
 
