@@ -318,6 +318,8 @@ else:
                 )
 
             joined = "\n".join(command)
+            if Path("/usr/lib64").is_symlink() and Path("/usr/lib64").resolve() == Path("/usr/lib"):
+                self.assertIn("--symlink\nlib\n/usr/lib64\n", joined)
             mounts = tuple(zip(command, command[1:], command[2:]))
             self.assertIn(("--ro-bind", str(selected_config), "/run/embercade-selected-config.toml"), mounts)
             self.assertIn(("--ro-bind-try", "/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES",

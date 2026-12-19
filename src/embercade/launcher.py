@@ -34,6 +34,10 @@ from embercade.imports import ImportError as ManagedImportError, inspect_provide
 class LaunchError(RuntimeError):
     """A launch prerequisite is missing or unsafe."""
 
+    def __init__(self, message: str, *, reason: str = "config"):
+        super().__init__(message)
+        self.reason = reason
+
 
 SIMPLE_LIBRETRO_SYSTEMS = frozenset(
     {
@@ -144,7 +148,7 @@ def _prepare_ppsspp_system_directory(
     try:
         source = resolve_ppsspp_assets(paths, config, environment)
     except PpssppAssetsError as error:
-        raise LaunchError(str(error)) from error
+        raise LaunchError(str(error), reason="firmware") from error
 
     system_directory = paths.isolated_bios / "psp"
     system_directory.mkdir(parents=True, exist_ok=True)
@@ -260,6 +264,22 @@ def emulator_environment(paths: EmbercadePaths, source_env: Mapping[str, str]) -
     return launch_env
 
 
+def validate_game_file(system: str, rom: Path) -> None:
+    """Check only the selected game's launch file, without preparing a profile."""
+    rom = rom.expanduser().absolute()
+    if system == "ps3":
+        eboot = rom / "PS3_GAME" / "USRDIR" / "EBOOT.BIN"
+        if not rom.is_dir() or not os.access(rom, os.R_OK) or not eboot.is_file() or not os.access(eboot, os.R_OK):
+            raise LaunchError(f"PS3 game directory is missing a readable EBOOT.BIN: {rom}", reason="game")
+    elif system == "ps4":
+        eboot = rom / "eboot.bin" if rom.is_dir() else rom
+        valid_layout = (rom.suffix == ".ps4" and rom.is_dir()) or (rom.suffix == ".zar" and rom.is_file())
+        if not valid_layout or not eboot.is_file() or not os.access(eboot, os.R_OK):
+            raise LaunchError(f"PS4 content needs a readable eboot.bin directory or ZAR archive: {rom}", reason="game")
+    elif not rom.is_file() or not os.access(rom, os.R_OK):
+        raise LaunchError(f"ROM is not a readable file: {rom}", reason="game")
+
+
 def create_launch_plan(
     *,
     system: str,
@@ -274,29 +294,19 @@ def create_launch_plan(
     batocera_choice: BatoceraSystemChoice | None = None,
 ) -> LaunchPlan:
     if controllers is not None and controller is not None:
-        raise LaunchError("Pass either controller or controllers, not both")
+        raise LaunchError("Pass either controller or controllers, not both", reason="controller")
     active_controllers = (controller,) if controllers is None and controller is not None else (controllers or ())
     if len(active_controllers) > 8:
-        raise LaunchError("Batocera supports at most eight controller player slots")
+        raise LaunchError("Batocera supports at most eight controller player slots", reason="controller")
     controller = active_controllers[0] if active_controllers else None
     if system not in SUPPORTED_LAUNCH_SYSTEMS:
         raise LaunchError(f"Embercade has no implemented launch path for system '{system}'")
 
     rom = rom.expanduser().absolute()
-    if system == "ps3":
-        eboot = rom / "PS3_GAME" / "USRDIR" / "EBOOT.BIN"
-        if not rom.is_dir() or not os.access(rom, os.R_OK) or not eboot.is_file():
-            raise LaunchError(f"PS3 game directory is missing a readable EBOOT.BIN: {rom}")
-    elif system == "ps4":
-        eboot = rom / "eboot.bin" if rom.is_dir() else rom
-        valid_layout = (rom.suffix == ".ps4" and rom.is_dir()) or (rom.suffix == ".zar" and rom.is_file())
-        if not valid_layout or not eboot.is_file() or not os.access(eboot, os.R_OK):
-            raise LaunchError(f"PS4 content needs a readable eboot.bin directory or ZAR archive: {rom}")
-    elif not rom.is_file() or not os.access(rom, os.R_OK):
-        raise LaunchError(f"ROM is not a readable file: {rom}")
+    validate_game_file(system, rom)
 
     if not runtime.launcher.is_file() or not os.access(runtime.launcher, os.X_OK):
-        raise LaunchError("Embercade runtime is not prepared; run scripts/runtime-prepare")
+        raise LaunchError("Embercade runtime is not prepared; run scripts/runtime-prepare", reason="runtime")
 
     source_env = os.environ if environment is None else environment
     system_directory = (
@@ -307,7 +317,7 @@ def create_launch_plan(
     try:
         display_resolution = current_resolution(source_env)
     except DisplayResolutionError as error:
-        raise LaunchError(str(error)) from error
+        raise LaunchError(str(error), reason="runtime") from error
     resolver = ExecutableResolver(
         executable_config(config),
         providers=emulator_provider_config(config),
@@ -318,12 +328,12 @@ def create_launch_plan(
         executable_resolution = resolver.resolve(executable_name)
         executable = executable_resolution.path
     except ExecutableResolutionError as error:
-        raise LaunchError(str(error)) from error
+        raise LaunchError(str(error), reason="emulator") from error
     if system == "ps4":
         try:
             inspect_provider(executable, provider="shadps4", require_executable=True)
         except ManagedImportError as error:
-            raise LaunchError(f"shadPS4 AppImage: {error}") from error
+            raise LaunchError(f"shadPS4 AppImage: {error}", reason="emulator") from error
     host_provider_runner: Path | None = None
     if executable_resolution.provider_type is ProviderType.APPIMAGE:
         runner_text = source_env.get("EMBERCADE_HOST_PROVIDER_RUNNER")
@@ -367,12 +377,12 @@ def create_launch_plan(
         try:
             core = LibretroCoreResolver.from_host(config, source_env).resolve(core_name).path
         except (CoreResolutionError, ValueError) as error:
-            raise LaunchError(str(error)) from error
+            raise LaunchError(str(error), reason="core") from error
         core_dir = core.parent
         if system == "3do" and core_name == "opera":
             firmware = inspect_opera_bios(paths.bios_root)
             if not firmware.available:
-                raise LaunchError(f"3DO BIOS {firmware.status}: {firmware.detail}")
+                raise LaunchError(f"3DO BIOS {firmware.status}: {firmware.detail}", reason="bios")
     xemu_files = isolated_xemu_files(paths) if system == "xbox" else None
     pcsx2_runtime = resolve_pcsx2_runtime(paths, config, source_env) if system == "ps2" else None
     rpcs3_runtime = resolve_rpcs3_runtime(paths, config, source_env) if system == "ps3" else None
@@ -386,7 +396,7 @@ def create_launch_plan(
             if label == "EEPROM" and not path.exists() and not path.is_symlink():
                 continue  # Xemu generates it at this isolated, configured path.
             if not path.is_file() or not os.access(path, os.R_OK):
-                raise LaunchError(f"Isolated Xemu {label} is unavailable: {path}")
+                raise LaunchError(f"Isolated Xemu {label} is unavailable: {path}", reason="firmware")
     try:
         resources = BatoceraResources.for_project(runtime.project_root, source_env)
         from embercade.shaders import prepare_host_runtime
@@ -400,7 +410,7 @@ def create_launch_plan(
         if system not in {"ps2", "xbox", "gamecube", "wii"}:
             resources.validate()
     except ResourceError as error:
-        raise LaunchError(str(error)) from error
+        raise LaunchError(str(error), reason="runtime") from error
     launch_env = emulator_environment(paths, source_env)
     host_runtime_dir = source_env.get("XDG_RUNTIME_DIR")
     if system in {"ps2", "xbox", "gamecube", "wii"} and host_runtime_dir:
@@ -621,7 +631,7 @@ def _run_launch(plan: LaunchPlan) -> int:
                 returncode = process.wait()
             completed = subprocess.CompletedProcess(plan.command, returncode)
         except ControllerExitError as error:
-            raise LaunchError(str(error)) from error
+            raise LaunchError(str(error), reason="controller") from error
     else:
         completed = subprocess.run(plan.command, **run_options)
     if sync_azahar:

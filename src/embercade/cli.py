@@ -9,6 +9,7 @@ from pathlib import Path
 import os
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 from embercade.controller import (
@@ -73,7 +74,7 @@ from embercade.libretro_dry_run import (
 from embercade.paths import EmbercadePaths
 from embercade.policy import DesktopPolicy
 from embercade.production import ProductionError, ProductionLayout, run_production
-from embercade.pcsx2 import Pcsx2RuntimeError
+from embercade.pcsx2 import Pcsx2BiosError, Pcsx2RuntimeError
 from embercade.rpcs3 import (
     Rpcs3RuntimeError, existing_firmware_package, inspect_rpcs3_firmware,
     open_firmware_installer, prepare_rpcs3_firmware,
@@ -163,6 +164,14 @@ def _parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
     updates = subparsers.add_parser("updates", help="communicate with this frontend's update session")
     updates.add_argument("arguments", nargs="+")
+    checks = subparsers.add_parser("system-check", help="check the selected desktop systems without launching games")
+    check_commands = checks.add_subparsers(dest="check_command", required=True)
+    check_commands.add_parser("setup", help="request the setup wizard after a confirmed frontend exit")
+    run = check_commands.add_parser("run", help="stream read-only results to the frontend")
+    run.add_argument("--scope", default="mine", metavar="mine|all|general|SYSTEM")
+    run.add_argument("--systems", help="comma-separated library system IDs supplied by EmulationStation")
+    run.add_argument("--language", choices=("de", "en"), default="en")
+    run.add_argument("--rom", type=Path, help="check the chosen game's settings for a single system")
     preferences = subparsers.add_parser("emulator-settings", help="open an emulator's configuration window")
     action = preferences.add_mutually_exclusive_group(required=True)
     action.add_argument("--list", action="store_true", help="list available emulator profiles and their systems")
@@ -416,6 +425,38 @@ def _suggest_core_source(resolver: LibretroCoreResolver) -> Path | None:
     return best
 
 
+def _launch_notice(paths: EmbercadePaths, reason: str) -> None:
+    """Deliver one code to the native menu, never an exception or a log line."""
+    location = paths.logs / "launch-notice.txt"
+    if os.environ.get("EMBERCADE_LAUNCH_NOTICE_PATH") != str(location):
+        return
+    try:
+        # A startup failure takes priority over an optional shader warning.
+        with tempfile.TemporaryDirectory(dir=paths.logs) as temporary:
+            pending = Path(temporary) / "notice"
+            pending.write_text(f"start-{reason}\n", encoding="ascii")
+            os.replace(pending, location)
+    except OSError:
+        # Preserve the original launch failure when the log directory is unavailable.
+        pass
+
+
+def _launch_error_reason(error: Exception) -> str:
+    if isinstance(error, LaunchError):
+        return error.reason
+    if isinstance(error, ControllerUnavailable):
+        return "controller"
+    if isinstance(error, ProfileBusy):
+        return "busy"
+    if isinstance(error, Pcsx2BiosError):
+        return "bios"
+    if isinstance(error, (Rpcs3RuntimeError, XemuRuntimeError)):
+        return "firmware"
+    if isinstance(error, (ValueError, Pcsx2RuntimeError)):
+        return "config"
+    return "failed"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -494,7 +535,10 @@ def main(argv: list[str] | None = None) -> int:
 
     base_paths = EmbercadePaths.from_environment()
     config_path = args.config
-    if config_path is None and args.command in ("launch", "emulator-settings"):
+    if args.command == "system-check" and args.check_command == "setup":
+        from embercade.production import request_setup
+        return request_setup(base_paths)
+    if config_path is None and args.command in ("launch", "emulator-settings", "system-check"):
         session_config = os.environ.get("EMBERCADE_SESSION_CONFIG")
         if session_config:
             config_path = Path(session_config)
@@ -711,15 +755,33 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
         if args.command in (None, "start") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
             return main(["--config", str(config_path), "wizard"])
+        if args.command == "launch" and not args.dry_run:
+            _launch_notice(base_paths, "config")
         parser.error(f"invalid Embercade configuration {config_path}: {error}")
     try:
         paths = EmbercadePaths.from_environment(config=config)
     except ValueError as error:
+        if args.command == "launch" and not args.dry_run:
+            _launch_notice(base_paths, "config")
         parser.error(f"invalid Embercade configuration {config_path}: {error}")
 
     if args.command is None:
         args.command = "start"
         args.windowed = False
+
+    if args.command == "system-check":
+        from embercade.system_check_ui import run_checks
+        project = _project_root()
+        try:
+            run_checks(paths=paths, config=config, runtime=_project_runtime(project),
+                       catalog_root=_systems_config(project).parent, environment=os.environ,
+                       language=args.language, scope=args.scope, systems=args.systems,
+                       rom=args.rom, stream=sys.stdout)
+        except BrokenPipeError:
+            return 0
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(f"system check unavailable: {error}")
+        return 0
 
     if args.command == "emulator-settings":
         try:
@@ -868,6 +930,7 @@ def main(argv: list[str] | None = None) -> int:
                 config,
                 config_path=config_path,
                 frontend_arguments=("--windowed",) if args.windowed else (),
+                open_setup=lambda: main(["--config", str(config_path), "wizard"]),
             )
         except (OSError, ProductionError, ValueError) as error:
             parser.error(str(error))
@@ -1325,7 +1388,14 @@ def main(argv: list[str] | None = None) -> int:
                     dry_run=args.dry_run,
                     controllers=controllers,
                 )
-                return run_launch(plan)
+                status = run_launch(plan)
+                if not args.dry_run and status not in (0, -2, -9, -15, 130, 137, 143):
+                    # Preserve normal controller exits and Batocera's documented
+                    # startup diagnoses. Unknown failures get no guessed cause.
+                    reason = {201: "config", 202: "config", 203: "emulator",
+                              204: "emulator", 205: "core"}.get(status, "failed")
+                    _launch_notice(paths, reason)
+                return status
         except (
             ProfileBusy,
             ControllerUnavailable,
@@ -1336,5 +1406,7 @@ def main(argv: list[str] | None = None) -> int:
             OSError,
             ValueError,
         ) as error:
+            if not args.dry_run:
+                _launch_notice(paths, _launch_error_reason(error))
             parser.error(str(error))
     return 2

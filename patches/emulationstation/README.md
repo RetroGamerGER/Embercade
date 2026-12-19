@@ -48,3 +48,13 @@ The native frontend displays status and sends actions, including frontend
 readiness, game start and return, and explicit quit. See
 [Software updates](../../docs/SOFTWARE_UPDATES.md) for the host service,
 standalone starter and release requirements.
+
+`0019-embercade-system-check.patch` adds **System Check** to Embercade settings.
+The frontend passes loaded source system IDs to an on-demand, read-only CLI
+and drains its progress pipe without blocking the frame loop. Only completed
+reports replace the session cache. The page supports cancellation, retries,
+collection filters and optional startup notifications. A game-start failure
+can open the matching check with that game's effective settings. The existing
+one-shot notice file carries only recognized reason codes. Neither raw logs
+nor user-supplied error messages are displayed. Opening setup requires a
+separate confirmation.

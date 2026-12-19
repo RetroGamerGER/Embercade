@@ -119,6 +119,10 @@ class ProjectRuntime:
     def for_application(cls, application_root: Path) -> "ProjectRuntime":
         """Select an installed runtime when present, otherwise the dev runtime."""
         installed = application_root / "runtime"
+        # A source checkout keeps only build inputs in runtime/. Its actual
+        # environment is prepared below .work by scripts/runtime-prepare.
+        if (installed / "requirements.lock").is_file() and not (installed / "venv").is_dir():
+            return cls(application_root)
         return cls(
             application_root,
             installed_root=installed if installed.is_dir() else None,

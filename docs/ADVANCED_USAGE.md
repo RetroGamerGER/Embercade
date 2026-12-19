@@ -33,16 +33,16 @@ session. For a persistent SDL mapping, use **Configuration → HID/SDL**.
 
 ## Verify a download
 
-For the first installation of 1.0.3, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
+For the first installation of 1.0.4, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
 The following checksum is also available for checking a download for corruption.
 
 Download the AppImage and its matching `.AppImage.sha256` file from the
 [same release](https://github.com/RetroGamerGER/Embercade/releases/latest).
 Keep both original filenames. In the download folder, run the command below
-using your checksum filename. This example uses version 1.0.3.
+using your checksum filename. This example uses version 1.0.4.
 
 ```sh
-sha256sum -c Embercade-1.0.3-x86_64.AppImage.sha256
+sha256sum -c Embercade-1.0.4-x86_64.AppImage.sha256
 ```
 
 Wait for `OK` before launching the AppImage. If verification fails, check
@@ -147,6 +147,22 @@ On other distributions it provides diagnostics only.
 
 
 ## Configuration and diagnostics
+
+For controller-based diagnostics see [System Check](GETTING_STARTED.md#system-check).
+The following read-only commands use the same checks as the menu and emit
+tab-separated results. The output may include local paths. Review it before sharing.
+
+```sh
+embercade system-check run --scope mine
+embercade system-check run --scope all --language de
+embercade system-check run --scope general
+embercade system-check run --scope nes --rom "/absolute/path/to/game.nes"
+```
+
+In the menu, EmulationStation supplies the loaded system IDs. The terminal
+uses the game folders when the list is omitted. Individual results describe
+the current host and the selected launch configuration. The separate
+`system-coverage` report records catalog coverage and gameplay evidence.
 
 The configuration file is `$XDG_CONFIG_HOME/embercade/embercade.toml`, or
 `~/.config/embercade/embercade.toml` when `XDG_CONFIG_HOME` is unset. A minimal

@@ -58,6 +58,10 @@ Start Embercade from your desktop or add it to Steam, complete with library artw
 
 The English/German setup wizard helps you configure game and BIOS folders, controller shortcuts, optional host software and desktop integration. You supply your own legally obtained games, firmware, emulators and Libretro cores; Embercade does not bundle them.
 
+### Check a system before playing
+
+Open **Embercade Settings → System Check** to find missing emulators, cores, libraries and system files. Start with systems in your library, show only issues or include all supported systems. Select a result for the expected file and suggested next step. If a game fails to start, open the check from the error message to include that game's settings. [How to use System Check](docs/GETTING_STARTED.md#system-check)
+
 ## Screenshots
 
 These are screenshots from a real Embercade 1.0 installation — not mockups.

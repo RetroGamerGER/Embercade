@@ -73,6 +73,15 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.root, application / "runtime")
             self.assertNotIn(".work", str(runtime.root))
 
+    def test_source_lock_directory_is_not_an_installed_runtime(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "runtime").mkdir()
+            (root / "runtime/requirements.lock").touch()
+            self.assertEqual(ProjectRuntime.for_application(root).root, root / ".work/runtime")
+            (root / "runtime/venv").mkdir()
+            self.assertEqual(ProjectRuntime.for_application(root).root, root / "runtime")
+
     def test_missing_runtime_has_concise_status(self) -> None:
         with TemporaryDirectory() as directory:
             status = probe_runtime(ProjectRuntime(Path(directory)))
@@ -186,6 +195,33 @@ class RuntimeTests(unittest.TestCase):
             logs = sorted(log_root.glob("batocera-launch-emulator.log*"))
             self.assertEqual(len(logs), 3)
             self.assertTrue(all(path.stat().st_size <= 8 * 1024 * 1024 for path in logs))
+
+    def test_emulator_faults_are_reported_but_controller_interrupts_are_normal(self) -> None:
+        runtime = ProjectRuntime(Path(__file__).resolve().parents[1])
+        if not runtime.python.is_file():
+            self.skipTest("Prepared launcher runtime required")
+        # Feed return statuses into the real launcher without signaling any process.
+        with TemporaryDirectory() as home:
+            result = subprocess.run(
+                [runtime.python, "-I", "-B", "-c", """
+import importlib, signal
+from unittest.mock import patch
+launcher = importlib.import_module("batocera_launch.launch")
+with patch.object(launcher.time, "sleep"), patch.object(launcher, "KeyValueConfig") as config:
+    config.return_value.get.return_value = "1"
+    for code, expected in ((-signal.SIGABRT, 200), (-signal.SIGSEGV, 200),
+                           (-signal.SIGKILL, 0), (-signal.SIGINT, 0), (205, 205), (0, 0)):
+        with patch.object(launcher, "_run_legacy", return_value=code):
+            try:
+                launcher.launch(None, None)
+            except SystemExit as exc:
+                assert exc.code == expected, (code, exc.code, expected)
+            else:
+                raise AssertionError("no exit code")
+"""], env={"HOME": home, "PATH": os.environ.get("PATH", "")},
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_all_native_controller_generators_use_the_central_exit_preset(self) -> None:
         project_root = Path(__file__).resolve().parents[1]

@@ -62,11 +62,7 @@ def inspect_xemu_files(
 
     def source(field: str) -> Path:
         value = env.get(_SOURCE_ENV[field])
-        candidate = (
-            Path(value).expanduser().absolute()
-            if value
-            else paths.bios_root / _BIOS_SOURCE_NAMES[field]
-        )
+        candidate = xemu_source(paths, field, env)
         if value or candidate.is_file():
             return candidate
         home = Path(env.get("HOME", str(Path.home()))).expanduser().absolute()
@@ -109,7 +105,7 @@ _BIOS_SOURCE_NAMES = {
 }
 
 
-def _existing_workfile(destination: Path, field: str) -> bool:
+def existing_workfile(destination: Path, field: str) -> bool:
     if not destination.exists() and not destination.is_symlink():
         return False
     if (not destination.is_symlink() and destination.is_file()
@@ -118,6 +114,11 @@ def _existing_workfile(destination: Path, field: str) -> bool:
     raise XemuRuntimeError(
         f"Existing isolated Xemu {field} is not a readable, writable file: {destination}"
     )
+
+
+def xemu_source(paths: EmbercadePaths, field: str, env: Mapping[str, str]) -> Path:
+    source = env.get(_SOURCE_ENV[field])
+    return Path(source).expanduser().absolute() if source else paths.bios_root / _BIOS_SOURCE_NAMES[field]
 
 
 def prepare_xemu_files(
@@ -129,14 +130,10 @@ def prepare_xemu_files(
     files = isolated_xemu_files(paths)
     for field, source_variable in _SOURCE_ENV.items():
         destination = getattr(files, field)
-        if _existing_workfile(destination, field):
+        if existing_workfile(destination, field):
             continue
         source_text = env.get(source_variable)
-        source = (
-            Path(source_text).expanduser().absolute()
-            if source_text
-            else paths.bios_root / _BIOS_SOURCE_NAMES[field]
-        )
+        source = xemu_source(paths, field, env)
         # Xemu's get_eeprom_path() generates a valid EEPROM at the configured
         # path if it is absent. Keep legacy/user-selected seeds optional.
         if field == "eeprom" and not source.exists() and not source.is_symlink():
@@ -156,7 +153,7 @@ def prepare_xemu_files(
             try:
                 os.link(temporary.name, destination)
             except FileExistsError:
-                if not _existing_workfile(destination, field):
+                if not existing_workfile(destination, field):
                     raise XemuRuntimeError(f"Isolated Xemu {field} disappeared: {destination}")
     return files
 

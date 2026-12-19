@@ -6,7 +6,10 @@
 
 namespace EmbercadeLaunchNotice
 {
-enum class Reason { None, ShaderIncompatible, ShaderUnavailable };
+enum class Reason {
+    None, ShaderIncompatible, ShaderUnavailable,
+    Game, Emulator, Core, Bios, Firmware, Busy, Controller, Config, Runtime, Failed
+};
 
 inline void clear(const char* path)
 {
@@ -31,6 +34,16 @@ inline Reason consume(const char* path)
         return Reason::ShaderIncompatible;
     if (std::string(message) == "shader-unavailable")
         return Reason::ShaderUnavailable;
+    if (std::string(message) == "start-game") return Reason::Game;
+    if (std::string(message) == "start-emulator") return Reason::Emulator;
+    if (std::string(message) == "start-core") return Reason::Core;
+    if (std::string(message) == "start-bios") return Reason::Bios;
+    if (std::string(message) == "start-firmware") return Reason::Firmware;
+    if (std::string(message) == "start-busy") return Reason::Busy;
+    if (std::string(message) == "start-controller") return Reason::Controller;
+    if (std::string(message) == "start-config") return Reason::Config;
+    if (std::string(message) == "start-runtime") return Reason::Runtime;
+    if (std::string(message) == "start-failed") return Reason::Failed;
     return Reason::None;
 }
 }

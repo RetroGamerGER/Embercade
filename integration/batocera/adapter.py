@@ -52,6 +52,24 @@ def resolve_system(system: str, rom: str) -> dict:
     }
 
 
+def check_choices(requests: list) -> list:
+    """Resolve the same settings as a launch, with a single interpreter startup."""
+    results = []
+    for system, rom in requests:
+        try:
+            config = load_configuration(system, rom)
+            mode = ''
+            if system == 'wii':
+                mode = ('auto' if config.get('emulatedwiimotes') in (None, '', 'auto')
+                        else 'gamepad' if config.get_bool('emulatedwiimotes') else 'remote')
+            region = config.get_str('gpgx_region', 'auto') if system == 'megacd' else ''
+            results.append([config.emulator, config.core, mode, region])
+        except Exception:
+            # One bad configuration must not invalidate unrelated systems.
+            results.append(None)
+    return results
+
+
 def resolve_decoration(system: str, rom: str) -> dict:
     config = load_configuration(system, rom)
     from batocera_launch.emulator import Emulator
@@ -119,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         operation.add_argument('system')
         operation.add_argument('rom')
     operations.add_parser('probe-runtime')
+    operations.add_parser('check-choices')
     builder = operations.add_parser('build-ui')
     builder.add_argument('--source', required=True, type=Path)
     builder.add_argument('--defaults', required=True, type=Path)
@@ -134,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
             result = resolve_decoration(args.system, args.rom)
         elif args.operation == 'probe-runtime':
             result = probe_runtime()
+        elif args.operation == 'check-choices':
+            result = check_choices(json.load(sys.stdin))
         else:
             result = build_ui(args)
     print(json.dumps(result, sort_keys=True))

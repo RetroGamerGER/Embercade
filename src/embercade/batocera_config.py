@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, NamedTuple
 import json
 import os
 import subprocess
@@ -27,6 +27,13 @@ class BatoceraSystemChoice:
     core_forced: bool
 
 
+class CheckChoice(NamedTuple):
+    emulator: str
+    core: str
+    wii_mode: str = ""
+    region: str = ""
+
+
 def _probe_environment(
     paths: EmbercadePaths,
     runtime: ProjectRuntime,
@@ -47,6 +54,37 @@ def _probe_environment(
         }
     )
     return result
+
+
+def check_choices(
+    requests: list[tuple[str, Path]], paths: EmbercadePaths,
+    runtime: ProjectRuntime, environment: Mapping[str, str],
+) -> list[CheckChoice | None]:
+    """Keep Batocera's default, folder, and game precedence for bulk diagnostics."""
+    failed = [None] * len(requests)
+    if not requests or not paths.batocera_conf.is_file() or not os.access(paths.batocera_conf, os.R_OK):
+        return failed
+    try:
+        completed = subprocess.run(
+            backend_command(runtime.python, "check-choices"),
+            input=json.dumps([(system, str(rom)) for system, rom in requests]),
+            capture_output=True, text=True, timeout=15, check=False,
+            env=_probe_environment(paths, runtime, environment),
+        )
+        if completed.returncode:
+            return failed
+        rows = json.loads(completed.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return failed
+    if not isinstance(rows, list) or len(rows) != len(requests):
+        return failed
+    return [
+        CheckChoice(*row)
+        if isinstance(row, list) and len(row) == 4
+        and all(isinstance(s, str) and len(s) <= 128 for s in row)
+        and row[0] and row[1] and row[2] in ("", "auto", "gamepad", "remote") else None
+        for row in rows
+    ]
 
 
 def resolve_system_choice(

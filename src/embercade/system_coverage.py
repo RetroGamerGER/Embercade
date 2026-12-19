@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Mapping
 import json
+from functools import partial
 import os
 import re
 import subprocess
@@ -76,11 +77,14 @@ def inspect_core(resolver: LibretroCoreResolver, name: str) -> dict:
                                       "retro_get_system_info", "retro_api_version"} <= names:
             result["reason"] = "CORE_ABI_UNVERIFIED"
             return result
-        closure = inspect_elf_runtime(resolution.path)
+        closure = inspect_elf_runtime(resolution.path, runner=partial(subprocess.run, timeout=10))
     except (OSError, subprocess.TimeoutExpired):
         result["reason"] = "CORE_INSPECTION_UNAVAILABLE"
         return result
     if not closure.healthy:
+        if not closure.missing:
+            result["reason"] = "CORE_INSPECTION_UNAVAILABLE"
+            return result
         result.update(reason="CORE_DEPENDENCIES_MISSING", missing=list(closure.missing))
         return result
     result.update(abi_dependencies_verified=True, available=True,

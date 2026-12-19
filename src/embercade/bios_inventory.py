@@ -470,14 +470,14 @@ class RequirementEvaluator:
         return self._missing_result(requirement)
 
 
-def inspect_opera_bios(root: Path) -> BiosAvailability:
+def inspect_opera_bios(root: Path, *, evaluator: RequirementEvaluator | None = None) -> BiosAvailability:
     """Reuse the read-only inventory evaluator for Opera's one-of BIOS set.
 
     This reports available firmware, never successful emulation or READY.
     It does not pick/change the core's BIOS option or copy any source files.
     """
     try:
-        evaluator = RequirementEvaluator(scan_bios_root(root))
+        evaluator = evaluator or RequirementEvaluator(scan_bios_root(root))
         rows = tuple(evaluator.evaluate(BiosRequirement(
             "3do", "3DO", f"bios/{name}", name, digest,
             emulator="libretro", core="opera",

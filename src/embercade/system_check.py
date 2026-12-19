@@ -1,0 +1,599 @@
+"""Read-only, session-scoped checks for Embercade's actual desktop launch paths.
+
+Each scan owns a fresh instance. Files, fingerprints and probes are shared
+within that scan only. A successful result describes prerequisites, never
+playability. Nothing in this module invokes setup or prepares a launch.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
+from functools import cached_property, partial
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from typing import NamedTuple
+
+from embercade import pcsx2, rpcs3, xemu
+from embercade.batocera_config import CheckChoice, check_choices
+from embercade.bios_inventory import (
+    BATOCERA_COMMIT, MATCHED_STATUSES, OPERA_BIOS_HASHES, BiosInventoryError,
+    BiosRequirement, RequirementEvaluator, inspect_opera_bios, scan_bios_root,
+)
+from embercade.cores import LibretroCoreResolver
+from embercade.elf_runtime import inspect_elf_runtime
+from embercade.emulator_settings import PROVIDERS
+from embercade.executables import ExecutableResolutionError, ExecutableResolver, ProviderType
+from embercade.host_requirements import CORE_ARCH_PACKAGES, appimage_host_dependencies, inspect_appimage_provider
+from embercade.imports import ImportError as AppImageError
+from embercade.launcher import (
+    LaunchError, SIMPLE_LIBRETRO_SYSTEMS, SUPPORTED_LAUNCH_SYSTEMS, system_provider, validate_game_file,
+)
+from embercade.paths import EmbercadePaths
+from embercade.ppsspp import PpssppAssetsError, resolve_ppsspp_assets
+from embercade.production import ProductionLayout
+from embercade.rom_inventory import load_batocera_systems
+from embercade.runtime import ProjectRuntime, emulator_provider_config, executable_config, probe_runtime
+from embercade.system_coverage import inspect_core
+from embercade.wii import discover_wii_hid
+
+
+class Check(NamedTuple):
+    state: str
+    label: str
+    detail: str
+    advice: str = ""
+    action: str = ""
+
+
+def worst_state(checks: Iterable[Check]) -> str:
+    return max((c.state for c in checks), key=("good", "info", "unknown", "bad").index, default="unknown")
+
+
+def _writable(path: Path) -> bool:
+    # Uncreated subdirectories are normal on first run. Check whether creation
+    # would be possible without actually writing a test file or making a folder.
+    while not path.exists() and not path.is_symlink() and path.parent != path:
+        path = path.parent
+    return path.is_dir() and os.access(path, os.R_OK | os.W_OK | os.X_OK)
+
+
+# Only look up configuration keys. Values and inheritance are resolved by
+# Batocera itself. No ROM tree traversal or game list export is needed.
+_OVERRIDE = re.compile(
+    r'^([a-z0-9+_-]+)(\.folder)?\["(.+)"\]\.(?:emulator|core|emulatedwiimotes|gpgx_region)\s*='
+)
+
+# Batocera's broad catalog includes alternate hardware, regional variants and
+# optional native replacements. A missing entry in such a list is actionable
+# but does not, on its own, prove that all games on a system are blocked.
+_VARIANT_BIOS = frozenset({
+    "amiga1200", "amiga500", "atari800", "atarist", "bk", "channelf", "dreamcast",
+    "gba", "msx1", "msx2", "msx2+", "msxturbor", "nds", "neogeo", "neogeocd",
+    "odyssey2", "pc88", "pc98", "pcengine", "psx", "saturn",
+    "sgb", "supergrafx", "tvc", "videopacplus", "x1",
+})
+
+
+def _amiga_aliases(rules: list[BiosRequirement]) -> list[BiosRequirement]:
+    # Batocera 44 lists the Kickstart and Amiga Forever names for identical
+    # images. CDTV and CD32 each still need both the base and extended image.
+    by_digest = {}
+    for rule in rules:
+        if rule.expected_md5 in by_digest and rule.expected_md5 and rule.relative_path:
+            first = by_digest[rule.expected_md5]
+            by_digest[rule.expected_md5] = replace(first, alternatives=(*first.alternatives, rule.relative_path))
+        else:
+            by_digest[rule.expected_md5 or rule.relative_path] = rule
+    return list(by_digest.values())
+
+
+class SystemCheck:
+    def __init__(self, *, paths: EmbercadePaths, config: Mapping, runtime: ProjectRuntime,
+                 catalog_root: Path, environment: Mapping[str, str], locale: str = "en"):
+        self.paths, self.config, self.runtime = paths, config, runtime
+        self.env = environment
+        self.german = locale.lower().startswith("de")
+        self.catalog_root = catalog_root
+        self.catalog = {s.system: s for s in load_batocera_systems(catalog_root / "es_systems.cfg")
+                        if s.system in SUPPORTED_LAUNCH_SYSTEMS}
+        self._choices: dict[str, list[CheckChoice | None]] = {}
+        self._providers: dict[str, tuple[Check, ...]] = {}
+        self._cores: dict[str, Check] = {}
+
+    def tr(self, english: str, german: str) -> str:
+        return german if self.german else english
+
+    def general(self) -> tuple[Check, ...]:
+        tr = self.tr
+        result = []
+        for root, name in zip(self.paths.validate_collection_roots(), (
+            tr("Games folder", "Spieleordner"), tr("BIOS folder", "BIOS-Ordner"),
+        )):
+            if root.ok:
+                result.append(Check("good", name, str(root.path)))
+                continue
+            if not root.configured:
+                detail = tr("Not configured", "Nicht eingerichtet")
+            elif root.status.startswith("OVERLAPS"):
+                detail = tr("Overlaps writable data", "Überlappt mit beschreibbaren Daten")
+            elif root.status == "MISSING":
+                detail = tr("Folder missing", "Ordner fehlt")
+            else:
+                detail = tr("Folder inaccessible", "Ordner nicht lesbar")
+            result.append(Check("bad", name, detail,
+                                tr("Check the path in setup", "Pfad in der Einrichtung prüfen") +
+                                f" · {root.path}", "folders"))
+        for path, label in ((self.paths.config, tr("Settings", "Einstellungen")),
+                            (self.paths.emulator_configs, tr("Emulator profiles", "Emulatorprofile")),
+                            (self.paths.saves, tr("Saved games", "Spielstände"))):
+            if _writable(path):
+                result.append(Check("good", label, tr("Writable", "Beschreibbar")))
+            else:
+                result.append(Check("bad", label, tr("Not writable", "Nicht beschreibbar"),
+                                    tr("Check write access", "Schreibrechte prüfen") + f" · {path}", "folders"))
+        label = tr("Runtime", "Laufzeitumgebung")
+        repair = tr("Check your Embercade installation.", "Prüfe deine Embercade-Installation.")
+        runtime = probe_runtime(self.runtime)
+        if runtime.healthy:
+            result.append(Check("good", label, f"Python {runtime.python_version}"))
+        else:
+            result.append(Check("bad", label, tr("Launcher unavailable", "Starter nicht verfügbar"), repair))
+        layout = ProductionLayout.from_environment(self.env)
+        if layout is not None:
+            report = layout.frontend_runtime()
+            label = tr("Frontend libraries", "Frontend-Bibliotheken")
+            if report.healthy:
+                result.append(Check("good", label, tr("Available", "Vorhanden")))
+            elif report.closure.missing:
+                result.append(Check("bad", label, ", ".join(report.closure.missing), repair, "setup"))
+            else:
+                result.append(Check("unknown", label, tr("Check incomplete", "Prüfung unvollständig"), repair))
+        return tuple(result)
+
+    def prefetch(self, system_ids: Iterable[str]) -> None:
+        """Resolve default and explicitly configured variants in one adapter call."""
+        selected = {s for s in system_ids if s in self.catalog and s not in self._choices
+                    and (s in SIMPLE_LIBRETRO_SYSTEMS or s == "wii")}
+        if not selected:
+            return
+        folders = {s: Path("/userdata/roms") / self.catalog[s].path_name for s in sorted(selected)}
+        # A non-game name allows the adapter to apply global and folder settings.
+        probe = ".embercade-system-check"
+        requests = {(s, directory / probe): None for s, directory in folders.items()}
+        truncated = set()
+        if self.paths.batocera_conf.is_file():
+            with self.paths.batocera_conf.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    match = _OVERRIDE.match(line.strip())
+                    if not match or match[1] not in selected:
+                        continue
+                    system, folder, name = match.groups()
+                    if len(requests) >= 512 or len(name) > 1024:
+                        truncated.add(system)
+                        continue
+                    rom = Path(name) / probe if folder else folders[system] / Path(name).name
+                    requests[system, rom] = None
+        routes = check_choices(list(requests), self.paths, self.runtime, self.env)
+        for (system, _), route in zip(requests, routes):
+            variants = self._choices.setdefault(system, [])
+            if route not in variants:
+                variants.append(route)
+        for system in truncated:
+            self._choices[system].append(None)
+
+    def system(self, system_id: str, rom: Path | None = None) -> tuple[Check, ...]:
+        if system_id not in self.catalog:
+            raise ValueError("Unsupported system")
+        tr = self.tr
+        result = []
+        if rom is not None:
+            try:
+                validate_game_file(system_id, rom)
+            except LaunchError:
+                result.append(Check("bad", tr("Game file", "Spieldatei"),
+                                    tr("Missing or unreadable", "Fehlt oder nicht lesbar"),
+                                    tr("Check the selected game and its files.", "Prüfe das Spiel und seine Dateien."),
+                                    "folders"))
+        provider = system_provider(system_id)
+        if provider not in self._providers:
+            self._providers[provider] = self._provider(provider)
+        result.extend(self._providers[provider])
+
+        if system_id in SIMPLE_LIBRETRO_SYSTEMS or system_id == "wii":
+            if rom is not None:
+                choices = check_choices([(system_id, rom)], self.paths, self.runtime, self.env)
+            else:
+                self.prefetch((system_id,))
+                choices = self._choices[system_id]
+            for index, choice in enumerate(choices):
+                if choice is None:
+                    result.append(Check("unknown", tr("Configuration", "Konfiguration"),
+                                        tr("Could not verify settings", "Einstellungen nicht prüfbar"),
+                                        tr("Check the emulator and core selection.",
+                                           "Prüfe die Auswahl von Emulator und Core."), "emulator"))
+                    continue
+                route = self._route(system_id, choice)
+                if not index:
+                    result.extend(route)
+                else:
+                    # An individual override cannot block every game on a system.
+                    severity = worst_state(route)
+                    issue = next(item for item in route if item.state == severity)
+                    state = "info" if severity == "bad" else severity
+                    result.append(Check(state, tr("Game or folder", "Spiel oder Ordner"),
+                                        issue.detail if issue.label == "Core" else f"{choice.core} · {issue.detail}",
+                                        issue.advice, issue.action))
+        if system_id == "psp":
+            result.append(self._psp())
+        elif system_id == "xbox":
+            result.extend(self._xbox())
+        elif system_id == "ps2":
+            result.extend(self._ps2())
+        elif system_id == "ps3":
+            result.append(self._ps3())
+        return tuple(result)
+
+    @cached_property
+    def resolver(self) -> ExecutableResolver:
+        return ExecutableResolver(executable_config(self.config),
+                                  providers=emulator_provider_config(self.config), environment=self.env)
+
+    @cached_property
+    def core_resolver(self) -> LibretroCoreResolver:
+        return LibretroCoreResolver.from_host(self.config, self.env)
+
+    def _provider(self, provider: str) -> tuple[Check, ...]:
+        tr = self.tr
+        name = PROVIDERS[provider]
+        advice = tr(f"Set up {name} or check its executable path.",
+                    f"Richte {name} ein oder prüfe den Programmpfad.")
+        if provider in ("xenia-edge", "shadps4"):
+            status = inspect_appimage_provider(self.resolver, self.env, needed=True, provider_name=provider)
+            if not status.available:
+                detail = {
+                    "RUNTIME_DEPENDENCY_MISSING": tr("Missing dependencies", "Fehlende Abhängigkeiten"),
+                    "INVALID": tr("Invalid AppImage", "Ungültiges AppImage"),
+                    "AMBIGUOUS": tr("Several AppImages found", "Mehrere AppImages gefunden"),
+                    "UNSELECTED": tr("Select an AppImage", "AppImage auswählen"),
+                    "UNVERIFIED": tr("Check incomplete", "Prüfung unvollständig"),
+                }.get(status.status, tr("Unavailable", "Nicht verfügbar"))
+                if status.status == "RUNTIME_DEPENDENCY_MISSING":
+                    advice = status.detail
+                return (Check("unknown" if status.status == "UNVERIFIED" else "bad", "Emulator",
+                              f"{name} · {detail}", advice, "setup"),)
+        try:
+            resolved = self.resolver.resolve(provider)
+        except ExecutableResolutionError:
+            return (Check("bad", "Emulator", name + tr(" unavailable", " nicht verfügbar"), advice, "setup"),)
+        found = Check("good", "Emulator", name)
+        if resolved.provider_type == ProviderType.APPIMAGE or resolved.path.suffix.lower() == ".appimage":
+            # The shadPS4 provider probe already checks its outer runtime.
+            if provider != "shadps4":
+                try:
+                    missing = appimage_host_dependencies(resolved.path, self.env)
+                except (AppImageError, OSError, subprocess.TimeoutExpired):
+                    return (found, Check("unknown", "AppImage", tr("Check incomplete", "Prüfung unvollständig"),
+                                         advice, "setup"))
+                if missing:
+                    return (found, Check("bad", "AppImage", ", ".join(missing), advice, "setup"))
+            return (found,)
+        # Distribution packages may expose scripts instead of an ELF. Never run
+        # a wrapper to inspect it. ldd checks only the resolved native binary.
+        with resolved.path.open("rb") as binary:
+            if binary.read(4) != b"\x7fELF":
+                return (found,)
+        label = tr("Emulator libraries", "Emulator-Bibliotheken")
+        try:
+            closure = inspect_elf_runtime(resolved.path, environment=self.env,
+                                          runner=partial(subprocess.run, timeout=10))
+        except subprocess.TimeoutExpired:
+            closure = None
+        if closure and closure.missing:
+            return (found, Check("bad", label, ", ".join(closure.missing), advice, "setup"))
+        if closure is None or closure.error:
+            return (found, Check("unknown", label, tr("Check incomplete", "Prüfung unvollständig"), advice))
+        return (found, Check("good", label, tr("Available", "Vorhanden")))
+
+    def _core(self, core: str) -> Check:
+        tr = self.tr
+        if not re.fullmatch(r"[a-zA-Z0-9_+.-]+", core):
+            return Check("unknown", "Core", tr("Invalid name", "Ungültiger Name"),
+                         tr("Check the core selection.", "Prüfe den gewählten Core."), "emulator")
+        status = inspect_core(self.core_resolver, core)
+        if status["available"]:
+            return Check("good", "Core", core)
+        reason = status["reason"]
+        if reason == "CORE_MISSING":
+            filenames = ", ".join(self.core_resolver.expected_binary(n)
+                                  for n in self.core_resolver.binary_candidates(core))
+            advice = tr("Import a matching core in setup.", "Importiere einen passenden Core in der Einrichtung.")
+            if package := CORE_ARCH_PACKAGES.get(core):
+                advice += f" Arch · {package}"
+            return Check("bad", "Core", core + tr(" missing", " fehlt"), f"{advice} · {filenames}", "core")
+        if reason == "CORE_DEPENDENCIES_MISSING":
+            missing = ", ".join(status["missing"])
+            return Check("bad", "Core", core + tr(" · missing libraries", " · fehlende Bibliotheken"), missing, "core")
+        if reason == "CORE_INSPECTION_UNAVAILABLE":
+            return Check("unknown", "Core", core + tr(" · check incomplete", " · Prüfung unvollständig"),
+                         tr("Check readelf and ldd, then try again.", "Prüfe readelf und ldd und versuche es erneut."))
+        return Check("bad", "Core", core + tr(" · invalid core", " · ungültiger Core"),
+                     tr("Select a compatible Libretro core.", "Wähle einen passenden Libretro-Core."), "core")
+
+    def _route(self, system: str, choice: CheckChoice) -> list[Check]:
+        tr = self.tr
+        if system == "wii":
+            return [self._wii(choice.wii_mode)]
+        if choice.emulator != "libretro":
+            return [Check("bad", tr("Selection", "Auswahl"), choice.emulator,
+                          tr("Select a Libretro core for this system.",
+                             "Wähle für dieses System einen Libretro-Core."), "emulator")]
+        core = choice.core
+        if core not in self._cores:
+            self._cores[core] = self._core(core)
+        return [self._cores[core], *self._bios(system, choice)]
+
+    def _wii(self, mode: str) -> Check:
+        tr = self.tr
+        label = tr("Wii controls", "Wii-Steuerung")
+        if mode == "gamepad":
+            return Check("good", label, "Gamepad")
+        if mode == "auto":
+            return Check("good", label, tr("Automatic · Wii Remote or gamepad",
+                                           "Automatisch · Wii-Fernbedienung oder Gamepad"))
+        if not any(d.usable for d in discover_wii_hid()):
+            return Check("info", label, tr("Wii Remote selected", "Wii-Fernbedienung gewählt"),
+                         tr("No accessible receiver. Connect one or select gamepad mode.",
+                            "Kein Empfänger verfügbar. Verbinde ihn oder wähle den Gamepad-Modus."), "emulator")
+        return Check("good", label, tr("Wii receiver detected", "Wii-Empfänger erkannt"),
+                     tr("Test the remote in a game.", "Prüfe die Fernbedienung im Spiel."))
+
+    @cached_property
+    def _requirements(self) -> dict[str, list[BiosRequirement]] | None:
+        try:
+            metadata = json.loads((self.catalog_root / "bios-requirements.json").read_text())
+            if not isinstance(metadata, dict) or metadata.get("batocera_commit") != BATOCERA_COMMIT:
+                return None
+            requirements = defaultdict(list)
+            for record in metadata["requirements"]:
+                rule = BiosRequirement(**record)
+                requirements[rule.system].append(rule)
+            return requirements
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
+
+    @cached_property
+    def _evaluator(self) -> RequirementEvaluator | None:
+        try:
+            return RequirementEvaluator(scan_bios_root(self.paths.bios_root))
+        except BiosInventoryError:
+            return None
+
+    def _bios(self, system: str, choice: CheckChoice) -> list[Check]:
+        tr = self.tr
+        root = self.paths.bios_root
+        if system == "3do" and choice.core == "opera":
+            status = inspect_opera_bios(root, evaluator=self._evaluator)
+            if status.available:
+                return [Check("good", "BIOS", status.files[0].name + tr(" verified", " geprüft"),
+                              tr("One matching system BIOS is sufficient.", "Ein passendes System-BIOS genügt."))]
+            hint = tr("Place one supported BIOS directly in", "Lege ein passendes BIOS direkt hier ab")
+            detail = {
+                "MISSING": tr("No supported BIOS", "Kein unterstütztes BIOS"),
+                "PATH_UNAVAILABLE": tr("Not readable", "Nicht lesbar"),
+            }.get(status.status, tr("Check name, path and checksum", "Name, Pfad und Prüfsumme prüfen"))
+            problems = [Check("bad", "BIOS", detail,
+                              f"{hint} · {root} · " + ", ".join(OPERA_BIOS_HASHES), "bios")]
+            if status.status == "INVALID_OR_WRONG_PATH" and self._evaluator is not None:
+                for name, digest in OPERA_BIOS_HASHES.items():
+                    rule = BiosRequirement("3do", "3DO", f"bios/{name}", name, digest)
+                    row = self._evaluator.evaluate(rule)
+                    if row["status"] != "MISSING":
+                        problems.append(self._bios_detail(rule, row, mandatory=True))
+            return problems
+        if self._requirements is None:
+            return [Check("unknown", "BIOS", tr("Requirements unavailable", "Prüfdaten nicht verfügbar"),
+                          tr("Check the installed Embercade version.", "Prüfe deine Embercade-Installation."))]
+        # Batocera lists the system card under the console, not its CD alias.
+        key = "pcengine" if system == "pcenginecd" else system
+        rules = [r for r in self._requirements.get(key, ())
+                 if (not r.emulator or r.emulator == choice.emulator)
+                 and (not r.core or r.core == choice.core)]
+        if not rules:
+            return [Check("good", "BIOS", tr("No requirement listed", "Keine Pflichtdatei gelistet"))]
+        if self._evaluator is None:
+            return [Check("unknown", "BIOS", tr("Folder not fully readable", "Ordner nicht vollständig lesbar"),
+                          str(root), "folders")]
+
+        if system in {"amiga1200", "amiga500", "amigacd32", "amigacdtv"}:
+            rules = _amiga_aliases(rules)
+        mandatory = system not in _VARIANT_BIOS
+        if system == "megacd":
+            # Genesis Plus GX's gpgx_region is resolved in the same game and
+            # folder scope as the core. Never guess a region from a ROM name.
+            region = {"ntsc-u": "U", "ntsc-j": "J", "pal": "E"}.get(choice.region)
+            if region and choice.core == "genesisplusgx":
+                rules = [r for r in rules if r.relative_path == f"bios_CD_{region}.bin"]
+                if not rules:
+                    return [Check("unknown", "BIOS", tr("Unknown region data", "Region nicht prüfbar"))]
+            else:
+                # With automatic region detection at least one must be present.
+                mandatory = not any(r.relative_path in self._evaluator.tree.files for r in rules)
+        checks = []
+        for rule in rules:
+            try:
+                row = self._evaluator.evaluate(rule)
+            except RuntimeError:
+                checks.append(Check("unknown", rule.relative_path or "BIOS",
+                                    tr("Not readable", "Nicht lesbar"), str(root), "bios"))
+                continue
+            # The presence of a ZIP does not imply that every board revision
+            # referenced by its catalog is required by the selected game.
+            required = mandatory and not rule.optional and not (system == "naomi2" and rule.zipped_file)
+            checks.append(self._bios_detail(rule, row, required))
+        return checks
+
+    def _bios_detail(self, rule: BiosRequirement, row: Mapping, mandatory: bool) -> Check:
+        tr = self.tr
+        status = row["status"]
+        label = rule.relative_path or rule.source_path
+        if rule.zipped_file:
+            label += " / " + rule.zipped_file
+        hint = str(self.paths.bios_root)
+        if status in MATCHED_STATUSES:
+            if status == "ALTERNATIVE_MATCH":
+                return Check("good", label, tr("Valid alternative", "Gültige Alternative") +
+                             " · " + row["matched_path"], hint)
+            if status == "HASH_MATCH":
+                return Check("good", label, tr("Checksum verified", "Prüfsumme korrekt"), hint)
+            return Check("good", label, tr("Found · no checksum listed", "Vorhanden · keine Prüfsumme gelistet"),
+                         hint)
+        if status == "HASH_MISMATCH":
+            # Other dumps may be usable. The strict Opera rule is handled above.
+            return Check("info", label, tr("Checksum differs", "Prüfsumme abweichend"),
+                         f"{hint} · MD5 {rule.expected_md5}", "bios")
+        if status == "UNKNOWN":
+            return Check("unknown", label, tr("Could not verify file", "Datei nicht prüfbar"), hint, "bios")
+        if status in ("WRONG_LOCATION", "CASE_MISMATCH"):
+            detail = (tr("Check capitalization", "Groß-/Kleinschreibung prüfen")
+                      if status == "CASE_MISMATCH" else tr("Unexpected folder", "Falscher Ordner"))
+            if row["candidates"]:
+                hint += " · " + tr("Found", "Gefunden") + " · " + row["candidates"][0]
+        elif mandatory:
+            detail = tr("Required file missing", "Pflichtdatei fehlt")
+        elif rule.optional:
+            detail = tr("Optional file missing", "Optionale Datei fehlt")
+        else:
+            detail = tr("Missing · may depend on game or region", "Fehlt · abhängig von Spiel oder Region")
+        return Check("bad" if mandatory else "info", label, detail, hint, "bios")
+
+    def _image(self, system: str, label: str, image: Path, *, source: bool = False) -> Check:
+        """Check only the small ROM image selected by the native emulator route."""
+        tr = self.tr
+        action = tr("Available for import", "Zum Import verfügbar") if source else tr("Found", "Vorhanden")
+        rules = (self._requirements or {}).get(system, ())
+        rule = next((r for r in rules if r.relative_path and
+                     Path(r.relative_path).name.casefold() == image.name.casefold() and r.expected_md5), None)
+        if not rule:
+            return Check("info", label, action + tr(" · checksum unknown", " · Prüfsumme unbekannt"),
+                         str(image), "bios")
+        if image.stat().st_size > 32 * 1024**2:
+            return Check("unknown", label, tr("Unexpected image size", "Unerwartete Größe"), str(image), "bios")
+        try:
+            with image.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "md5").hexdigest()
+        except OSError:
+            return Check("bad", label, tr("Not readable", "Nicht lesbar"), str(image), "bios")
+        if digest != rule.expected_md5:
+            return Check("info", label, tr("Checksum differs", "Prüfsumme abweichend"),
+                         f"{image} · MD5 {rule.expected_md5}", "bios")
+        return Check("info" if source else "good", label,
+                     action + tr(" · checksum verified", " · Prüfsumme korrekt"), str(image))
+
+    def _psp(self) -> Check:
+        tr = self.tr
+        label = tr("PPSSPP assets", "PPSSPP-Ressourcen")
+        try:
+            resolve_ppsspp_assets(self.paths, self.config, self.env)
+        except PpssppAssetsError:
+            return Check("bad", label, tr("Incomplete", "Unvollständig"),
+                         tr("Select the folder with ppge_atlas.zim, lang/ and flash0/ in setup.",
+                            "Wähle in der Einrichtung den Ordner mit ppge_atlas.zim, lang/ und flash0/."), "setup")
+        target = self.paths.isolated_bios / "psp/PPSSPP"
+        if target.exists() and not target.is_symlink():
+            return Check("bad", label, tr("Target in use", "Ziel bereits belegt"), str(target), "folders")
+        return Check("good", label, tr("Available", "Vorhanden"))
+
+    def _ps2(self) -> list[Check]:
+        tr = self.tr
+        source = pcsx2.pcsx2_bios_source(self.paths, self.config, self.env)
+        try:
+            images = pcsx2.readable_bios_images(source)
+        except OSError:
+            images = ()
+        workspace = self.paths.isolated_bios / "ps2"
+        if not images:
+            checks = [Check("bad", "BIOS", tr("Missing or unreadable", "Fehlt oder nicht lesbar"),
+                            f"{source} · .bin / .rom", "bios")]
+        elif workspace.is_symlink() or any((workspace / p.name).exists()
+                                           and not (workspace / p.name).is_symlink() for p in images):
+            checks = [Check("bad", "BIOS", tr("Workspace conflict", "Konflikt im Arbeitsordner"),
+                            str(workspace), "folders")]
+        else:
+            # One usable image is enough. Never force a specific regional dump.
+            statuses = (self._image("ps2", "BIOS", p) for p in sorted(images))
+            candidate = next(statuses)
+            for item in statuses:
+                if item.state == "good":
+                    candidate = item
+                    break
+            checks = [candidate]
+        resources = pcsx2.resolve_resources_dir(self.config, self.env)
+        label = tr("PCSX2 resources", "PCSX2-Ressourcen")
+        if pcsx2.resources_complete(resources):
+            checks.append(Check("good", label, tr("Available", "Vorhanden")))
+        else:
+            checks.append(Check("bad", label, tr("Incomplete", "Unvollständig"),
+                                f"{resources} · GameIndex.yaml, patches.zip", "setup"))
+        return checks
+
+    def _ps3(self) -> Check:
+        tr = self.tr
+        label = tr("PS3 firmware", "PS3-Firmware")
+        try:
+            fw = rpcs3.resolve_rpcs3_runtime(self.paths, self.config, self.env, require_isolated_firmware=False)
+        except rpcs3.Rpcs3RuntimeError:
+            package = rpcs3.existing_firmware_package(self.paths.bios_root)
+            detail = (tr("Package found, not installed", "Paket vorhanden, nicht installiert")
+                      if package else tr("No usable installation", "Keine nutzbare Installation"))
+            return Check("bad", label, detail,
+                         tr("Check RPCS3 settings and install your PS3 firmware in setup.",
+                            "Prüfe die RPCS3-Einstellungen und installiere deine PS3-Firmware in der Einrichtung."),
+                         "setup")
+        current = rpcs3.firmware_version(fw.config_dir)
+        if current == fw.firmware_version:
+            return Check("good", label, tr("Installed", "Installiert") + f" · {current}")
+        if current:
+            return Check("bad", label, tr("Version conflict", "Versionskonflikt"),
+                         f"Embercade {current} · " + tr("Source", "Quelle") + f" {fw.firmware_version}", "setup")
+        for name in ("dev_flash", "dev_flash2", "dev_flash3"):
+            if not (fw.firmware_source / name).is_dir():
+                return Check("bad", label, tr("Incomplete source", "Unvollständige Quelle"), name, "setup")
+            if (fw.config_dir / name).exists() or (fw.config_dir / f".{name}.embercade-new").exists():
+                return Check("bad", label, tr("Incomplete profile", "Unvollständiges Profil"), name, "setup")
+        return Check("info", label, tr("Ready to import", "Zum Import verfügbar") + f" · {fw.firmware_version}",
+                     tr("Embercade can import this firmware on first launch.",
+                        "Embercade kann diese Firmware beim ersten Spielstart übernehmen."))
+
+    def _xbox(self) -> list[Check]:
+        tr = self.tr
+        files = xemu.isolated_xemu_files(self.paths)
+        checks = []
+        for field, label in (("flashrom", "Flash-ROM"), ("bootrom", "MCPX"),
+                             ("hdd", tr("Disk image", "Festplattenabbild")), ("eeprom", "EEPROM")):
+            target = getattr(files, field)
+            try:
+                present = xemu.existing_workfile(target, field)
+            except xemu.XemuRuntimeError:
+                checks.append(Check("bad", label, tr("Profile file unavailable", "Profildatei nicht nutzbar"),
+                                    str(target), "folders"))
+                continue
+            candidate = target if present else xemu.xemu_source(self.paths, field, self.env)
+            if field == "eeprom" and not candidate.exists() and not candidate.is_symlink() and not self.env.get(
+                "EMBERCADE_XEMU_EEPROM_SOURCE"
+            ):
+                checks.append(Check("good", label, tr("Created on first launch", "Wird beim ersten Start angelegt")))
+            elif not candidate.is_file() or not os.access(candidate, os.R_OK):
+                checks.append(Check("bad", label, tr("Missing or unreadable", "Fehlt oder nicht lesbar"),
+                                    str(candidate), "setup"))
+            elif field in ("flashrom", "bootrom"):
+                checks.append(self._image("xbox", label, candidate, source=not present))
+            elif present:
+                checks.append(Check("good", label, tr("Available", "Vorhanden")))
+            else:
+                checks.append(Check("info", label, tr("Ready to import", "Zum Import verfügbar"), str(candidate)))
+        return checks

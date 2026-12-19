@@ -1,0 +1,347 @@
+"""Exercise the native menu's diagnostic backend with disposable user data."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from embercade.batocera_config import CheckChoice, check_choices
+from embercade.bios_inventory import BATOCERA_COMMIT, BiosRequirement
+from embercade.host_requirements import XeniaProviderStatus
+from embercade.launcher import SUPPORTED_LAUNCH_SYSTEMS
+from embercade.paths import EmbercadePaths
+from embercade.pcsx2 import Pcsx2BiosError, resolve_pcsx2_runtime
+from embercade.runtime import ProjectRuntime
+from embercade.system_check import Check, SystemCheck, worst_state
+
+PROJECT = Path(__file__).resolve().parents[1]
+MODULE = "embercade.system_check."
+
+
+class SystemCheckTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = root = Path(directory.name)
+        self.env = {"HOME": str(root), "PATH": str(root / "bin"),
+                    "EMBERCADE_ROMS_ROOT": str(root / "My games"), "EMBERCADE_BIOS_ROOT": str(root / "My files")}
+        self.paths = EmbercadePaths.from_environment(self.env)
+        self.roms, self.bios = self.paths.rom_root, self.paths.bios_root
+        for path in (root / "bin", self.roms, self.bios, self.paths.emulationstation_config):
+            path.mkdir(parents=True)
+        for name in ("retroarch", "dolphin-emu", "xemu", "rpcs3", "pcsx2-qt"):
+            script = root / "bin" / name
+            script.write_text("#!/bin/sh\ntouch " + str(root / "launched"))
+            script.chmod(0o755)
+        self.catalog = root / "catalog"
+        self.catalog.mkdir()
+        (self.catalog / "es_systems.cfg").write_text("<systemList>" + "".join(
+            f"<system><name>{s}</name><path>/userdata/roms/{'segacd' if s == 'megacd' else s}</path></system>"
+            for s in SUPPORTED_LAUNCH_SYSTEMS | {"unsupported"}) + "</systemList>")
+        self.set_requirements()
+        self.paths.batocera_conf.write_text((PROJECT / "resources/defaults/batocera.conf").read_text())
+        (self.paths.emulationstation_config / "es_settings.cfg").write_text("<config/>")
+        self.config = {}
+        self.args = dict(paths=self.paths, config=self.config, environment=self.env, catalog_root=self.catalog,
+                         runtime=ProjectRuntime(root / "runtime"))
+        self.choices = self.enterContext(patch(MODULE + "check_choices", side_effect=lambda requests, *_: [
+            CheckChoice("libretro", {"3do": "opera", "snes": "snes9x"}.get(s, "demo"))
+            for s, _ in requests
+        ]))
+        self.core = self.enterContext(patch(MODULE + "inspect_core", return_value={"available": True}))
+
+    def set_requirements(self, *rules):
+        (self.catalog / "bios-requirements.json").write_text(json.dumps({
+            "batocera_commit": BATOCERA_COMMIT, "requirements": [asdict(r) for r in rules]}))
+
+    def check(self, language="en"):
+        return SystemCheck(**self.args, locale=language)
+
+    def test_priorities_do_not_depend_on_order_and_empty_is_unknown(self):
+        cases = [Check(s, "X", "Y") for s in ("good", "info", "unknown", "bad")]
+        for n in range(len(cases)):
+            self.assertEqual(worst_state(reversed(cases[:n + 1])), cases[n].state)
+        self.assertEqual(worst_state([]), "unknown")
+
+    def test_general_reads_but_never_creates_folders_or_prepares_profiles(self):
+        self.paths.saves.parent.mkdir(parents=True)
+        self.paths.saves.write_bytes(b"existing file where a directory should be")
+        self.bios.rmdir()
+        before = set(self.root.rglob("*"))
+        result = self.check("de_DE").general()
+        self.assertEqual({c.label for c in result if c.state == "bad"},
+                         {"BIOS-Ordner", "Spielstände", "Laufzeitumgebung"})
+        self.assertEqual(next(c for c in result if c.label == "BIOS-Ordner").action, "folders")
+        self.assertEqual(before, set(self.root.rglob("*")))
+
+    def test_missing_frontend_dependency_and_healthy_runtime(self):
+        self.env["EMBERCADE_PREFIX"] = str(self.root / "staging")
+        probe = SimpleNamespace(healthy=True, python_version="3.14")
+        report = SimpleNamespace(healthy=False, closure=SimpleNamespace(missing=("test-library.so",)))
+        with patch(MODULE + "probe_runtime", return_value=probe), \
+             patch(MODULE + "ProductionLayout.frontend_runtime", return_value=report):
+            result = self.check().general()
+        self.assertEqual([c.detail for c in result if c.state != "good"], ["test-library.so"])
+
+    def test_all_supported_paths_use_provider_resolution_and_no_emulator_opens(self):
+        check = self.check()
+        self.assertEqual(set(check.catalog), SUPPORTED_LAUNCH_SYSTEMS)
+        check.prefetch(check.catalog)
+        before = set(self.root.rglob("*"))
+        for system in check.catalog:
+            with self.subTest(system=system):
+                results = check.system(system)
+                self.assertEqual(results[0].label, "Emulator")
+                self.assertIn(worst_state(results), {"good", "info", "bad", "unknown"})
+                self.assertTrue(all(c.detail and c.label for c in results))
+        self.assertEqual(self.choices.call_count, 1)
+        self.assertEqual(before, set(self.root.rglob("*")))
+        with self.assertRaises(ValueError):
+            check.system("unsupported")
+
+    def test_override_uses_batocera_paths_and_warns_without_blocking_others(self):
+        self.paths.batocera_conf.write_text(
+            'megacd["Example.cue"].core=missing\nmegacd.folder["/userdata/roms/segacd/US"].core=missing\n'
+            'megacd["Example.cue"].emulator=libretro\nmegacd["Other.cue"].shader=none\n')
+        check = self.check()
+
+        def resolve(requests, *_):
+            self.assertEqual([str(rom) for _, rom in requests], [
+                "/userdata/roms/segacd/.embercade-system-check", "/userdata/roms/segacd/Example.cue",
+                "/userdata/roms/segacd/US/.embercade-system-check"])
+            return [CheckChoice("libretro", core) for core in ("genesisplusgx", "missing", "missing")]
+
+        self.choices.side_effect = resolve
+        self.core.side_effect = lambda _, name: {"available": name != "missing", "reason": "CORE_MISSING"}
+        findings = check.system("megacd")
+        self.assertEqual(worst_state(findings), "info")
+        self.assertEqual([c.action for c in findings if c.state == "info"], ["core"])
+        self.assertEqual(self.core.call_count, 2)
+
+    @unittest.skipUnless(ProjectRuntime(PROJECT).python.is_file(), "Prepared pinned runtime required")
+    def test_batched_adapter_uses_real_default_game_folder_and_wii_settings(self):
+        self.paths.batocera_conf.write_text(
+            'megacd.core=genesisplusgx\nmegacd.gpgx_region=pal\n'
+            'megacd.folder["/userdata/roms/segacd/US"].gpgx_region=ntsc-u\n'
+            'megacd["Special.cue"].gpgx_region=ntsc-j\nwii.emulatedwiimotes=false\n')
+        folder = Path("/userdata/roms/segacd")
+        requests = [("megacd", folder / path) for path in ("Base.cue", "US/Sample.cue", "US/Special.cue")]
+        results = check_choices([*requests, ("wii", Path("test.wbfs"))],
+                                self.paths, ProjectRuntime(PROJECT), self.env)
+        self.assertEqual([r.region for r in results[:3]], ["pal", "ntsc-u", "ntsc-j"])
+        self.assertEqual(results[3].wii_mode, "remote")
+
+    def test_both_intellivision_files_are_required(self):
+        self.set_requirements(*(BiosRequirement("intellivision", "Intellivision", f"bios/{name}", name, None)
+                                for name in ("exec.bin", "grom.bin")))
+        (self.bios / "exec.bin").touch()
+        self.assertEqual([c.label for c in self.check().system("intellivision") if c.state == "bad"], ["grom.bin"])
+        (self.bios / "grom.bin").touch()
+        self.assertEqual(worst_state(self.check().system("intellivision")), "good")
+
+    def test_megacd_region_specific_and_auto(self):
+        self.set_requirements(*(BiosRequirement("megacd", "Sega CD", f"bios/{name}", name, None)
+                                for name in ("bios_CD_E.bin", "bios_CD_U.bin", "bios_CD_J.bin")))
+        self.assertEqual(worst_state(self.check().system("megacd")), "bad")
+        (self.bios / "bios_CD_E.bin").touch()
+        self.assertEqual(worst_state(self.check().system("megacd")), "info")
+        self.choices.side_effect = lambda *a: [CheckChoice("libretro", "genesisplusgx", region="pal")]
+        self.assertEqual(worst_state(self.check().system("megacd")), "good")
+        self.choices.side_effect = lambda *a: [CheckChoice("libretro", "genesisplusgx", region="ntsc-u")]
+        problems = [r for r in self.check().system("megacd") if r.state == "bad"]
+        self.assertEqual([r.label for r in problems], ["bios_CD_U.bin"])
+
+    def test_cdtv_aliases_satisfy_each_image_but_cannot_replace_the_other(self):
+        self.set_requirements(*(BiosRequirement("amigacdtv", "CDTV", name, name, hashlib.md5(data).hexdigest())
+                                for name, data in [("primary", b"A"), ("secondary", b"B"),
+                                                   ("alt-a", b"A"), ("alt-b", b"B")]))
+        (self.bios / "alt-a").write_bytes(b"A")
+        problems = [r for r in self.check().system("amigacdtv") if r.state == "bad"]
+        self.assertEqual([r.label for r in problems], ["secondary"])
+        (self.bios / "secondary").write_bytes(b"B")
+        self.assertEqual(worst_state(self.check().system("amigacdtv")), "good")
+
+    def test_game_specific_route_blocks_only_the_selected_game(self):
+        self.choices.side_effect = lambda *a: [CheckChoice("libretro", "snes9x")]
+        self.core.return_value = {"available": False, "reason": "CORE_MISSING"}
+        rom = self.roms / "Example.sfc"
+        rom.touch()
+        results = self.check("de").system("snes", rom=rom)
+        self.assertEqual(self.choices.call_args.args[0], [("snes", rom)])
+        self.assertEqual(worst_state(results), "bad")
+        problem, = [c for c in results if c.state == "bad"]
+        self.assertIn("snes9x_libretro.so", problem.advice)
+        self.assertIn("libretro-snes9x", problem.advice)
+        self.assertEqual(problem.detail, "snes9x fehlt")
+
+    def test_selected_file_missing_reuses_launcher_contract(self):
+        for system in ("snes", "ps3", "ps4"):
+            with self.subTest(system=system):
+                result = self.check().system(system, self.roms / "absent")
+                self.assertEqual(result[0].state, "bad")
+                self.assertEqual(result[0].label, "Game file")
+
+    def test_config_error_and_timeout_are_not_missing_components(self):
+        self.choices.side_effect = lambda *a: [None]
+        self.assertEqual(worst_state(self.check().system("snes")), "unknown")
+        self.core.assert_not_called()
+        for bad in ("{}", "null", '[["libretro","test","bad-option"]]', '["bad"]', '[]'):
+            with self.subTest(bad=bad), patch("embercade.batocera_config.subprocess.run",
+                                              return_value=subprocess.CompletedProcess([], 0, stdout=bad)):
+                self.assertEqual(check_choices([("snes", Path("test"))], self.paths,
+                                                self.args["runtime"], self.env), [None])
+        with patch("embercade.batocera_config.subprocess.run", side_effect=subprocess.TimeoutExpired([], 1)):
+            self.assertEqual(check_choices([("snes", Path("test"))], self.paths,
+                                            self.args["runtime"], self.env), [None])
+
+    def test_override_changing_provider_on_unimplemented_route_blocks(self):
+        self.choices.side_effect = lambda *a: [CheckChoice("unavailable", "unknown")]
+        result = self.check().system("snes")
+        self.assertEqual(worst_state(result), "bad")
+        self.assertEqual(result[-1].action, "emulator")
+        self.core.assert_not_called()
+
+    def test_core_unverified_is_separate_from_concrete_missing_library(self):
+        self.core.return_value = {"available": False, "reason": "CORE_INSPECTION_UNAVAILABLE"}
+        self.assertEqual(worst_state(self.check().system("snes")), "unknown")
+        self.core.return_value = {"available": False, "reason": "CORE_DEPENDENCIES_MISSING", "missing": ["xx.so"]}
+        problems = [r for r in self.check().system("snes") if r.state == "bad"]
+        self.assertEqual([(c.label, c.advice) for c in problems], [("Core", "xx.so")])
+
+    def test_declared_application_override_has_priority_over_path(self):
+        self.config["executables"] = {"dolphin": str(self.root / "removed")}
+        self.assertEqual(worst_state(self.check().system("gamecube")), "bad")
+        self.assertFalse((self.root / "launched").exists())
+
+    def test_provider_dependency_unverified_vs_missing(self):
+        for status, expected in (("UNVERIFIED", "unknown"), ("MISSING", "bad"),
+                                 ("RUNTIME_DEPENDENCY_MISSING", "bad")):
+            diagnosis = XeniaProviderStatus(status, "librequired.so")
+            with self.subTest(status=status), patch(MODULE + "inspect_appimage_provider", return_value=diagnosis):
+                result = self.check().system("ps4")
+                self.assertEqual(worst_state(result), expected)
+                if status == "RUNTIME_DEPENDENCY_MISSING":
+                    self.assertIn("librequired.so", result[0].advice)
+
+    def test_wii_selected_remote_no_hid_is_a_hint_without_active_probe(self):
+        self.choices.side_effect = lambda *a: [CheckChoice("dolphin", "dolphin", "remote")]
+        with patch(MODULE + "discover_wii_hid", return_value=()), \
+             patch("embercade.wii.real_wiimote_connected", side_effect=AssertionError):
+            self.assertEqual(worst_state(self.check().system("wii")), "info")
+        self.choices.side_effect = lambda *a: [CheckChoice("dolphin", "dolphin", "auto")]
+        self.assertEqual(worst_state(self.check().system("wii")), "good")
+
+    def test_opera_one_correct_file_is_enough_and_case_error_explained(self):
+        data = b"example firmware for checksum test"
+        name = "panafz10.bin"
+        with patch.dict("embercade.bios_inventory.OPERA_BIOS_HASHES",
+                        {name: hashlib.md5(data).hexdigest(), "another.bin": "0" * 32}, clear=True):
+            self.assertEqual(worst_state(self.check().system("3do")), "bad")
+            (self.bios / name.upper()).write_bytes(data)
+            states = self.check("de").system("3do")
+            self.assertEqual(worst_state(states), "bad")
+            self.assertIn("Groß-/Kleinschreibung", states[-1].detail)
+            (self.bios / name.upper()).rename(self.bios / name)
+            self.assertEqual(worst_state(self.check().system("3do")), "good")
+            (self.bios / name).write_bytes(b"changed")
+            self.assertEqual(worst_state(self.check().system("3do")), "bad")
+
+    def test_pinned_rule_precedence_optional_hash_alternative_and_wrong_folder(self):
+        expected = hashlib.md5(b"example").hexdigest()
+        self.set_requirements(
+            BiosRequirement("snes", "SNES", "bios/test", "test", expected, alternatives=("second",)),
+            BiosRequirement("snes", "SNES", "bios/other", "other", None, core="other"))
+        check = self.check()
+        self.assertEqual(worst_state(check.system("snes")), "bad")
+        (self.bios / "second").write_bytes(b"example")
+        result = self.check().system("snes")
+        self.assertEqual(worst_state(result), "good")
+        self.assertIn("alternative", result[-1].detail)
+        (self.bios / "second").rename(self.bios / "test")
+        (self.bios / "test").write_bytes(b"other content")
+        self.assertEqual(worst_state(self.check().system("snes")), "info")
+        (self.bios / "sub").mkdir()
+        (self.bios / "test").rename(self.bios / "sub/test")
+        item = self.check().system("snes")[-1]
+        self.assertEqual(item.state, "bad")
+        self.assertIn("sub/test", item.advice)
+        self.set_requirements(BiosRequirement("snes", "SNES", "bios/unneeded", "unneeded", None, optional=True))
+        self.assertEqual(worst_state(self.check().system("snes")), "info")
+
+    def test_unknown_metadata_and_unreadable_archive_are_not_success(self):
+        self.set_requirements(BiosRequirement("snes", "SNES", "bios/file.zip", "file.zip", None, "file.bin"))
+        target = self.bios / "file.zip"
+        target.write_bytes(b"not an archive")
+        self.assertEqual(worst_state(self.check().system("snes")), "unknown")
+        with zipfile.ZipFile(target, "w") as archive:
+            archive.writestr("file.bin", b"sample")
+        self.assertEqual(worst_state(self.check().system("snes")), "good")
+        (self.catalog / "bios-requirements.json").write_text('{"batocera_commit":"wrong"}')
+        self.assertEqual(worst_state(self.check().system("snes")), "unknown")
+
+    def test_ps2_accepts_another_bios_and_does_not_prepare_workspace(self):
+        system = self.bios / "ps2"
+        system.mkdir()
+        resources = self.root / "resources"
+        resources.mkdir()
+        for filename in ("GameIndex.yaml", "patches.zip"):
+            (resources / filename).touch()
+        self.config["pcsx2"] = {"resources": str(resources)}
+        self.assertEqual(worst_state(self.check().system("ps2")), "bad")
+        self.assertFalse((self.paths.isolated_bios / "ps2").exists())
+        (system / "other.ROM").write_bytes(b"alternative")
+        self.assertEqual(worst_state(self.check().system("ps2")), "info")
+        self.assertFalse((self.paths.isolated_bios / "ps2").exists())
+        (system / "other.ROM").unlink()
+        with self.assertRaises(Pcsx2BiosError):
+            resolve_pcsx2_runtime(self.paths, self.config, self.env)
+
+    def test_ps3_importable_is_distinct_from_installed_and_incomplete(self):
+        (self.bios / "PS3UPDAT.PUP").touch()
+        self.assertEqual(worst_state(self.check().system("ps3")), "bad")
+        source = self.root / "existing installation"
+        self.config["rpcs3"] = {"firmware_source": str(source)}
+        version = Path("dev_flash/vsh/etc/version.txt")
+        (source / version).parent.mkdir(parents=True)
+        (source / version).write_text("release:04.9000:fake")
+        self.assertEqual(worst_state(self.check().system("ps3")), "bad")
+        (source / "dev_flash2").mkdir()
+        (source / "dev_flash3").mkdir()
+        self.assertEqual(worst_state(self.check().system("ps3")), "info")
+        destination = self.paths.emulator_configs / "rpcs3"
+        self.assertFalse(destination.exists())
+        (destination / version).parent.mkdir(parents=True)
+        (destination / version).write_text("release:04.9000:fake")
+        self.assertEqual(worst_state(self.check().system("ps3")), "good")
+        (destination / version).write_text("release:04.8000:fake")
+        self.assertEqual(worst_state(self.check().system("ps3")), "bad")
+
+    def test_xbox_checks_flash_mcpx_disk_and_untouched_optional_eeprom(self):
+        missing = [c for c in self.check().system("xbox") if c.state == "bad"]
+        self.assertEqual({Path(c.advice).name for c in missing},
+                         {"Complex_4627.bin", "mcpx_1.0.bin", "xbox_hdd.qcow2"})
+        for item in missing:
+            Path(item.advice).write_bytes(b"fixture")
+        self.assertEqual(worst_state(self.check().system("xbox")), "info")
+        self.assertFalse(self.paths.saves.exists())
+        self.assertFalse(self.paths.isolated_bios.exists())
+        self.env["EMBERCADE_XEMU_EEPROM_SOURCE"] = str(self.root / "absent explicit seed")
+        self.assertEqual(worst_state(self.check().system("xbox")), "bad")
+
+    def test_ppsspp_assets_are_checked_without_symlinking(self):
+        self.assertEqual(worst_state(self.check().system("psp")), "bad")
+        source = self.root / "assets"
+        (source / "lang").mkdir(parents=True)
+        (source / "flash0").mkdir()
+        (source / "ppge_atlas.zim").touch()
+        self.env["EMBERCADE_PPSSPP_ASSETS"] = str(source)
+        self.assertEqual(worst_state(self.check().system("psp")), "good")
+        self.assertFalse(self.paths.isolated_bios.exists())

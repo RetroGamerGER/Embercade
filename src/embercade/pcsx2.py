@@ -15,6 +15,10 @@ class Pcsx2RuntimeError(RuntimeError):
     """A host PCSX2 prerequisite is missing or unsafe."""
 
 
+class Pcsx2BiosError(Pcsx2RuntimeError):
+    """The selected BIOS directory contains no usable firmware image."""
+
+
 @dataclass(frozen=True, slots=True)
 class Pcsx2Runtime:
     bios_dir: Path
@@ -36,6 +40,16 @@ _DEFAULT_RESOURCE_CANDIDATES = (
 )
 
 
+def readable_bios_images(source: Path) -> tuple[Path, ...]:
+    return tuple(
+        path
+        for path in source.iterdir()
+        if path.is_file()
+        and path.suffix.casefold() in _BIOS_IMAGE_SUFFIXES
+        and os.access(path, os.R_OK)
+    )
+
+
 def _prepare_bios_workspace(paths: EmbercadePaths, source: Path) -> Path:
     """Expose immutable BIOS images beside private, writable PCSX2 state."""
     workspace = paths.isolated_bios / "ps2"
@@ -43,15 +57,9 @@ def _prepare_bios_workspace(paths: EmbercadePaths, source: Path) -> Path:
         raise Pcsx2RuntimeError(f"Refusing symlink PCSX2 BIOS workspace: {workspace}")
     workspace.mkdir(parents=True, exist_ok=True)
 
-    images = tuple(
-        path
-        for path in source.iterdir()
-        if path.is_file()
-        and path.suffix.casefold() in _BIOS_IMAGE_SUFFIXES
-        and os.access(path, os.R_OK)
-    )
+    images = readable_bios_images(source)
     if not images:
-        raise Pcsx2RuntimeError(f"No readable PCSX2 BIOS image found in: {source}")
+        raise Pcsx2BiosError(f"No readable PCSX2 BIOS image found in: {source}")
 
     expected_links = {image.name: image.absolute() for image in images}
     for existing in workspace.iterdir():
@@ -107,12 +115,12 @@ def _section_path(
     return Path(value).expanduser().absolute()
 
 
-def _resources_complete(resources_dir: Path) -> bool:
+def resources_complete(resources_dir: Path) -> bool:
     required = (resources_dir / "GameIndex.yaml", resources_dir / "patches.zip")
     return all(path.is_file() and os.access(path, os.R_OK) for path in required)
 
 
-def _resolve_resources_dir(
+def resolve_resources_dir(
     config: Mapping[str, Any], environment: Mapping[str, str]
 ) -> Path:
     section = config.get("pcsx2", {})
@@ -126,9 +134,23 @@ def _resolve_resources_dir(
         return Path(explicit).expanduser().absolute()
 
     for candidate in _DEFAULT_RESOURCE_CANDIDATES:
-        if _resources_complete(candidate):
+        if resources_complete(candidate):
             return candidate
     return _DEFAULT_RESOURCE_CANDIDATES[0]
+
+
+def pcsx2_bios_source(
+    paths: EmbercadePaths,
+    config: Mapping[str, Any],
+    environment: Mapping[str, str],
+) -> Path:
+    return _section_path(
+        config,
+        "bios",
+        environment,
+        "EMBERCADE_PCSX2_BIOS_SOURCE",
+        paths.bios_root / "ps2",
+    )
 
 
 def resolve_pcsx2_runtime(
@@ -137,18 +159,12 @@ def resolve_pcsx2_runtime(
     environment: Mapping[str, str],
 ) -> Pcsx2Runtime:
     """Resolve existing read-only firmware and host resources for PCSX2."""
-    bios_source = _section_path(
-        config,
-        "bios",
-        environment,
-        "EMBERCADE_PCSX2_BIOS_SOURCE",
-        paths.bios_root / "ps2",
-    )
+    bios_source = pcsx2_bios_source(paths, config, environment)
     if not bios_source.is_dir() or not os.access(bios_source, os.R_OK | os.X_OK):
-        raise Pcsx2RuntimeError(f"PCSX2 BIOS directory is not readable: {bios_source}")
+        raise Pcsx2BiosError(f"PCSX2 BIOS directory is not readable: {bios_source}")
     bios_dir = _prepare_bios_workspace(paths, bios_source)
 
-    resources_dir = _resolve_resources_dir(config, environment)
+    resources_dir = resolve_resources_dir(config, environment)
     required_resources = (resources_dir / "GameIndex.yaml", resources_dir / "patches.zip")
     missing = [path for path in required_resources if not path.is_file() or not os.access(path, os.R_OK)]
     if missing:

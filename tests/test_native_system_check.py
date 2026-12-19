@@ -1,0 +1,132 @@
+"""Compile the native system check bridge and exercise the real pipe protocol."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+PROJECT = Path(__file__).resolve().parents[1]
+PATCHES = PROJECT / "patches/emulationstation"
+VALID = (
+    "plan\t2\n"
+    "progress\tgeneral\tInstallation\n"
+    "check\tgood\tRuntime\tOK\t\t\n"
+    "result\tgeneral\tInstallation\tgood\t\t1\n"
+    "progress\tmsx2+\tMSX2+\n"
+    "check\tbad\tBIOS\tFehlt\tDatei prüfen\tbios\n"
+    "result\tmsx2+\tMSX2+\tbad\tFehlt\t0\n"
+    "done\n"
+)
+
+
+@unittest.skipUnless(shutil.which("c++") and shutil.which("git"), "Needs c++ and git")
+class NativeSystemCheckTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name)
+        for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0019", "EmbercadeSystemCheck")):
+            source, = PATCHES.glob(number + "-*.patch")
+            subprocess.run(
+                ["git", "apply", "--no-index", "--include=es-app/src/" + name + ".h", source],
+                cwd=root, check=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent)),
+            )
+        cls.probe = root / "probe"
+        source = root / "probe.cpp"
+        source.write_text(r'''
+#include "EmbercadeSystemCheck.h"
+#include "EmbercadeLaunchNotice.h"
+#include <iostream>
+
+using namespace EmbercadeChecks;
+int main(int argc, char** argv)
+{
+    std::string mode(argv[1]);
+    if (mode == "notice")
+    {
+        auto reason = EmbercadeLaunchNotice::consume(argv[2]);
+        return reason >= EmbercadeLaunchNotice::Reason::Game ? 0 : 1;
+    }
+    Worker worker;
+    worker.start(0, "de", "msx2+", "msx2+,nes", argc > 3 ? argv[3] : "", argv[2]);
+    for (unsigned tick = 0; tick < 5000 && worker.busy(); ++tick)
+    {
+        if (mode == "cancel" && worker.report.count) worker.cancel(tick);
+        worker.poll(tick + (mode == "timeout" ? 100000 : 0));
+        if (worker.busy()) usleep(1000);
+    }
+    if (worker.phase == Phase::Canceled) return 7;
+    if (worker.phase != Phase::Complete) return 1;
+    for (const auto& pair : worker.report.results)
+    {
+        auto& row = pair.second;
+        std::cout << row.id << " " << rank(row.state) << " " << row.games << std::endl;
+        for (auto& f : row.checks)
+            std::cout << f.detail << ":" << f.advice << ":" << f.action << std::endl;
+    }
+    return 0;
+}
+''')
+        subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                        "-I", root / "es-app/src", "-I", PATCHES, source,
+                        "-o", cls.probe], check=True)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.cli = self.root / "launcher with spaces"
+
+    def run_worker(self, body, *, mode="run", game=None):
+        self.cli.write_text("#!/bin/sh\n" + body + "\n")
+        self.cli.chmod(0o755)
+        return subprocess.run(
+            [self.probe, mode, self.cli] + ([game] if game else []),
+            text=True, capture_output=True, timeout=7, cwd=self.root, env={"PATH": os.defpath},
+        )
+
+    def test_exact_arguments_and_complete_records_including_empty_final_columns(self):
+        game = "/userdata/roms/msx2+/A; touch touched $(false).rom"
+        body = "printf '%s\\n' \"$@\" > args\nprintf '%s' '" + VALID + "'"
+        for rom in (None, game):
+            result = self.run_worker(body, game=rom)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = ["system-check", "run", "--language", "de", "--scope", "msx2+",
+                        "--systems", "msx2+,nes"]
+            self.assertEqual((self.root / "args").read_text().splitlines(),
+                             expected + (["--rom", game] if rom else []))
+            self.assertFalse((self.root / "touched").exists())
+            self.assertEqual(result.stdout, "general 3 1\nOK::\nmsx2+ 0 0\nFehlt:Datei prüfen:bios\n")
+
+    def test_truncated_oversized_and_out_of_sequence_records_are_never_committed(self):
+        for text in (
+            VALID.removesuffix("done\n"), VALID.rstrip(), VALID + "done\n",
+            VALID.replace("plan\t2", "plan\t3"), VALID.replace("bad", "perfect"),
+            VALID.replace("result\tmsx2+", "result\tsnes"),
+            VALID.replace("msx2+", "../../profile"), VALID.replace("Fehlt", "x" * 32769),
+            VALID.replace("Fehlt", "extra\tcolumn"), VALID.replace("msx2+", "general"),
+            VALID.replace("progress\tmsx2+\tMSX2+\n", ""),
+        ):
+            with self.subTest(prefix=text[:30], length=len(text)):
+                result = self.run_worker("printf '%s' '" + text + "'")
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+        result = self.run_worker("printf '%s' '" + VALID + "'\nexit 1")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+
+    def test_cancel_and_timeout_stop_only_the_owned_worker(self):
+        result = self.run_worker("trap '' TERM\nprintf 'plan\\t1\\n'\nsleep 25", mode="cancel")
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(self.run_worker("sleep 25", mode="timeout").returncode, 1)
+        self.assertEqual(self.run_worker("printf '%s' '" + VALID + "'").returncode, 0)
+
+    def test_launch_failures_are_single_use_whitelisted_codes(self):
+        path = self.root / "launch notice"
+        for reason in ("game", "emulator", "core", "bios", "firmware", "busy", "controller",
+                       "config", "runtime", "failed", "unrecognized", "x" * 256):
+            path.write_text("start-" + reason + "\n")
+            result = subprocess.run([self.probe, "notice", path], timeout=3)
+            self.assertEqual(result.returncode, int(reason in ("unrecognized", "x" * 256)))
+            self.assertFalse(path.exists())

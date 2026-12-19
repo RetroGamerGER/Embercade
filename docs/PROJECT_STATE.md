@@ -1,5 +1,16 @@
 # Embercade Project State
 
+## System Check for 1.0.4
+
+Patch 0019 adds a native settings page and per-game launch error handling.
+The page starts a short-lived diagnostic process in the same environment as
+the launcher and keeps completed results for the session. The checker uses
+the shipped desktop catalog and BIOS metadata. The Batocera adapter resolves
+system, folder and game overrides together. Missing files and incomplete
+checks remain distinct. The page can hand off to setup after confirmation and
+normal frontend exit. This handoff releases the session locks before opening
+the wizard. See [System Check](GETTING_STARTED.md#system-check).
+
 ## Software updates for 1.0.3 — 19 December 2026
 
 The wizard and native frontend share the same per-user policy. The initial

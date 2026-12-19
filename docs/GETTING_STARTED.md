@@ -32,7 +32,7 @@ You provide your own legally obtained games, BIOS/firmware files and compatible 
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.3, the filename is `Embercade-1.0.3-x86_64.AppImage`.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.4, the filename is `Embercade-1.0.4-x86_64.AppImage`.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -340,6 +340,29 @@ Other themes, console decorations and compatible shaders can also be selected th
 
 ---
 
+# System Check
+
+In version 1.0.4, open **Embercade Settings → System Check**. The first visit in a session checks the general installation and systems with games in your library. You can leave the page while Embercade checks. The scan runs locally. It leaves files and settings in place.
+
+Change **View** with left or right on your controller. **My Systems** puts problems first. **Issues Only** hides successful results. **All Supported** adds a separate group for systems without games. Those systems do not count towards issues in your library.
+
+| Result | What to do |
+| --- | --- |
+| **Start blocked** | Select the system and inspect the first missing or unusable requirement. |
+| **Unverified** | Embercade could not complete a check. Retry after checking folder access and your installation. |
+| **Notice** | Review an optional file, an alternative BIOS, a regional requirement or an individual game setting. |
+| **Requirements met** | The checked prerequisites are present. Start a game to confirm gameplay. |
+
+Select an item for details. Check the exact filename, including upper and lower case. Some systems accept alternatives. For example, 3DO with Opera needs one supported system BIOS. Xemu creates a missing EEPROM on first launch. A PS3 firmware package still needs installation. The page can also identify an existing RPCS3 installation that Embercade can import.
+
+Choose **Open Setup** when offered to leave Embercade and return to the wizard after confirmation. **Open Emulator Settings** opens the selected emulator's configuration when available. Supply your own firmware and system files. The check never downloads them.
+
+Use **Check This Item Again** after a fix, or **Check List Again** to repeat the scan. **Cancel Check** keeps the last completed results. Under **Run Check**, choose **When Opened** (default), **On Startup** or **Manually**. Startup notifications are optional. In manual mode use **Check Now** to begin.
+
+If a game fails to launch, choose **System Check** in the message to inspect the selected game, including its launch file and individual emulator or core settings. This result is separate from the rest of the system.
+
+---
+
 # Updating Embercade
 
 Open **Embercade Settings → Software Updates** to change your mode at any time. You can also set how often Embercade checks (manually, at every start, daily or weekly), whether it downloads automatically and when to install. **Notify me only** is the default.
@@ -356,7 +379,7 @@ To update manually, follow these steps.
 
 1. Close Embercade completely.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
-3. [Verify the 1.0.3 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+3. [Verify the 1.0.4 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
 4. If you selected **Keep a stable local AppImage copy**, open the new AppImage's [setup wizard](#optional-using-the-terminal) and keep that option selected under **Desktop integration**. If you run the download directly, put the new file where you want to keep it and update any shortcuts.
 
 Keep your previous working AppImage until you've confirmed the update runs correctly.
@@ -397,23 +420,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.3. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.4. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.3-x86_64.AppImage
-./Embercade-1.0.3-x86_64.AppImage
+chmod +x Embercade-1.0.4-x86_64.AppImage
+./Embercade-1.0.4-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.3-x86_64.AppImage wizard
+./Embercade-1.0.4-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.3-x86_64.AppImage doctor
+./Embercade-1.0.4-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

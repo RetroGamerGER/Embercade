@@ -1,0 +1,1279 @@
+diff --git a/es-core/src/components/ComponentList.cpp b/es-core/src/components/ComponentList.cpp
+--- a/es-core/src/components/ComponentList.cpp
++++ b/es-core/src/components/ComponentList.cpp
+@@ -560,7 +560,7 @@
+ 		}
+ 
+ 		if(addMovePrompt)
+-			prompts.push_back(HelpPrompt(_("up/down"), _("CHOOSE")));
++			prompts.push_back(HelpPrompt("up/down", _("CHOOSE")));
+ 	}
+ 
+ 	return prompts;
+diff --git a/es-app/CMakeLists.txt b/es-app/CMakeLists.txt
+--- a/es-app/CMakeLists.txt
++++ b/es-app/CMakeLists.txt
+@@ -176,6 +176,7 @@
+ 	${CMAKE_CURRENT_SOURCE_DIR}/src/guis/GuiGameOptions.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/GuiGamelistOptions.cpp    
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/GuiGeneralScreensaverOptions.cpp    
++    ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/GuiEmbercadeSystemCheck.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/GuiMenu.cpp
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/GuiSettings.cpp    
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/guis/GuiScraperStart.cpp		
+diff --git a/es-app/src/EmbercadeSystemCheck.h b/es-app/src/EmbercadeSystemCheck.h
+new file mode 100644
+--- /dev/null
++++ b/es-app/src/EmbercadeSystemCheck.h
+@@ -0,0 +1,240 @@
++#pragma once
++
++// A single short-lived, read-only CLI in the same environment as game launches.
++// The frame loop drains a bounded amount of its nonblocking pipe. Display text
++// is never interpreted as an action, file path, shell command or launch option.
++#include "EmbercadeEmulatorMenu.h"
++#include <csignal>
++#include <map>
++#include <utility>
++
++namespace EmbercadeChecks
++{
++struct Finding
++{
++	std::string state, label, detail, advice, action;
++};
++
++struct Result
++{
++	std::string id, name, state, subtitle;
++	bool games;
++	std::vector<Finding> checks;
++};
++
++inline int rank(const std::string& state)
++{
++	if (state == "bad") return 0;
++	if (state == "unknown") return 1;
++	if (state == "info") return 2;
++	if (state == "good") return 3;
++	return -1;
++}
++
++inline bool validId(const std::string& id)
++{
++	return !id.empty() && id.size() <= 64 &&
++		id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+.-") == std::string::npos;
++}
++
++// Commit only a full, ordered response ending in done and a successful exit.
++// An interrupted retry cannot overwrite previous results with a partial scan.
++struct Report
++{
++	std::map<std::string, Result> results;
++	std::vector<Finding> findings;
++	std::string id, name;
++	unsigned count = 0;
++	bool done = false;
++
++	bool accept(const std::string& line)
++	{
++		if (done || line.empty() || line.size() > 32768 || line.find_first_of("\r\0", 0, 2) != std::string::npos)
++			return false;
++		std::vector<std::string> f;
++		size_t start = 0;
++		for (;;)
++		{
++			auto tab = line.find('\t', start);
++			f.push_back(line.substr(start, tab - start));
++			if (tab == std::string::npos) break;
++			if (f.size() >= 6) return false;
++			start = tab + 1;
++		}
++		if (count == 0)
++		{
++			if (f[0] != "plan" || f.size() != 2 || f[1].empty() || f[1].size() > 3 ||
++				f[1].find_first_not_of("0123456789") != std::string::npos)
++				return false;
++			count = std::atoi(f[1].c_str());
++			return count > 0;
++		}
++		if (f[0] == "progress" && f.size() == 3 && id.empty() && validId(f[1]) &&
++			!f[2].empty() && !results.count(f[1]) && results.size() < count)
++		{
++			id = f[1];
++			name = f[2];
++			return true;
++		}
++		if (f[0] == "check" && f.size() == 6 && !id.empty() && rank(f[1]) >= 0 &&
++			!f[2].empty() && findings.size() < 1024)
++		{
++			findings.push_back({ f[1], f[2], f[3], f[4], f[5] });
++			return true;
++		}
++		if (f[0] == "result" && f.size() == 6 && !id.empty() && f[1] == id &&
++			!f[2].empty() && rank(f[3]) >= 0 && (f[5] == "0" || f[5] == "1"))
++		{
++			results.emplace(id, Result{ id, f[2], f[3], f[4], f[5] == "1", std::move(findings) });
++			findings.clear();
++			id.clear();
++			return true;
++		}
++		if (line == "done" && id.empty() && results.size() == count)
++			return done = true;
++		return false;
++	}
++};
++
++enum class Phase { Idle, Running, Stopping, Canceled, Failed, Complete };
++
++class Worker
++{
++	int input = -1;
++	pid_t child = -1;
++	unsigned last = 0;
++	size_t bytes = 0;
++	bool canceled = false;
++	std::string pending;
++
++	void closeInput()
++	{
++		if (input >= 0) close(input);
++		input = -1;
++	}
++
++	void stop(unsigned now, bool user)
++	{
++		if (phase != Phase::Running) return;
++		phase = Phase::Stopping;
++		canceled = user;
++		last = now;
++		closeInput();
++		// This child is its own process group. Include any running library probes.
++		kill(-child, SIGTERM);
++	}
++
++	bool receive(unsigned now)
++	{
++		char buffer[8192];
++		for (int n = 0; n < 8; ++n)
++		{
++			auto count = read(input, buffer, sizeof(buffer));
++			if (count == 0)
++			{
++				closeInput();
++				return pending.empty() && report.done;
++			}
++			if (count < 0) return errno == EINTR || errno == EAGAIN;
++			last = now;
++			bytes += count;
++			if (bytes > 8 * 1024 * 1024) return false;
++			pending.append(buffer, count);
++			size_t start = 0, end;
++			while ((end = pending.find('\n', start)) != std::string::npos)
++			{
++				if (!report.accept(pending.substr(start, end - start))) return false;
++				start = end + 1;
++			}
++			pending.erase(0, start);
++			if (pending.size() > 32768) return false;
++		}
++		return true;
++	}
++
++public:
++	Report report;
++	Phase phase = Phase::Idle;
++	Worker() = default;
++	Worker(const Worker&) = delete;
++	Worker& operator=(const Worker&) = delete;
++
++	~Worker() { shutdown(); }
++
++	void shutdown()
++	{
++		closeInput();
++		if (child > 0)
++		{
++			kill(-child, SIGKILL);
++			EmbercadeEmulatorMenu::waitFor(child);
++			child = -1;
++		}
++	}
++
++	void cancel(unsigned now) { stop(now, true); }
++	bool busy() const { return phase == Phase::Running || phase == Phase::Stopping; }
++
++	void start(unsigned now, const std::string& language, const std::string& scope,
++		const std::string& systems, const std::string& rom = {},
++		const char* executable = EmbercadeEmulatorMenu::launcher)
++	{
++		if (busy()) return;
++		phase = Phase::Failed;
++		pending.clear();
++		report = {};
++		bytes = 0;
++		last = now;
++		canceled = false;
++		int fds[2];
++		if (!validId(scope) || pipe2(fds, O_CLOEXEC) != 0) return;
++		input = fds[0];
++		posix_spawn_file_actions_t actions;
++		posix_spawnattr_t attrs;
++		if (fcntl(input, F_SETFL, O_NONBLOCK) == 0 && posix_spawn_file_actions_init(&actions) == 0)
++		{
++			if (posix_spawnattr_init(&attrs) == 0)
++			{
++				const char* args[] = { executable, "system-check", "run", "--language", language.c_str(),
++					"--scope", scope.c_str(), "--systems", systems.c_str(),
++					rom.empty() ? nullptr : "--rom", rom.c_str(), nullptr };
++				if (posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO) == 0 &&
++					posix_spawnattr_setpgroup(&attrs, 0) == 0 &&
++					posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP) == 0 &&
++					posix_spawn(&child, executable, &actions, &attrs, const_cast<char* const*>(args), environ) == 0)
++					phase = Phase::Running;
++				posix_spawnattr_destroy(&attrs);
++			}
++			posix_spawn_file_actions_destroy(&actions);
++		}
++		close(fds[1]);
++		if (phase == Phase::Failed)
++		{
++			closeInput();
++			child = -1;
++		}
++	}
++
++	// Returns true only on transition to a terminal state.
++	bool poll(unsigned now)
++	{
++		if (!busy()) return false;
++		if (phase == Phase::Running)
++		{
++			if (input >= 0 && !receive(now)) stop(now, false);
++			if (now - last > 90000) stop(now, false);
++			if (input >= 0) return false;
++		}
++		if (phase == Phase::Stopping && now - last > 500)
++			kill(-child, SIGKILL);
++		int status = 0;
++		pid_t pid = waitpid(child, &status, WNOHANG);
++		if (pid == 0 || (pid < 0 && errno == EINTR)) return false;
++		child = -1;
++		bool success = pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
++			phase == Phase::Running && report.done;
++		phase = success ? Phase::Complete : canceled ? Phase::Canceled : Phase::Failed;
++		return true;
++	}
++};
++}
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.h b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+new file mode 100644
+--- /dev/null
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -0,0 +1,15 @@
++#pragma once
++#include "EmbercadeLaunchNotice.h"
++#include <string>
++
++class Window;
++
++namespace EmbercadeChecks
++{
++	void open(Window* window);
++	void openEmulators(Window* window, const std::string& system);
++	void update(Window* window);
++	void stop();
++	void launchError(Window* window, int code, EmbercadeLaunchNotice::Reason reason,
++		const std::string& system, const std::string& rom);
++}
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+new file mode 100644
+--- /dev/null
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -0,0 +1,431 @@
++#include "guis/GuiEmbercadeSystemCheck.h"
++#include "EmbercadeSystemCheck.h"
++#include "FileData.h"
++#include "SystemData.h"
++#include "Settings.h"
++#include "Window.h"
++#include "components/OptionListComponent.h"
++#include "components/TextComponent.h"
++#include "guis/GuiMsgBox.h"
++#include "guis/GuiSettings.h"
++#include "utils/Platform.h"
++#include "utils/StringUtil.h"
++#include <set>
++#include <SDL_timer.h>
++
++namespace EmbercadeChecks
++{
++namespace
++{
++std::string tr(const char* label)
++{
++	return pgettext("embercade-check", label);
++}
++
++std::string stateLabel(const std::string& state)
++{
++	if (state == "bad") return "!  " + tr("START BLOCKED");
++	if (state == "unknown") return "?  " + tr("UNVERIFIED");
++	if (state == "info") return "i  " + tr("NOTICE");
++	return "+  " + tr("REQUIREMENTS MET");
++}
++
++const char* timingKey = "EmbercadeSystemCheck";
++const char* notifyKey = "EmbercadeSystemCheckNotify";
++
++std::string timing()
++{
++	auto value = Settings::getInstance()->getString(timingKey);
++	return value == "startup" || value == "manual" ? value : "open";
++}
++
++bool notify()
++{
++	return Settings::getInstance()->getString(notifyKey) == "yes";
++}
++
++void savePreference(Window* window, const std::string& key, const std::string& value)
++{
++	auto es = Settings::getInstance();
++	if (es->setString(key, value) && !es->saveFile())
++		window->pushGui(new GuiMsgBox(window, tr("Could not save your system check preferences.")));
++}
++
++// Identify the actual loaded systems, even in grouped folders. No ROM names
++// are sent to the checker during a library scan. Collections are just aliases.
++std::string library()
++{
++	std::set<std::string> ids;
++	for (auto* system : SystemData::sSystemVector)
++	{
++		if (system->isCollection()) continue;
++		for (auto* game : system->getRootFolder()->getFilesRecursive(GAME))
++		{
++			auto source = game->getSourceFileData();
++			auto original = source ? source->getSystem() : nullptr;
++			if (original && validId(original->getName())) ids.insert(original->getName());
++			if (!system->isGroupSystem()) break;
++		}
++	}
++	std::string result;
++	for (const auto& id : ids)
++	{
++		if (!result.empty()) result += ',';
++		result += id;
++	}
++	return result;
++}
++
++using Reports = std::map<std::string, Result>;
++
++struct Session
++{
++	Worker worker;
++	Reports results;
++	Reports game;
++	std::string scope;
++	bool forGame = false, autoStarted = false, opened = false, checkedAll = false;
++	bool notifyOnCompletion = false;
++	unsigned revision = 0;
++	pid_t setup = -1;
++
++	void check(const std::string& target, const std::string& rom = {}, bool automatic = false)
++	{
++		if (worker.busy()) return;
++		scope = target;
++		forGame = !rom.empty();
++		if (forGame) game.clear();
++		notifyOnCompletion = automatic;
++		worker.start(SDL_GetTicks(), tr("en"), scope, library(), rom);
++		++revision;
++	}
++
++	void complete(Window* window)
++	{
++		auto& fresh = worker.report.results;
++		const bool batch = scope == "mine" || scope == "all";
++		if (!fresh.count(batch ? "general" : scope) || (!batch && fresh.size() != 1))
++		{
++			worker.phase = Phase::Failed;
++			return;
++		}
++		if (batch)
++		{
++			checkedAll = scope == "all";
++			results = std::move(fresh);
++		}
++		else if (forGame)
++			game = std::move(fresh);
++		else
++			results[scope] = std::move(fresh.at(scope));
++		if (notifyOnCompletion && notify())
++		{
++			unsigned problems = 0;
++			for (const auto& pair : results)
++				if (pair.second.games && pair.second.state != "good") ++problems;
++			if (problems)
++				window->displayNotificationMessage(tr("SYSTEM CHECK COMPLETE") + "   " +
++					tr("ITEMS TO REVIEW") + "  " + std::to_string(problems), 6000);
++		}
++	}
++};
++
++Session session;
++
++void requestSetup(Window* window)
++{
++	window->pushGui(new GuiMsgBox(window, tr("Close Embercade and open the setup wizard?"),
++		_("YES"), [window] {
++			if (session.setup > 0) return;
++			const char* args[] = { EmbercadeEmulatorMenu::launcher, "system-check", "setup", nullptr };
++			session.setup = EmbercadeEmulatorMenu::start(args[0], args);
++			if (session.setup <= 0)
++				window->pushGui(new GuiMsgBox(window, tr("Could not open setup. Start the Embercade wizard from your desktop.")));
++		}, _("NO"), nullptr));
++}
++
++// The list applies the theme's text color to every child on every frame.
++// Retain the status color except on the highlighted row, which needs contrast.
++class StatusText : public TextComponent
++{
++	const unsigned int normal, status;
++public:
++	StatusText(Window* window, const std::string& state, unsigned int color) :
++		TextComponent(window, stateLabel(state), ThemeData::getMenuTheme()->TextSmall.font, color),
++		normal(ThemeData::getMenuTheme()->Text.color), status(color) {}
++
++	void setColor(unsigned int color) override
++	{
++		TextComponent::setColor(color == normal ? status : color);
++	}
++};
++
++// Use regular-sized text and preserve case, including BIOS names and paths.
++void showFinding(Window* window, const Finding& item)
++{
++	auto page = new GuiSettings(window, tr("DETAILS"));
++	auto font = ThemeData::getMenuTheme()->Text.font;
++	for (const auto& text : { item.label, item.detail, item.advice })
++	{
++		std::istringstream lines(font->wrapText(text, page->getMenu().getSize().x() * 0.88f));
++		std::string line;
++		while (std::getline(lines, line))
++			if (!line.empty()) page->addEntry(line);
++	}
++	window->pushGui(page);
++}
++
++class Page : public GuiSettings
++{
++	std::string filter = "mine";
++	const std::string system;
++	const std::string rom;
++	unsigned seen = 0;
++	bool dirty = true;
++
++	std::shared_ptr<TextComponent> badge(const std::string& state)
++	{
++		auto theme = ThemeData::getMenuTheme();
++		unsigned int color = state == "good" ? 0x58b788ff : state == "bad" ? 0xef7068ff :
++			state == "info" ? 0xe5a340ff : theme->Text.color;
++		return std::make_shared<StatusText>(mWindow, state, color);
++	}
++
++	void choose(const std::string& label, const std::string& value,
++		const std::vector<std::pair<std::string, std::string>>& options,
++		const std::function<void(const std::string&)>& callback)
++	{
++		auto list = std::make_shared<OptionListComponent<std::string>>(mWindow, label, false);
++		list->addRange(options, value);
++		list->setSelectedChangedCallback(callback);
++		addWithLabel(label, list);
++	}
++
++	void detail(const Result& row)
++	{
++		setTitle(row.name);
++		setSubTitle((rom.empty() ? "" : tr("SELECTED GAME") + "    ") + stateLabel(row.state));
++		bool setup = false, emulator = false;
++		for (const auto& check : row.checks)
++		{
++			setup |= check.action == "setup" || check.action == "folders" ||
++				check.action == "core" || check.action == "bios";
++			emulator |= check.action == "emulator";
++			auto text = check.detail;
++			if (!check.advice.empty())
++				text += (text.empty() ? "" : "\n") + check.advice;
++			// Menu titles are uppercased, which would change case-sensitive names.
++			bool filename = check.label.find_first_of("./") != std::string::npos;
++			if (filename) text = check.label + "\n" + text;
++			if (text.size() > 400)
++			{
++				size_t end = 395;
++				while (end && (text[end] & 0xc0) == 0x80) --end;
++				text = text.substr(0, end) + "...";
++			}
++			mMenu.addWithDescription(filename ? tr("FILE") : check.label, text, badge(check.state),
++				[window = mWindow, check] { showFinding(window, check); }, "", false, true, "", false);
++		}
++		mMenu.updateSize();
++		if (setup)
++			addEntry(tr("OPEN SETUP"), true, [window = mWindow] { requestSetup(window); });
++		if (emulator)
++			addEntry(_("OPEN EMULATOR SETTINGS"), true, [window = mWindow, id = row.id] {
++				openEmulators(window, id == "general" ? "" : id);
++			});
++	}
++
++	void overview()
++	{
++		auto& results = session.results;
++		std::vector<const Result*> rows;
++		unsigned games = 0, review = 0;
++		for (const auto& pair : results)
++		{
++			const auto& row = pair.second;
++			if (row.id != "general" && row.games) ++games;
++			if (row.games && row.state != "good") ++review;
++			if (filter != "all" && !row.games) continue;
++			if (filter == "problems" && row.state == "good") continue;
++			rows.push_back(&row);
++		}
++		std::sort(rows.begin(), rows.end(), [](const Result* a, const Result* b) {
++			if (a->games != b->games) return a->games;
++			if (a->state != b->state) return rank(a->state) < rank(b->state);
++			return a->name < b->name;
++		});
++		setSubTitle(!results.count("general") ? tr("NOT CHECKED YET") :
++			tr("SYSTEMS WITH GAMES") + "  " + std::to_string(games) + "     " +
++			tr("ITEMS TO REVIEW") + "  " + std::to_string(review));
++		choose(tr("VIEW"), filter, {
++			{ tr("MY SYSTEMS"), "mine" }, { tr("ISSUES ONLY"), "problems" }, { tr("ALL SUPPORTED"), "all" } },
++			[this](const std::string& selected) {
++				filter = selected;
++				dirty = true;
++				if (filter == "all" && !session.checkedAll && timing() != "manual")
++					session.check("all");
++			});
++		bool empty = false;
++		for (const auto* row : rows)
++		{
++			if (!row->games && !empty)
++			{
++				mMenu.addGroup(tr("WITHOUT GAMES"), true, false);
++				empty = true;
++			}
++			mMenu.addWithDescription(row->name, row->subtitle, badge(row->state), [window = mWindow, id = row->id] {
++				window->pushGui(new Page(window, id));
++			}, "", false, false, row->id, false);
++		}
++		mMenu.updateSize();
++		if (filter == "problems" && rows.empty() && results.count("general"))
++			addEntry(tr("NO ISSUES FOUND"));
++		if (filter == "all" && !session.checkedAll && timing() == "manual")
++			addEntry(tr("CHECK NOW TO INCLUDE ALL SYSTEMS"));
++	}
++
++	void refresh()
++	{
++		dirty = false;
++		seen = session.revision;
++		const auto& worker = session.worker;
++		const auto& report = worker.report;
++		const bool wasBusy = !mMenu.size() || mMenu.getSelected() == "_cancel";
++		const auto cursor = wasBusy ? 0 : mMenu.getCursorIndex();
++		auto selected = wasBusy ? std::string() : mMenu.getSelected();
++		clear();
++		if (worker.busy())
++		{
++			if (worker.phase == Phase::Stopping) setSubTitle(tr("CANCELING CHECK"));
++			else if (report.count)
++				setSubTitle(std::to_string(std::min(report.count, unsigned(report.results.size()) + 1)) + " " +
++					tr("OF") + " " + std::to_string(report.count) + "    " + report.name);
++			else setSubTitle(tr("STARTING CHECK"));
++			mMenu.addEntry(tr("CANCEL CHECK"), false, [] { session.worker.cancel(SDL_GetTicks()); },
++				"", false, false, "_cancel");
++			return;
++		}
++
++		const auto& records = rom.empty() ? session.results : session.game;
++		if (system.empty()) overview();
++		else if (records.count(system)) detail(records.at(system));
++		else setSubTitle(tr("NOT CHECKED YET"));
++		if (worker.phase == Phase::Failed || worker.phase == Phase::Canceled)
++		{
++			std::string message = worker.phase == Phase::Failed ? tr("CHECK FAILED") : tr("CHECK CANCELED");
++			if (!records.empty()) message += "    " + tr("PREVIOUS RESULTS");
++			setSubTitle(message);
++			mMenu.updateSize();
++		}
++		if (system.empty())
++		{
++			addEntry(!records.count("general") || (filter == "all" && !session.checkedAll) ?
++				tr("CHECK NOW") : tr("CHECK LIST AGAIN"), false, [this] {
++					session.check(filter == "all" ? "all" : "mine");
++				});
++			choose(tr("RUN CHECK"), timing(), {
++				{ tr("WHEN OPENED"), "open" }, { tr("ON STARTUP"), "startup" }, { tr("MANUALLY"), "manual" } },
++				[window = mWindow](const std::string& value) { savePreference(window, timingKey, value); });
++			choose(tr("NOTIFY ON STARTUP"), notify() ? "yes" : "no",
++				{ { _("YES"), "yes" }, { _("NO"), "no" } },
++				[window = mWindow](const std::string& value) { savePreference(window, notifyKey, value); });
++		}
++		else addEntry(tr("CHECK THIS ITEM AGAIN"), false, [this] { session.check(system, rom); });
++		if (selected.empty() || !mMenu.getList()->setCursor(selected))
++			mMenu.getList()->setCursorIndex(std::min(cursor, mMenu.size() - 1), true);
++	}
++
++public:
++	Page(Window* window, const std::string& item = {}, const std::string& path = {}) :
++		GuiSettings(window, tr("SYSTEM CHECK")), system(item), rom(path)
++	{
++		session.notifyOnCompletion = false;
++		refresh();
++	}
++
++	void update(int elapsed) override
++	{
++		GuiSettings::update(elapsed);
++		if (mWindow->peekGui() == this && (dirty || seen != session.revision)) refresh();
++	}
++};
++}
++
++void open(Window* window)
++{
++	if (!session.opened && timing() == "open" && !session.worker.busy() && !session.results.count("general"))
++		session.check("mine");
++	session.opened = true;
++	window->pushGui(new Page(window));
++}
++
++void update(Window* window)
++{
++	if (session.setup > 0)
++	{
++		int status = 0;
++		auto result = waitpid(session.setup, &status, WNOHANG);
++		if (result > 0 || (result < 0 && errno != EINTR))
++		{
++			session.setup = -1;
++			if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0)
++				Utils::Platform::quitES(Utils::Platform::QuitMode::QUIT);
++			else
++				window->pushGui(new GuiMsgBox(window, tr("Could not open setup. Start the Embercade wizard from your desktop.")));
++		}
++	}
++	if (!session.autoStarted)
++	{
++		session.autoStarted = true;
++		if (timing() == "startup") session.check("mine", {}, true);
++	}
++	auto& worker = session.worker;
++	if (!worker.busy()) return;
++	const auto before = worker.report.results.size();
++	const auto progress = worker.report.id;
++	const auto phase = worker.phase;
++	if (worker.poll(SDL_GetTicks()))
++	{
++		if (worker.phase == Phase::Complete) session.complete(window);
++		++session.revision;
++	}
++	else if (before != worker.report.results.size() || progress != worker.report.id || phase != worker.phase)
++		++session.revision;
++}
++
++void stop()
++{
++	session.worker.shutdown();
++}
++
++void launchError(Window* window, int code, EmbercadeLaunchNotice::Reason reason,
++	const std::string& system, const std::string& rom)
++{
++	using Reason = EmbercadeLaunchNotice::Reason;
++	std::string message;
++	switch (reason)
++	{
++	case Reason::Game: message = tr("The game file is missing or unreadable."); break;
++	case Reason::Emulator: message = tr("The selected emulator is unavailable."); break;
++	case Reason::Core: message = tr("The selected core is unavailable."); break;
++	case Reason::Bios: message = tr("Check the required BIOS files."); break;
++	case Reason::Firmware: message = tr("Check the firmware and system files."); break;
++	case Reason::Busy: message = tr("The emulator profile is in use. Close the other session."); break;
++	case Reason::Controller: message = tr("Check your controller connection and settings."); break;
++	case Reason::Config: message = tr("Check the emulator configuration."); break;
++	case Reason::Runtime: message = tr("Check the Embercade runtime and required libraries."); break;
++	default:
++		if (reason != Reason::Failed && code != 1 && code != 2 && (code < 200 || code > 300)) return;
++		message = code == 204 ? tr("The selected emulator is unavailable.") :
++			code == 205 ? tr("The selected core is unavailable.") : tr("The emulator exited unexpectedly.");
++	}
++	window->pushGui(new GuiMsgBox(window, tr("GAME START FAILED") + "\n" + message,
++		tr("SYSTEM CHECK"), [window, system, rom] {
++			// A game-specific retry must never reuse the system-wide result.
++			session.worker.shutdown();
++			session.worker.phase = Phase::Idle;
++			session.check(system, rom);
++			window->pushGui(new Page(window, system, rom));
++		}, _("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
++}
++}
+diff --git a/es-app/src/guis/GuiMenu.cpp b/es-app/src/guis/GuiMenu.cpp
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -17,6 +17,7 @@
+ #include "guis/GuiBatoceraStore.h"
+ #include "guis/GuiSettings.h"
+ #include "guis/GuiEmbercadeUpdates.h"
++#include "guis/GuiEmbercadeSystemCheck.h"
+ #include "guis/GuiRetroAchievements.h"
+ #include "guis/GuiGamelistOptions.h"
+ #include "guis/GuiImageViewer.h"
+@@ -194,6 +195,11 @@
+ 	window->pushGui(menu);
+ }
+ 
++void EmbercadeChecks::openEmulators(Window* window, const std::string& system)
++{
++	openEmbercadeEmulators(window, system);
++}
++
+ static bool embercadePolicyEnabled(const char* capability)
+ {
+ 	const char* value = std::getenv(capability);
+@@ -209,6 +215,7 @@
+ 	s->addEntry(_("OPEN EMULATOR SETTINGS"), true, [window] { openEmbercadeEmulators(window); });
+ 	if (EmbercadeUpdates::enabled())
+ 		s->addEntry(_("SOFTWARE UPDATES"), true, [window] { window->pushGui(new GuiEmbercadeUpdates(window)); });
++	s->addEntry(pgettext("embercade-check", "SYSTEM CHECK"), true, [window] { EmbercadeChecks::open(window); });
+ 	window->pushGui(s);
+ }
+ 
+diff --git a/es-app/src/FileData.cpp b/es-app/src/FileData.cpp
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -1,6 +1,7 @@
+ #include "FileData.h"
+ #include "EmbercadeLaunchNotice.h"
+ #include "EmbercadeUpdates.h"
++#include "guis/GuiEmbercadeSystemCheck.h"
+ #include <cstdlib>
+ 
+ #include "utils/FileSystemUtil.h"
+@@ -653,44 +654,6 @@
+ 	return command;
+ }
+ 
+-std::string FileData::getMessageFromExitCode(int exitCode)
+-{
+-	switch (exitCode)
+-	{
+-	case 200:
+-		return _("THE EMULATOR EXITED UNEXPECTEDLY");
+-	case 201:
+-		return _("BAD COMMAND LINE ARGUMENTS");
+-	case 202:
+-		return _("INVALID CONFIGURATION");
+-	case 203:
+-		return _("UNKNOWN EMULATOR");
+-	case 204:
+-		return _("EMULATOR IS MISSING");
+-	case 205:
+-		return _("CORE IS MISSING");
+-	case 299:
+-	case 250:
+-		{
+-	#if WIN32
+-			std::string messageFile = Utils::FileSystem::combine(Utils::FileSystem::getTempPath(), "launch_error.log");
+-	#else
+-			std::string messageFile = "/tmp/launch_error.log";
+-	#endif
+-			if (Utils::FileSystem::exists(messageFile))
+-			{
+-				auto message = Utils::FileSystem::readAllText(messageFile);
+-				Utils::FileSystem::removeFile(messageFile);
+-
+-				if (!message.empty())
+-					return message;
+-			}
+-		}
+-	}
+-
+-	return _("UKNOWN ERROR") + " : " + std::to_string(exitCode);
+-}
+-
+ bool FileData::launchGame(Window* window, LaunchGameOptions options)
+ {
+ 	LOG(LogInfo) << "Attempting to launch game...";
+@@ -802,11 +765,10 @@
+ 	else
+ 		AudioManager::getInstance()->playRandomMusic();
+ 
+-	if (exitCode >= 200 && exitCode <= 300)
+-		window->pushGui(new GuiMsgBox(window, _("AN ERROR OCCURRED") + ":\r\n" + getMessageFromExitCode(exitCode), _("OK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
+-
+     auto notice = EmbercadeLaunchNotice::consume(std::getenv("EMBERCADE_LAUNCH_NOTICE_PATH"));
+-    if (notice == EmbercadeLaunchNotice::Reason::ShaderIncompatible)
++    if (exitCode != 0)
++        EmbercadeChecks::launchError(window, exitCode, notice, system->getName(), gameToUpdate->getPath());
++    else if (notice == EmbercadeLaunchNotice::Reason::ShaderIncompatible)
+         window->pushGui(new GuiMsgBox(window,
+             _("The selected visual effect is not compatible with this game's graphics settings. The game was started without it. Choose automatic graphics settings or another effect."),
+             _("OK"), nullptr, GuiMsgBoxIcon::ICON_WARNING));
+diff --git a/es-app/src/FileData.h b/es-app/src/FileData.h
+--- a/es-app/src/FileData.h
++++ b/es-app/src/FileData.h
+@@ -189,7 +189,6 @@
+ 
+ private:
+ 	std::string getKeyboardMappingFilePath();
+-	std::string getMessageFromExitCode(int exitCode);
+ 	MetaDataList mMetadata;
+ 
+ protected:	
+diff --git a/es-app/src/main.cpp b/es-app/src/main.cpp
+--- a/es-app/src/main.cpp
++++ b/es-app/src/main.cpp
+@@ -1,6 +1,7 @@
+ #include "EmbercadeStartupSplash.h"
+ #include "EmbercadeInterfaceLanguage.h"
+ #include "EmbercadeUpdates.h"
++#include "guis/GuiEmbercadeSystemCheck.h"
+ //EmulationStation, a graphical front-end for ROM browsing. Created by Alec "Aloshi" Lofquist.
+ //http://www.aloshi.com
+ 
+@@ -891,6 +892,8 @@
+ 		}
+ 
+ 		Renderer::swapBuffers();
++		if (running && errorMsg == nullptr && !screensaver.isScreenSaverActive())
++			EmbercadeChecks::update(&window);
+ 		if (running && updatesEnabled)
+ 		{
+ 			auto& monitor = EmbercadeUpdates::monitor();
+@@ -945,6 +948,7 @@
+ 	if (Utils::Platform::isFastShutdown())
+ 		Settings::getInstance()->setBool("IgnoreGamelist", true);
+ 
++	EmbercadeChecks::stop();
+ 	WatchersManager::stop();
+ 	ThreadedHasher::stop();
+ 	ThreadedScraper::stop();
+diff --git a/locale/lang/de/LC_MESSAGES/emulationstation2.po b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4320,3 +4320,203 @@
+ msgctxt "embercade-updates"
+ msgid "DOWNLOADING"
+ msgstr "WIRD HERUNTERGELADEN"
++
++msgctxt "embercade-check"
++msgid "ALL SUPPORTED"
++msgstr "ALLE UNTERSTÜTZTEN"
++
++msgctxt "embercade-check"
++msgid "CANCEL CHECK"
++msgstr "PRÜFUNG ABBRECHEN"
++
++msgctxt "embercade-check"
++msgid "CANCELING CHECK"
++msgstr "PRÜFUNG WIRD ABGEBROCHEN"
++
++msgctxt "embercade-check"
++msgid "CHECK CANCELED"
++msgstr "PRÜFUNG ABGEBROCHEN"
++
++msgctxt "embercade-check"
++msgid "CHECK FAILED"
++msgstr "PRÜFUNG FEHLGESCHLAGEN"
++
++msgctxt "embercade-check"
++msgid "CHECK LIST AGAIN"
++msgstr "LISTE ERNEUT PRÜFEN"
++
++msgctxt "embercade-check"
++msgid "CHECK NOW"
++msgstr "JETZT PRÜFEN"
++
++msgctxt "embercade-check"
++msgid "CHECK NOW TO INCLUDE ALL SYSTEMS"
++msgstr "JETZT PRÜFEN, UM ALLE SYSTEME EINZUBEZIEHEN"
++
++msgctxt "embercade-check"
++msgid "CHECK THIS ITEM AGAIN"
++msgstr "ERNEUT PRÜFEN"
++
++msgctxt "embercade-check"
++msgid "Check the Embercade runtime and required libraries."
++msgstr "Prüfe die Embercade-Laufzeitumgebung und die benötigten Bibliotheken."
++
++msgctxt "embercade-check"
++msgid "Check the emulator configuration."
++msgstr "Prüfe die Einstellungen des Emulators."
++
++msgctxt "embercade-check"
++msgid "Check the firmware and system files."
++msgstr "Prüfe die Firmware und die Systemdateien."
++
++msgctxt "embercade-check"
++msgid "Check the required BIOS files."
++msgstr "Prüfe die erforderlichen BIOS-Dateien."
++
++msgctxt "embercade-check"
++msgid "Check your controller connection and settings."
++msgstr "Prüfe die Verbindung und die Einstellungen deines Controllers."
++
++msgctxt "embercade-check"
++msgid "Close Embercade and open the setup wizard?"
++msgstr "Embercade beenden und den Einrichtungsassistenten öffnen?"
++
++msgctxt "embercade-check"
++msgid "Could not open setup. Start the Embercade wizard from your desktop."
++msgstr "Einrichtung konnte nicht geöffnet werden. Starte den Embercade-Assistenten auf dem Desktop."
++
++msgctxt "embercade-check"
++msgid "Could not save your system check preferences."
++msgstr "Die Einstellungen der Systemprüfung konnten nicht gespeichert werden."
++
++msgctxt "embercade-check"
++msgid "DETAILS"
++msgstr "DETAILS"
++
++msgctxt "embercade-check"
++msgid "FILE"
++msgstr "DATEI"
++
++msgctxt "embercade-check"
++msgid "GAME START FAILED"
++msgstr "SPIELSTART FEHLGESCHLAGEN"
++
++msgctxt "embercade-check"
++msgid "ISSUES ONLY"
++msgstr "NUR PROBLEME"
++
++msgctxt "embercade-check"
++msgid "ITEMS TO REVIEW"
++msgstr "AUFFÄLLIGKEITEN"
++
++msgctxt "embercade-check"
++msgid "MANUALLY"
++msgstr "NUR MANUELL"
++
++msgctxt "embercade-check"
++msgid "MY SYSTEMS"
++msgstr "MEINE SYSTEME"
++
++msgctxt "embercade-check"
++msgid "NO ISSUES FOUND"
++msgstr "KEINE PROBLEME GEFUNDEN"
++
++msgctxt "embercade-check"
++msgid "NOT CHECKED YET"
++msgstr "NOCH NICHT GEPRÜFT"
++
++msgctxt "embercade-check"
++msgid "NOTICE"
++msgstr "HINWEIS"
++
++msgctxt "embercade-check"
++msgid "NOTIFY ON STARTUP"
++msgstr "BEIM START BENACHRICHTIGEN"
++
++msgctxt "embercade-check"
++msgid "OF"
++msgstr "VON"
++
++msgctxt "embercade-check"
++msgid "ON STARTUP"
++msgstr "BEIM START"
++
++msgctxt "embercade-check"
++msgid "OPEN SETUP"
++msgstr "EINRICHTUNG ÖFFNEN"
++
++msgctxt "embercade-check"
++msgid "PREVIOUS RESULTS"
++msgstr "VORHERIGE ERGEBNISSE"
++
++msgctxt "embercade-check"
++msgid "REQUIREMENTS MET"
++msgstr "ERFÜLLT"
++
++msgctxt "embercade-check"
++msgid "RUN CHECK"
++msgstr "PRÜFZEITPUNKT"
++
++msgctxt "embercade-check"
++msgid "SELECTED GAME"
++msgstr "AUSGEWÄHLTES SPIEL"
++
++msgctxt "embercade-check"
++msgid "START BLOCKED"
++msgstr "START BLOCKIERT"
++
++msgctxt "embercade-check"
++msgid "STARTING CHECK"
++msgstr "PRÜFUNG WIRD GESTARTET"
++
++msgctxt "embercade-check"
++msgid "SYSTEM CHECK"
++msgstr "SYSTEMPRÜFUNG"
++
++msgctxt "embercade-check"
++msgid "SYSTEM CHECK COMPLETE"
++msgstr "SYSTEMPRÜFUNG ABGESCHLOSSEN"
++
++msgctxt "embercade-check"
++msgid "SYSTEMS WITH GAMES"
++msgstr "SYSTEME MIT SPIELEN"
++
++msgctxt "embercade-check"
++msgid "The emulator exited unexpectedly."
++msgstr "Der Emulator wurde unerwartet beendet."
++
++msgctxt "embercade-check"
++msgid "The emulator profile is in use. Close the other session."
++msgstr "Das Emulatorprofil wird bereits verwendet. Schließe die andere Sitzung."
++
++msgctxt "embercade-check"
++msgid "The game file is missing or unreadable."
++msgstr "Die Spieldatei fehlt oder ist nicht lesbar."
++
++msgctxt "embercade-check"
++msgid "The selected core is unavailable."
++msgstr "Der ausgewählte Core ist nicht verfügbar."
++
++msgctxt "embercade-check"
++msgid "The selected emulator is unavailable."
++msgstr "Der ausgewählte Emulator ist nicht verfügbar."
++
++msgctxt "embercade-check"
++msgid "UNVERIFIED"
++msgstr "UNGEKLÄRT"
++
++msgctxt "embercade-check"
++msgid "VIEW"
++msgstr "ANSICHT"
++
++msgctxt "embercade-check"
++msgid "WHEN OPENED"
++msgstr "BEIM ÖFFNEN"
++
++msgctxt "embercade-check"
++msgid "WITHOUT GAMES"
++msgstr "OHNE SPIELE"
++
++msgctxt "embercade-check"
++msgid "en"
++msgstr "de"
+diff --git a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4286,3 +4286,203 @@
+ msgctxt "embercade-updates"
+ msgid "DOWNLOADING"
+ msgstr "DOWNLOADING"
++
++msgctxt "embercade-check"
++msgid "ALL SUPPORTED"
++msgstr "ALL SUPPORTED"
++
++msgctxt "embercade-check"
++msgid "CANCEL CHECK"
++msgstr "CANCEL CHECK"
++
++msgctxt "embercade-check"
++msgid "CANCELING CHECK"
++msgstr "CANCELING CHECK"
++
++msgctxt "embercade-check"
++msgid "CHECK CANCELED"
++msgstr "CHECK CANCELED"
++
++msgctxt "embercade-check"
++msgid "CHECK FAILED"
++msgstr "CHECK FAILED"
++
++msgctxt "embercade-check"
++msgid "CHECK LIST AGAIN"
++msgstr "CHECK LIST AGAIN"
++
++msgctxt "embercade-check"
++msgid "CHECK NOW"
++msgstr "CHECK NOW"
++
++msgctxt "embercade-check"
++msgid "CHECK NOW TO INCLUDE ALL SYSTEMS"
++msgstr "CHECK NOW TO INCLUDE ALL SYSTEMS"
++
++msgctxt "embercade-check"
++msgid "CHECK THIS ITEM AGAIN"
++msgstr "CHECK THIS ITEM AGAIN"
++
++msgctxt "embercade-check"
++msgid "Check the Embercade runtime and required libraries."
++msgstr "Check the Embercade runtime and required libraries."
++
++msgctxt "embercade-check"
++msgid "Check the emulator configuration."
++msgstr "Check the emulator configuration."
++
++msgctxt "embercade-check"
++msgid "Check the firmware and system files."
++msgstr "Check the firmware and system files."
++
++msgctxt "embercade-check"
++msgid "Check the required BIOS files."
++msgstr "Check the required BIOS files."
++
++msgctxt "embercade-check"
++msgid "Check your controller connection and settings."
++msgstr "Check your controller connection and settings."
++
++msgctxt "embercade-check"
++msgid "Close Embercade and open the setup wizard?"
++msgstr "Close Embercade and open the setup wizard?"
++
++msgctxt "embercade-check"
++msgid "Could not open setup. Start the Embercade wizard from your desktop."
++msgstr "Could not open setup. Start the Embercade wizard from your desktop."
++
++msgctxt "embercade-check"
++msgid "Could not save your system check preferences."
++msgstr "Could not save your system check preferences."
++
++msgctxt "embercade-check"
++msgid "DETAILS"
++msgstr "DETAILS"
++
++msgctxt "embercade-check"
++msgid "FILE"
++msgstr "FILE"
++
++msgctxt "embercade-check"
++msgid "GAME START FAILED"
++msgstr "GAME START FAILED"
++
++msgctxt "embercade-check"
++msgid "ISSUES ONLY"
++msgstr "ISSUES ONLY"
++
++msgctxt "embercade-check"
++msgid "ITEMS TO REVIEW"
++msgstr "ITEMS TO REVIEW"
++
++msgctxt "embercade-check"
++msgid "MANUALLY"
++msgstr "MANUALLY"
++
++msgctxt "embercade-check"
++msgid "MY SYSTEMS"
++msgstr "MY SYSTEMS"
++
++msgctxt "embercade-check"
++msgid "NO ISSUES FOUND"
++msgstr "NO ISSUES FOUND"
++
++msgctxt "embercade-check"
++msgid "NOT CHECKED YET"
++msgstr "NOT CHECKED YET"
++
++msgctxt "embercade-check"
++msgid "NOTICE"
++msgstr "NOTICE"
++
++msgctxt "embercade-check"
++msgid "NOTIFY ON STARTUP"
++msgstr "NOTIFY ON STARTUP"
++
++msgctxt "embercade-check"
++msgid "OF"
++msgstr "OF"
++
++msgctxt "embercade-check"
++msgid "ON STARTUP"
++msgstr "ON STARTUP"
++
++msgctxt "embercade-check"
++msgid "OPEN SETUP"
++msgstr "OPEN SETUP"
++
++msgctxt "embercade-check"
++msgid "PREVIOUS RESULTS"
++msgstr "PREVIOUS RESULTS"
++
++msgctxt "embercade-check"
++msgid "REQUIREMENTS MET"
++msgstr "REQUIREMENTS MET"
++
++msgctxt "embercade-check"
++msgid "RUN CHECK"
++msgstr "RUN CHECK"
++
++msgctxt "embercade-check"
++msgid "SELECTED GAME"
++msgstr "SELECTED GAME"
++
++msgctxt "embercade-check"
++msgid "START BLOCKED"
++msgstr "START BLOCKED"
++
++msgctxt "embercade-check"
++msgid "STARTING CHECK"
++msgstr "STARTING CHECK"
++
++msgctxt "embercade-check"
++msgid "SYSTEM CHECK"
++msgstr "SYSTEM CHECK"
++
++msgctxt "embercade-check"
++msgid "SYSTEM CHECK COMPLETE"
++msgstr "SYSTEM CHECK COMPLETE"
++
++msgctxt "embercade-check"
++msgid "SYSTEMS WITH GAMES"
++msgstr "SYSTEMS WITH GAMES"
++
++msgctxt "embercade-check"
++msgid "The emulator exited unexpectedly."
++msgstr "The emulator exited unexpectedly."
++
++msgctxt "embercade-check"
++msgid "The emulator profile is in use. Close the other session."
++msgstr "The emulator profile is in use. Close the other session."
++
++msgctxt "embercade-check"
++msgid "The game file is missing or unreadable."
++msgstr "The game file is missing or unreadable."
++
++msgctxt "embercade-check"
++msgid "The selected core is unavailable."
++msgstr "The selected core is unavailable."
++
++msgctxt "embercade-check"
++msgid "The selected emulator is unavailable."
++msgstr "The selected emulator is unavailable."
++
++msgctxt "embercade-check"
++msgid "UNVERIFIED"
++msgstr "UNVERIFIED"
++
++msgctxt "embercade-check"
++msgid "VIEW"
++msgstr "VIEW"
++
++msgctxt "embercade-check"
++msgid "WHEN OPENED"
++msgstr "WHEN OPENED"
++
++msgctxt "embercade-check"
++msgid "WITHOUT GAMES"
++msgstr "WITHOUT GAMES"
++
++msgctxt "embercade-check"
++msgid "en"
++msgstr "en"
