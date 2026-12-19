@@ -1,5 +1,33 @@
 # Embercade Project State
 
+## Software updates for 1.0.3 — 19 December 2026
+
+The wizard and native frontend share the same per-user policy. The initial
+selection checks for stable releases daily and asks before downloads and
+installation. Patch 0018 adds the settings page and session signals. The
+desktop process handles GitHub access. An independent starter checks signed
+metadata, the installed receipt and session locks before replacing a managed
+AppImage. It retains one previous version for recovery. See the [release and
+migration guide](SOFTWARE_UPDATES.md). This checkout does not publish an image
+or contain a production signing key. Existing v1.0.2 downloads are unchanged.
+
+## Desktop integration and release identity — 19 December 2026
+
+Changes in this checkout build on public v1.0.2. The CLI, Python package,
+Stage, transfer archive and AppImage builds use the release version from
+`src/embercade/version.py`. The visible product label remains `EMBERCADE 1.0`.
+Existing downloads through v1.0.2 retain their original package metadata.
+See [AppImage version identification](APPIMAGE.md#steam-and-update).
+
+Desktop integration keeps the local launcher in place while preparing a
+replacement. The installer saves each previous file using a hard link or a
+verified copy, then replaces each destination atomically. Under the desktop lock, the next
+integration run checks `desktop-integration.pending` against the installed
+files. It completes the receipt for a fully applied change or rolls back
+partial changes while preserving later edits. Reapplying setup also repairs
+lost execute permission on matching managed copies. A classic installation
+continues to use its own installer. Automatic download requires explicit selection.
+
 ## Getting Started update and v1.0.1 — 29 October 2026
 
 The owner authorizes integrating their beginner-oriented English guide and 13

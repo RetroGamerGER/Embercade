@@ -10,7 +10,7 @@
 
 Embercade brings the console-style experience of Batocera and RetroBat to your existing Linux desktop. Browse your collection with a controller, launch a game and return to your library or desktop when you're done. No separate gaming operating system or dual boot required.
 
-**[Download Embercade 1.0](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.0)** · [Getting started](docs/GETTING_STARTED.md) · [Supported systems](docs/COMPATIBILITY_1_0.md)
+**[Download Embercade](https://github.com/RetroGamerGER/Embercade/releases/latest)** · [Getting started](docs/GETTING_STARTED.md) · [Supported systems](docs/COMPATIBILITY_1_0.md)
 
 ## Why I created Embercade
 
@@ -96,13 +96,11 @@ These are screenshots from a real Embercade 1.0 installation — not mockups.
 
 ## Download and installation
 
-**[Get Embercade 1.0.1 and matching sources](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.1)**
+**[Get the latest AppImage and matching sources](https://github.com/RetroGamerGER/Embercade/releases/latest)**
 
 Embercade targets **x86-64 Linux**. **Installer supports Arch-based Linux distributions.**
 
 Optional host software uses your configured Pacman repositories and is installed only after your confirmation.
-
-The v1.0.1 update includes this installer behavior. The earlier v1.0.0 release remains available separately.
 
 PSP and Xbox system files are optional during general setup. Leave their fields empty or choose **Skip for now**; add complete system-specific files later when you want to use those systems. Existing working settings are kept.
 
@@ -110,14 +108,16 @@ The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Hand
 
 The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
 
-Download the AppImage, then run:
+Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.3. Substitute the exact filename you downloaded.
 
 ```sh
-chmod +x Embercade-1.0.1-x86_64.AppImage
-./Embercade-1.0.1-x86_64.AppImage
+chmod +x Embercade-1.0.3-x86_64.AppImage
+./Embercade-1.0.3-x86_64.AppImage
 ```
 
-For first-time setup, checksums, updates and uninstall instructions, see [Getting Started](docs/GETTING_STARTED.md).
+See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.
+
+The 1.0.3 release adds **Embercade Settings → Software Updates**. First setup selects **Notify me only**. A managed official AppImage can also download updates automatically and install them on exit. Existing downloads through v1.0.2 need a [first manual upgrade](docs/GETTING_STARTED.md#updating-embercade).
 
 ### Known limitation: 16:10 bezels
 

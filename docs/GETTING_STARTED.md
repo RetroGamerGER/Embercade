@@ -2,8 +2,6 @@
 
 Welcome to Embercade!
 
-This guide follows **Embercade v1.0.1**. The older v1.0.0 download does not include the updated optional-file step and broader Arch-family detection.
-
 This guide will help you download, set up and start Embercade on your Linux desktop.
 
 **You don't need to be a Linux expert.** Most steps can be completed using your mouse and the built-in setup wizard.
@@ -34,19 +32,13 @@ You provide your own legally obtained games, BIOS/firmware files and compatible 
 
 ## 2. Download Embercade
 
-Open the official GitHub release page:
-
-**[Download Embercade v1.0.1](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.1)**
-
-Find the latest release and download the file ending in:
-
-`-x86_64.AppImage`
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.3, the filename is `Embercade-1.0.3-x86_64.AppImage`.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
 An AppImage is a portable Linux application. You don't have to extract it or run a traditional installer before opening it.
 
-You may also see source archives, manifests and checksum files on the release page. These are provided for source access and verification; you don't need to extract them to start Embercade.
+To [verify your download](ADVANCED_USAGE.md#verify-a-download), save the matching `.AppImage.sha256` file in the same folder. You can leave the source archives and manifests on GitHub.
 
 ## 3. Allow the AppImage to run
 
@@ -263,7 +255,20 @@ For most desktop users, keeping the application-menu entry and stable local copy
 
 Click **Continue**.
 
-## 12. Review your setup
+## 12. Choose how Embercade updates
+
+The **Software Updates** page is new in the 1.0.3 release. Users of v1.0.2 or earlier can skip to the next step. On newer builds, choose how Embercade handles stable releases from GitHub.
+
+- **Notify me only** is selected on first setup. Embercade checks daily while running. You decide when to download and install.
+- **Download automatically** checks daily and downloads updates in the background. You decide when to install.
+- **Install automatically on exit** checks daily, downloads updates and installs a verified update when you close Embercade.
+- **Manual** checks for updates only when you request it.
+
+Automatic updates require a managed local copy of the official AppImage. Other installations can check for releases and follow the [manual update instructions](#updating-embercade).
+
+Select **Continue** to save. You can change your choice anytime in **Embercade Settings → Software Updates**. If you already set a custom schedule there, the wizard offers **Keep my custom settings**.
+
+## 13. Review your setup
 
 [![Final Embercade setup and host checks](images/getting-started/system-checks.png)](images/getting-started/system-checks.png)
 
@@ -277,7 +282,7 @@ Don't worry if optional systems such as Xbox, PSP or PlayStation 3 still show mi
 
 If something required for your setup is missing, the wizard will tell you what needs attention.
 
-## 13. Start Embercade!
+## 14. Start Embercade!
 
 [![Completed setup with Start Embercade button](images/getting-started/setup-complete.png)](images/getting-started/setup-complete.png)
 
@@ -291,7 +296,7 @@ Optional systems may need additional files or configuration before their games c
 
 Enjoy your games!
 
-The screenshots show an isolated demonstration profile with empty example folders. Cosmetic wording can differ slightly from the final v1.0.1 build.
+The screenshots show the v1.0.1 setup wizard with empty example folders. Some labels may differ in newer releases.
 
 ---
 
@@ -337,20 +342,28 @@ Other themes, console decorations and compatible shaders can also be selected th
 
 # Updating Embercade
 
-Embercade doesn't currently download application updates automatically.
+Open **Embercade Settings → Software Updates** to change your mode at any time. You can also set how often Embercade checks (manually, at every start, daily or weekly), whether it downloads automatically and when to install. **Notify me only** is the default.
 
-To update:
+Use **Check now** to look for a release and **View changes** to see its notes. You can skip a version or ask for a reminder. A managed AppImage supports pausing, resuming and cancelling downloads. Once an update is ready, you can install and restart Embercade, schedule it for the next normal exit or next start, or postpone it. Use **Quit Embercade** to complete a scheduled exit update. Downloads pause during games.
+
+After a successful update, **Restore previous version** lets you return to the last installed AppImage. Embercade also attempts to restore that copy if a new version fails before the frontend is ready.
+
+## First upgrade from v1.0.2 or earlier and manual updates
+
+Existing downloads through v1.0.2 require one manual upgrade to an official release with the new updater. Portable files and builds without the release verification key also use these steps.
+
+To update manually, follow these steps.
 
 1. Close Embercade completely.
-2. Download the new AppImage from the official GitHub releases page.
-3. Make the new AppImage executable if needed.
-4. Replace your previous application copy, or configure the new stable location using Embercade's setup options.
+2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
+3. [Verify the 1.0.3 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+4. If you selected **Keep a stable local AppImage copy**, open the new AppImage's [setup wizard](#optional-using-the-terminal) and keep that option selected under **Desktop integration**. If you run the download directly, put the new file where you want to keep it and update any shortcuts.
 
 Keep your previous working AppImage until you've confirmed the update runs correctly.
 
 Your normal Embercade configuration, saved games, downloaded themes and managed user data are stored separately from the AppImage and are preserved by normal updates.
 
-If you use a Steam or desktop shortcut, make sure it points to the updated application location.
+For automatic updates, start the managed copy through the new application menu entry or shortcut. If you already use Steam, close it completely and [update the shortcut once](SOFTWARE_UPDATES.md#switching-an-existing-installation) to use the new starter. Future updates keep that target.
 
 ---
 
@@ -384,19 +397,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the folder containing your downloaded AppImage:
+Open a terminal in the download folder. These examples use version 1.0.3. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-*.AppImage
-./Embercade-*.AppImage
+chmod +x Embercade-1.0.3-x86_64.AppImage
+./Embercade-1.0.3-x86_64.AppImage
 ```
 
-These commands assume there is only one matching Embercade AppImage in that folder. If you've downloaded several versions, use the exact filename of the one you want to run.
+To reopen the setup wizard on an existing installation, run the following command.
+
+```bash
+./Embercade-1.0.3-x86_64.AppImage wizard
+```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-*.AppImage doctor
+./Embercade-1.0.3-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

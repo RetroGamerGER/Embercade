@@ -161,6 +161,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"Embercade {__version__}")
     parser.add_argument("--config", type=Path, help="TOML configuration file")
     subparsers = parser.add_subparsers(dest="command")
+    updates = subparsers.add_parser("updates", help="communicate with this frontend's update session")
+    updates.add_argument("arguments", nargs="+")
     preferences = subparsers.add_parser("emulator-settings", help="open an emulator's configuration window")
     action = preferences.add_mutually_exclusive_group(required=True)
     action.add_argument("--list", action="store_true", help="list available emulator profiles and their systems")
@@ -417,6 +419,9 @@ def _suggest_core_source(resolver: LibretroCoreResolver) -> Path | None:
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "updates":
+        from embercade.update_client import request
+        return request(args.arguments)
 
     try:
         targets = []

@@ -6,17 +6,16 @@ Automatic package installation recognizes `ID=arch` or an exact `arch` token in
 `ID_LIKE` and checks that Pacman is available. Existing repositories and optional
 existing AUR helpers are reused with explicit consent; no repositories or helpers
 are installed automatically. Non-Arch systems remain ineligible for automatic
-Pacman installation. The v1.0.1 update includes this installer behavior; v1.0.0 and earlier builds remain unchanged. Broader
+Pacman installation. The installer has supported this detection since v1.0.1. Broader
 distro recognition does not establish new runtime, GPU or gameplay compatibility.
 
 PSP/Xbox source folders are optional for setup, with an explicit Skip for now
 button and preserved existing settings. Missing files still need attention before
 using those systems; the general BIOS folder is not silently selected as a source.
 
-**Embercade 1.0 feature freeze reached.** This packages the frozen Production
-runtime; it is not a new launch/setup/controller architecture. The classic
-user-local installation remains the golden reference. The repository and image
-remain PRIVATE. Functional acceptance is separate from public release rights.
+Download the [latest public AppImage](https://github.com/RetroGamerGER/Embercade/releases/latest)
+and follow the [setup guide](GETTING_STARTED.md). For older releases, use
+the [matching sources and checksums](SOURCE_ACCESS.md).
 
 ## Bundle and host boundary
 
@@ -41,10 +40,8 @@ including its stdlib and the ABI-compatible evdev adapter. `AppRun` checks the
 interpreter implementation and major/minor version `(3, 14)`, rather than one
 fixed patch release. A separately named Python executable does not satisfy
 that check if `/usr/bin/python` points to a different version.
-The image supplies the existing pinned Python packages, not a separately
-rebuilt interpreter. AppRun reports
-missing/incompatible Python before launching. This preserves the golden Stage;
-it is a private supported-host build, not a generic all-distribution AppImage.
+The image supplies the pinned Python packages. AppRun reports a missing or
+incompatible interpreter before launching.
 The first-run wizard additionally uses host GTK3/PyGObject. Its German/English
 language preference is external XDG configuration and survives normal updates.
 For standalone decorations on KDE/Hyprland Wayland, optional host
@@ -118,8 +115,8 @@ See [SCREENSCRAPER_PRODUCTION_FIX.md](SCREENSCRAPER_PRODUCTION_FIX.md).
 ./scripts/appimage-build              # offline packaging of that Stage
 ```
 
-Output: `dist/Embercade-1.0-x86_64.AppImage`, accompanying `.manifest.json` and
-`.AppImage.sha256`. The locked official appimagetool release asset is 1.9.1
+The default output is `dist/Embercade-1.0.3-x86_64.AppImage` with accompanying
+`.manifest.json` and `.AppImage.sha256` files. The locked official appimagetool release asset is 1.9.1
 (its internal banner calls itself a continuous build), source `8c8c91f…`, SHA-256
 `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`.
 The explicit type-2 runtime is 20251108, source `dd6cebe…`, SHA-256
@@ -147,12 +144,12 @@ package identity and notices stay intact. The full-file home-path check exempts
 only two exact, generic upstream pip/aiohttp documentation comments, never their
 whole files. The classic Stage cannot be a packaging destination or output target.
 
-For independent verification:
+To check a local build, use the same source revision you built it from.
 
 ```sh
-/path/to/Embercade-1.0-x86_64.AppImage --appimage-extract
+/path/to/Embercade-1.0.3-x86_64.AppImage --appimage-extract
 ./scripts/appimage-build --audit-appdir /path/to/squashfs-root
-/path/to/Embercade-1.0-x86_64.AppImage doctor
+/path/to/Embercade-1.0.3-x86_64.AppImage doctor
 ```
 
 Runtime source/notices are indexed under `packaging/appimage/licenses` and copied
@@ -164,11 +161,12 @@ is covered by the owner's explicit 2026-10-25 integration instruction.
 
 ## Steam and update
 
-With Steam fully stopped, run the AppImage's existing integration command:
+Close Steam completely. Use the actual path of the copy you intend to keep.
+Preview the changes with the first command before applying them with the second.
 
 ```sh
-/path/to/Embercade-1.0-x86_64.AppImage steam --dry-run --replace-existing
-/path/to/Embercade-1.0-x86_64.AppImage steam --yes --replace-existing
+/path/to/Embercade-1.0.3-x86_64.AppImage steam --dry-run --replace-existing
+/path/to/Embercade-1.0.3-x86_64.AppImage steam --yes --replace-existing
 ```
 
 `--replace-existing` explicitly switches the one Embercade shortcut from classic
@@ -179,11 +177,20 @@ AppDirs cannot register transient paths. Start Steam yourself afterwards and
 launch from the real interactive Gamescope session; SSH-triggered Steam starts
 are not E2E evidence. Existing overlay-plane conflicts/limitations remain.
 
-AppImage update means replacing the closed executable file at the same path.
-External state remains untouched. There is no self-updater or automatic download.
-Classic installation/update/uninstall still uses its normal verified installer,
-never an AppImage purge or a new setup backend. The visible product label is
-centrally `EMBERCADE 1.0`; Python/package identity stays `0.1.dev0` intentionally.
+The 1.0.3 release adds [signed updates](SOFTWARE_UPDATES.md) for official
+managed AppImages. Run setup once to install the starter and use that starter
+for desktop and Steam launches. Verification uses the host's `/usr/bin/openssl`
+with Ed25519 support. The default checks daily and asks before downloading.
+For an older or portable file, follow the [manual upgrade steps](GETTING_STARTED.md#updating-embercade).
+Use the wizard to replace a managed copy manually so the installation record
+stays in sync. Classic installations use their [own installer](ADVANCED_USAGE.md#updates-and-removal).
+
+New builds use the full package version (for example, `1.0.3`) in the default
+filename, `--version`, `X-AppImage-Version` and the manifest's `package_version`.
+The original [v1.0.2 download](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.2)
+still reports `0.1.dev0` as its package version. Its `BUILD_INFO.json` records
+the release version and exact AppImage checksum.
+The visible product label remains `EMBERCADE 1.0`.
 The owner-approved loading screen retains its existing Embercade logo, progress
 and minimum duration without an additional version caption. Menu/About/window,
 wizard and product metadata use the central 1.0 identity independently of themes.
@@ -215,8 +222,7 @@ These functional, update and diagnostic results are recorded in
 two fresh full builds with identical inputs and byte-identical image/manifest
 output. **Private functional GO** is established for the two tested
 AMD/CachyOS reference hosts; general distribution portability is unvalidated.
-Public release remains separately **BLOCKED** by the
-existing licensing/provider-access gates.
+That milestone preceded the [public releases](https://github.com/RetroGamerGER/Embercade/releases).
 
 ## Local public preparation
 

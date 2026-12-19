@@ -1,5 +1,20 @@
 # Source access and redistribution
 
+## Find the matching sources
+
+Open the [latest release](https://github.com/RetroGamerGER/Embercade/releases/latest)
+or choose your AppImage version in the [release history](https://github.com/RetroGamerGER/Embercade/releases).
+For v1.0.3, use `Embercade-1.0.3-sources-and-notices.tar.gz` and the
+matching `Embercade-1.0.3-sources.manifest.json`. The Git bundle
+`Embercade-1.0.3-public-source.bundle` contains the public project history
+through the build revision. See [Software updates](SOFTWARE_UPDATES.md#verifying-the-first-download)
+for the signed release metadata and the public key fingerprint.
+
+For [v1.0.2](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.2),
+download `Embercade-1.0.2-sources-and-notices.tar.gz` under **Assets**.
+The release's `BUILD_INFO.json` lists the AppImage and source archive filenames,
+their SHA-256 checksums and the corresponding project commit.
+
 ## Embercade 1.0.1 source delivery
 
 The [v1.0.1 update](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.1)

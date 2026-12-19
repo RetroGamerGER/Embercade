@@ -8,6 +8,7 @@ import tarfile
 import unittest
 
 from embercade.installer import STAGE_MANIFEST_RELATIVE
+from embercade.version import __version__
 from embercade.transfer_payload import (
     CHECKSUM_NAME,
     MANIFEST_NAME,
@@ -60,7 +61,7 @@ def _write_stage(root: Path, extra_files: dict[str, bytes] | None = None) -> Pat
         json.dumps(
             {
                 "format": 1,
-                "embercade_version": "0.1.dev0",
+                "embercade_version": __version__,
                 "pins": {"test": "pinned"},
                 "entries": sorted(entries, key=lambda item: str(item["path"])),
             },
@@ -95,7 +96,8 @@ class TransferPayloadTests(unittest.TestCase):
             self.assertTrue((result.directory / CHECKSUM_NAME).is_file())
             self.assertTrue(result.archive.is_file())
             manifest = verify_transfer_bundle(result.directory)
-            self.assertEqual(manifest["embercade_version"], "0.1.dev0")
+            self.assertEqual(manifest["embercade_version"], __version__)
+            self.assertIn(f"Embercade {__version__} ", (result.directory / README_NAME).read_text())
             self.assertEqual(manifest["source_commit"], "a" * 40)
             paths = {entry["path"] for entry in manifest["payload_files"]}
             self.assertIn("bin/embercade", paths)
@@ -106,6 +108,14 @@ class TransferPayloadTests(unittest.TestCase):
                 names = set(archive.getnames())
             self.assertIn(f"{result.directory.name}/install", names)
             self.assertIn(f"{result.directory.name}/{MANIFEST_NAME}", names)
+
+    def test_mismatched_stage_version_is_rejected_before_writing(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaisesRegex(TransferPayloadError, "package version is stale"):
+                build_transfer_payload(stage_root=_write_stage(root), dist_root=root / "dist",
+                                       source_commit="a" * 40, version="0.1.dev0")
+            self.assertFalse((root / "dist").exists())
 
     def test_bundle_has_no_source_repo_or_development_path_dependency(self) -> None:
         with TemporaryDirectory() as directory:

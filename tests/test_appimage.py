@@ -10,7 +10,7 @@ import subprocess
 import unittest
 
 from embercade.appimage import (
-    APPDIR_MANIFEST, AppImageError, build_appimage, file_sha256, load_build_lock,
+    APPDIR_MANIFEST, AppImageError, _desktop_text, build_appimage, file_sha256, load_build_lock,
     prepare_appdir, prepare_tools, verify_appdir, verify_tools,
 )
 from embercade.cores import LibretroCoreResolver
@@ -19,7 +19,7 @@ from embercade.installer import APP_ICON_RELATIVE, STAGE_MANIFEST_RELATIVE, veri
 from embercade.paths import EmbercadePaths
 from embercade.production import ProductionLayout
 from embercade.transfer_payload import TransferPayloadError
-from embercade.version import FRONTEND_PRODUCT_LABEL, FRONTEND_PRODUCT_VERSION
+from embercade.version import FRONTEND_PRODUCT_LABEL, FRONTEND_PRODUCT_VERSION, __version__
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -43,7 +43,7 @@ def _project(root: Path) -> Path:
     return project
 
 
-def _stage(project: Path, extra: dict[str, bytes] | None = None) -> Path:
+def _stage(project: Path, extra: dict[str, bytes] | None = None, *, version: str = __version__) -> Path:
     stage = project / ".work/stage"
     files = {
         "bin/embercade": (
@@ -75,7 +75,7 @@ def _stage(project: Path, extra: dict[str, bytes] | None = None) -> Path:
         path.chmod(0o755 if relative.startswith("bin/") or path.name in {"emulationstation", "python"} else 0o644)
         entries.append({"path": relative, "type": "file", "size": len(data), "sha256": sha256(data).hexdigest()})
     (stage / STAGE_MANIFEST_RELATIVE).write_text(json.dumps({
-        "format": 1, "embercade_version": "0.1.dev0", "product_label": FRONTEND_PRODUCT_LABEL,
+        "format": 1, "embercade_version": version, "product_label": FRONTEND_PRODUCT_LABEL,
         "pins": {"test": "pinned"}, "entries": sorted(entries, key=lambda entry: entry["path"]),
     }))
     return stage
@@ -131,6 +131,7 @@ class AppImageTests(unittest.TestCase):
             self.assertEqual(manifest["stage_manifest_sha256"], before.manifest_sha256)
             self.assertEqual(manifest["product_label"], "EMBERCADE 1.0")
             self.assertEqual(manifest["product_version"], FRONTEND_PRODUCT_VERSION)
+            self.assertEqual(manifest["package_version"], __version__)
             self.assertEqual(manifest["distribution"], "PRIVATE")
             self.assertEqual(manifest["public_release"], "BLOCKED")
             self.assertIn("CPython 3.14", manifest["external_dependencies"]["python"])
@@ -141,11 +142,39 @@ class AppImageTests(unittest.TestCase):
             self.assertIn("packaging-notices/LICENSE.txt", paths)
             self.assertNotIn(APPDIR_MANIFEST, paths)
             metadata = (appdir / "embercade.desktop").read_text()
-            self.assertIn("X-AppImage-Version=1.0", metadata)
+            self.assertIn(f"X-AppImage-Version={__version__}\n", metadata)
             self.assertIn(f"Name={FRONTEND_PRODUCT_LABEL}\n", metadata)
             self.assertIn("Exec=AppRun", metadata)
             self.assertNotIn(str(project), (appdir / APPDIR_MANIFEST).read_text())
             self.assertEqual(os.readlink(appdir / ".DirIcon"), "embercade.png")
+
+    def test_stale_stage_cannot_be_relabelled_as_the_current_release(self):
+        with TemporaryDirectory() as directory:
+            project = _project(Path(directory))
+            stage = _stage(project, version="0.1.dev0")
+            with self.assertRaisesRegex(AppImageError, "package version is stale"):
+                _prepare(project, stage)
+            self.assertFalse((project / ".work/AppDir with spaces").exists())
+
+    def test_legacy_images_with_the_original_desktop_version_still_verify(self):
+        with TemporaryDirectory() as directory:
+            project = _project(Path(directory))
+            stage = _stage(project, version="0.1.dev0")
+            with (patch("embercade.appimage.__version__", "0.1.dev0"),
+                  patch("embercade.appimage._desktop_text", return_value=_desktop_text("1.0"))):
+                appdir = _prepare(project, stage)
+            self.assertEqual(verify_appdir(appdir)["package_version"], "0.1.dev0")
+
+    def test_appdir_verification_rejects_mismatched_release_metadata(self):
+        with TemporaryDirectory() as directory:
+            project = _project(Path(directory))
+            appdir = _prepare(project, _stage(project))
+            path = appdir / APPDIR_MANIFEST
+            manifest = json.loads(path.read_text())
+            manifest["package_version"] = "0.1.dev0"
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(AppImageError, "package version disagrees"):
+                verify_appdir(appdir)
 
     def test_production_rejects_unconfigured_frontend_and_development_must_be_explicit(self):
         with TemporaryDirectory() as directory:

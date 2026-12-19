@@ -20,7 +20,7 @@ boundaries that Batocera's resource/config model cannot express:
   additional generated version line. `SDL_SetWindowTitle` runs after creation, preserving the original
   window class/app-id. Without the build definition the upstream display branch
   remains intact. Upstream API and scraper versions are unchanged; packaging
-  retains its separate `0.1.dev0` identifier.
+  uses the independent release version from `src/embercade/version.py`.
 
 The patch is applied only to a disposable source archive of the pinned
 EmulationStation commit under `.work/ui`. The sibling reference clone remains
@@ -41,3 +41,10 @@ Garuda and interactive second-host Steam/Gamescope acceptance pass.
 notice codes from the external state path, clears stale notices before launch,
 and shows a specific native dialog after return. Patched German catalogue
 entries are compiled by `ui-build`; no generic installer warning is introduced.
+
+`0018-embercade-software-updates.patch` adds **Software Updates** to the
+Embercade settings page when the desktop session supplies an update socket.
+The native frontend displays status and sends actions, including frontend
+readiness, game start and return, and explicit quit. See
+[Software updates](../../docs/SOFTWARE_UPDATES.md) for the host service,
+standalone starter and release requirements.

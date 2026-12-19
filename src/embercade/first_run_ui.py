@@ -1,7 +1,8 @@
 """Controller-friendly GTK first-run window; no setup rules live in this UI.
 
-GTK is loaded only in this system-Python process.  The pinned launcher runtime
-remains independent of host Python packages and all writes go through its CLI.
+GTK is loaded only in this system-Python process. The pinned launcher runtime
+remains independent of host Python packages. Setup uses the CLI and the shared
+update preferences writer.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from embercade.paths import EmbercadePaths
 from embercade.host_install import TerminalInstallation
 from embercade.host_requirements import PACMAN_UNAVAILABLE, Pacman, read_os_release
 from embercade.file_chooser import create_chooser, native_portal_available, validate_selection
-from embercade import controller_compat
+from embercade import controller_compat, update_preferences, update_starter
 from embercade.controller_test import ChordTest
 
 
@@ -36,8 +37,17 @@ STEPS = (("Language", {"language"}), ("Welcome", {"welcome"}),
          ("Games and BIOS", {"paths", "sources", "shadps4", "assets"}),
          ("Host software", {"host"}), ("Controller & Hotkeys", {"controller"}),
          ("Xbox", {"xbox"}), ("PlayStation 3", {"ps3"}),
-         ("Desktop integration", {"desktop"}), ("System checks", {"checks"}),
+         ("Desktop integration", {"desktop"}), ("Software Updates", {"updates"}),
+         ("System checks", {"checks"}),
          ("Complete", {"finish"}))
+
+
+UPDATE_CHOICES = (
+    ("notify", "Notify me only", "Check daily. I decide when to download and install."),
+    ("download", "Download automatically", "Check daily and download in the background. Ask before installing."),
+    ("automatic", "Install automatically on exit", "Check daily and download in the background. Install when I close Embercade."),
+    ("manual", "Manual", "Only contact GitHub when I check for updates."),
+)
 
 
 class Gamepad:
@@ -146,6 +156,8 @@ class Wizard:
         self.closed = False
         self.menu_enabled, self.shortcut_enabled = True, False
         self.local_image_enabled, self.steam_enabled = True, False
+        self.integration_launcher = None
+        self.update_choice = None
         self.eeprom_source = self.pup_source = ""
         self.xbox_choices = {"language": "keep", "region": "keep", "video": "keep"}
         self.last_report = None
@@ -174,7 +186,7 @@ class Wizard:
             label.muted { color: #b7a9a6; font-size: 14px; }
             .brand-header { background: #1f181b; border-bottom: 2px solid #ed6237; padding: 16px 24px; }
             .steps { background: #191519; padding: 22px 14px; border-right: 1px solid #38272b; }
-            .step { padding: 10px 8px; color: #a89b9a; }
+            .step { padding: 8px; color: #a89b9a; }
             .step.active { background: #49241f; border-radius: 8px; color: #ffab66; font-weight: bold; }
             .footer { padding: 12px 24px; background: #1f181b; border-top: 1px solid #38272b; }
             button { min-height: 34px; padding: 6px 16px; font-size: 16px; border-radius: 8px;
@@ -183,7 +195,11 @@ class Wizard:
             button.primary { background-color: #b84324; border-color: #ef7c43; font-weight: bold; }
             entry, combobox { min-height: 36px; font-size: 16px; border-radius: 6px; }
             entry { background: #211b20; color: #f6efe8; border: 1px solid #624135; }
-            button:focus, entry:focus, combobox:focus { outline: 3px solid #ffa259; outline-offset: 1px; }
+            radiobutton { padding: 5px 8px; border-radius: 6px; }
+            radiobutton:checked { background: #49241f; }
+            radiobutton:checked label.choice { color: #ffab66; font-weight: bold; }
+            radiobutton radio:checked { background-image: none; background-color: #b84324; border-color: #ef7c43; }
+            button:focus, entry:focus, combobox:focus, radiobutton:focus { outline: 3px solid #ffa259; outline-offset: 1px; }
             progressbar trough { min-height: 5px; background: #38272b; }
             progressbar progress { background: #f2713c; }
         """)
@@ -279,7 +295,7 @@ class Wizard:
                 elif button in {"a", "start", "right"}:
                     focused = self.window.get_focus()
                     if isinstance(focused, self.Gtk.CheckButton):
-                        focused.set_active(not focused.get_active())
+                        focused.set_active(isinstance(focused, self.Gtk.RadioButton) or not focused.get_active())
                     elif isinstance(focused, self.Gtk.Button):
                         # A modal opened inside this timeout would suspend
                         # its own non-recursive GLib input source. Activate
@@ -306,6 +322,8 @@ class Wizard:
     def _focus_step(self, direction: int) -> None:
         if not self.focusables:
             return
+        # SDL navigation does not trigger GTK's keyboard focus highlight.
+        self.window.set_focus_visible(True)
         focused = self.window.get_focus()
         try:
             index = self.focusables.index(focused)
@@ -387,7 +405,8 @@ class Wizard:
     def _back(self) -> None:
         self._remember_visible_fields()
         pages = {"paths": "welcome", "controller": "host", "sources": "paths",
-                 "shadps4": "sources", "assets": "shadps4", "host": "assets", "xbox": "controller", "ps3": "xbox", "desktop": "ps3", "checks": "desktop", "finish": "checks"}
+                 "shadps4": "sources", "assets": "shadps4", "host": "assets", "xbox": "controller",
+                 "ps3": "xbox", "desktop": "ps3", "updates": "desktop", "checks": "updates", "finish": "checks"}
         if self.page == "language":
             if self._language_return is not None:
                 self._go(self._language_return)
@@ -415,6 +434,8 @@ class Wizard:
             self.pup_source = self.pup_entry.get_text().strip()
         elif self.page == "desktop":
             for key, toggle in self.desktop_toggles.items(): setattr(self, key, toggle.get_active())
+        elif self.page == "updates" and self.update_buttons:
+            self.update_choice = next(key for key, button in self.update_buttons.items() if button.get_active())
 
     def _render(self) -> None:
         self._clear()
@@ -424,7 +445,7 @@ class Wizard:
                  "shadps4": 'PlayStation 4 (optional)',
                  "checks": 'Check and set up', "finish": 'Complete'}
         pages.update(language="Language", host="Host software", xbox="Xbox console settings",
-                     ps3="PlayStation 3 firmware", desktop="Desktop integration")
+                     ps3="PlayStation 3 firmware", desktop="Desktop integration", updates="Software Updates")
         groups = STEPS
         current = next(index for index, (_, group) in enumerate(groups) if self.page in group)
         self.step_progress.set_fraction(current / (len(groups)-1))
@@ -565,6 +586,8 @@ class Wizard:
                 self.desktop_toggles[key] = toggle
             self._button("Continue", self._save_desktop)
             self._button("Back", self._back)
+        elif self.page == "updates":
+            self._render_updates()
         elif self.page == "checks":
             self._label(self._t("Games: {path}", path=self.roms or self._t("not selected")))
             self._label(self._t("BIOS: {path}", path=self.bios or self._t("not selected")))
@@ -597,8 +620,62 @@ class Wizard:
             self._button("Language", self._language_settings)
         self.controls_hint.set_text(self._t('Controller: ↑/↓ select  ·  A confirm  ·  B back  ·  X use folder'))
         self.window.show_all()
-        if self.focusables:
+        if self.page == "updates" and self.update_buttons:
+            self.update_buttons[self.update_choice].grab_focus()
+        elif self.focusables:
             self.focusables[0].grab_focus()
+
+    def _render_updates(self) -> None:
+        self.update_buttons = {}
+        if self.update_choice is None:
+            saved = update_preferences.load_preferences(os.environ)
+            self.update_choice = next((name for name, _, _ in UPDATE_CHOICES
+                                       if update_preferences.preset(name) == saved), "custom")
+            self.initial_update_choice = self.update_choice
+
+        self._label("How should Embercade handle new stable releases from GitHub?")
+        choices = UPDATE_CHOICES
+        if self.initial_update_choice == "custom":
+            choices = (("custom", "Keep my custom settings", "Use the schedule I chose in Embercade."), *choices)
+        group = None
+        for key, title, description in choices:
+            button = self.Gtk.RadioButton.new_from_widget(group)
+            group = button
+            content = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=2)
+            for message, style in ((title, "choice"), (description, "muted")):
+                label = self.Gtk.Label(label=self._t(message))
+                label.set_xalign(0)
+                label.set_line_wrap(True)
+                label.get_style_context().add_class(style)
+                content.pack_start(label, False, False, 0)
+            button.add(content)
+            button.get_accessible().set_name(self._t(title))
+            button.get_accessible().set_description(self._t(description))
+            self.root.pack_start(button, False, False, 0)
+            self.focusables.append(button)
+            self.update_buttons[key] = button
+        self.update_buttons[self.update_choice].set_active(True)
+        if not self._uses_update_starter():
+            self._label("Automatic updates require a managed local copy of the official AppImage. Other installations can only check for updates.", muted=True)
+        self._label("Change this anytime under Embercade Settings → Software Updates.", muted=True)
+        self._button("Continue", self._save_updates)
+        self._button("Back", self._back)
+
+    def _save_updates(self) -> None:
+        self._remember_visible_fields()
+        changed = self.update_choice != self.initial_update_choice
+        if self.update_choice != "custom" and (changed or not update_preferences.preference_path().exists()):
+            try:
+                # The wizard can run outside the supervised frontend session.
+                # An earlier installation request must not outlive a policy change.
+                if changed and update_starter.planned_action(os.environ) != "none":
+                    update_starter.schedule("none", env=os.environ)
+                update_preferences.save_preferences(update_preferences.preset(self.update_choice), os.environ)
+            except (OSError, ValueError):
+                self._message("Software Updates", "Could not save your update settings. Check the folder permissions and try again.", error=True)
+                return
+        self.update_choice = None
+        self._go("checks")
 
     def _save_paths(self) -> None:
         self.roms, self.bios = self.rom_entry.get_text().strip(), self.bios_entry.get_text().strip()
@@ -1229,13 +1306,14 @@ class Wizard:
 
     def _save_desktop(self):
         self._remember_visible_fields()
+        self.integration_launcher = None
         if not os.environ.get("EMBERCADE_PREFIX"):
             self._message("Desktop integration", "Desktop integration is available from the installed application or AppImage. You can continue setup here.")
-            self._go("checks")
+            self._go("updates")
             return
         if not self.menu_enabled and not self.shortcut_enabled and not self.local_image_enabled:
             if self.steam_enabled: self._steam()
-            self._go("checks")
+            self._go("updates")
             return
         extra = []
         if not self.menu_enabled: extra.append("--no-menu")
@@ -1251,7 +1329,7 @@ class Wizard:
         except (ValueError, KeyError):
             self._message("Desktop integration needs attention", "Host status could not be checked. Please try again.", error=True)
             return
-        self._go("checks")
+        self._go("updates")
         if self.steam_enabled: self._steam()
 
     def _firmware(self) -> None:
@@ -1278,7 +1356,12 @@ class Wizard:
         if approved:
             self._run("steam", self._show_result)
 
+    def _uses_update_starter(self) -> bool:
+        return bool(self.integration_launcher and Path(self.integration_launcher).name == update_starter.STARTER)
+
     def _launch(self) -> None:
+        if self._uses_update_starter():
+            self.command = (self.integration_launcher,)
         self.launch_after_close = True
         self.window.destroy()
 

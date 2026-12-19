@@ -90,9 +90,8 @@ appears in the information menu and frontend window title. The existing
 product splash retains its embedded logo and native loading text without an
 extra version line. The title is set after SDL
 window creation so its class/app-id identity is retained. Theme footer
-fonts/colors remain theme-owned; its product text does not. Internal
-Batocera/ES API and scraper versions and the `0.1.dev0` packaging version
-are unchanged.
+fonts/colors remain theme-owned; its product text does not. The product label is independent of the
+Batocera/ES API, scraper and [package versions](APPIMAGE.md#steam-and-update).
 
 The patch is applied to a disposable archive in `.work/ui/es-source`; no
 reference repository is modified.

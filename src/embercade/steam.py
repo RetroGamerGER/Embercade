@@ -299,6 +299,8 @@ def register(
                 or launcher.stat().st_uid != os.getuid() or not os.access(launcher, os.X_OK)
                 or header[:4] != b"\x7fELF" or header[8:11] != b"AI\x02"):
             raise SteamError("Steam needs the user-owned executable Embercade AppImage")
+        from embercade.update_starter import managed_launcher
+        launcher = managed_launcher(env) or launcher
     elif launcher.resolve() != prefix / "bin/embercade" or not os.access(launcher, os.X_OK):
         raise SteamError("Install Embercade first; Steam must use the installed launcher")
     branding = prefix / "share/embercade/resources/branding"

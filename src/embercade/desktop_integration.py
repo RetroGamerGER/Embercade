@@ -5,35 +5,19 @@ An AppImage can be retained at a stable local filename independent of its source
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from pathlib import Path
 import shutil
 import stat
 import fcntl
 import subprocess
-import tempfile
 
 from embercade.installer import UserInstallPaths, install_user, _desktop_exec_quote
-from embercade.version import FRONTEND_PRODUCT_LABEL
-
-
-class DesktopError(ValueError):
-    pass
-
-
-def _safe(path: Path):
-    if any(p.is_symlink() for p in (path,*path.parents)):
-        raise DesktopError('Desktop integration target is symlinked')
-
-
-def _hash(path: Path) -> str:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, 'rb') as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise DesktopError('Integration requires regular files')
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+from embercade.update_starter import (
+    KEY, STARTER, DesktopError, _commit, _finish, _hash, _is_shortcut,
+    _manifest, _safe, _sync_directory, _write_json, public_key, starter_source,
+)
+from embercade.version import FRONTEND_PRODUCT_LABEL, __version__
 
 
 def _desktop_folder(env):
@@ -43,7 +27,8 @@ def _desktop_folder(env):
         result = subprocess.run([executable,'DESKTOP'], env=dict(env), capture_output=True, text=True, timeout=5)
         if result.returncode == 0 and result.stdout.strip():
             folder = Path(result.stdout.strip())
-            if folder.is_absolute() and folder != home and folder.is_relative_to(home): return folder
+            if _is_shortcut(folder/'embercade.desktop', home):
+                return folder
     # No assumption about a translated Desktop directory when xdg-user-dir is
     # unavailable: its existing per-user configuration remains authoritative.
     config = Path(env.get('XDG_CONFIG_HOME',home/'.config'))/'user-dirs.dirs'
@@ -52,7 +37,8 @@ def _desktop_folder(env):
             if line.startswith('XDG_DESKTOP_DIR="') and line.endswith('"'):
                 text = line[len('XDG_DESKTOP_DIR="'):-1].replace('$HOME',str(home))
                 folder = Path(text)
-                if folder.is_absolute() and folder != home and folder.is_relative_to(home): return folder
+                if _is_shortcut(folder/'embercade.desktop', home):
+                    return folder
     raise DesktopError('No Desktop folder is configured; use the application menu or configure it in your desktop settings')
 
 
@@ -97,12 +83,25 @@ def _integrate(environment, *, menu=True, shortcut=False, local_image=True) -> d
         launcher = paths.data_root/'application/Embercade.AppImage' if local_image else image
 
     state = paths.state_root/'desktop-integration.json'
-    _safe(state)
-    prior = json.loads(state.read_text()) if state.is_file() else {'files':{}}
-    if prior.get('format',1)!=1 or not isinstance(prior.get('files'),dict):
-        raise DesktopError('Invalid desktop integration manifest')
+    journal = paths.state_root/'desktop-integration.pending'
+    _finish(paths, state, journal, resume=True)
+    prior = _manifest(state)
     icon_source = prefix/'share/embercade/resources/branding/icon/embercade-512.png'
     if not icon_source.is_file(): raise DesktopError('Original Embercade icon is unavailable')
+    updates = None
+    local_copy = env.get('EMBERCADE_APPIMAGE') == '1' and local_image and not paths.manifest.is_file()
+    if local_copy:
+        local_target = launcher
+        marker = appdir / KEY
+        if marker.is_file():
+            key = public_key(marker)
+            launcher = local_target.parent / STARTER
+            updates = dict(channel='stable', version=__version__)
+            existing = prior.get('updates')
+            if (isinstance(existing, dict) and existing.get('version') == __version__
+                    and prior['files'].get(str(local_target)) == _hash(image)):
+                updates = existing
+
     text = ('[Desktop Entry]\nType=Application\nName='+FRONTEND_PRODUCT_LABEL+'\n'
             'Exec='+_desktop_exec_quote(launcher)+'\nIcon=embercade\n'
             'Categories=Game;Emulator;\nTerminal=false\nStartupNotify=true\nStartupWMClass=embercade\n'
@@ -110,7 +109,11 @@ def _integrate(environment, *, menu=True, shortcut=False, local_image=True) -> d
     targets = {paths.icon:icon_source}
     if menu: targets[paths.desktop_entry]=text.encode()
     if shortcut: targets[_desktop_folder(env)/'embercade.desktop']=text.encode()
-    if env.get('EMBERCADE_APPIMAGE')=='1' and local_image: targets[launcher]=image
+    if updates:
+        targets[launcher] = starter_source()
+        targets[launcher.parent / KEY] = key
+    if local_copy:
+        targets[local_target] = image
 
     # Preserve the classic installer's ownership and launcher. Verify it with
     # its existing installer; the wizard never upgrades a running installation.
@@ -124,55 +127,7 @@ def _integrate(environment, *, menu=True, shortcut=False, local_image=True) -> d
     elif env.get('EMBERCADE_APPIMAGE') != '1':
         raise DesktopError('No verified classic installation was found')
 
-    for target, source in targets.items():
-        _safe(target)
-        if target.exists():
-            digest = _hash(target)
-            new_digest = hashlib.sha256(source).hexdigest() if isinstance(source,bytes) else _hash(source)
-            if digest != new_digest and prior['files'].get(str(target)) != digest:
-                raise DesktopError('An integration file already exists and is not managed or has changed; nothing overwritten')
-    operations=[]
-    pending=[]
-    try:
-        for target, source in targets.items():
-            target.parent.mkdir(parents=True,exist_ok=True)
-            if target.exists() and _hash(target)==(hashlib.sha256(source).hexdigest() if isinstance(source,bytes) else _hash(source)):
-                continue
-            fd,name=tempfile.mkstemp(prefix='.embercade-integration-',dir=target.parent)
-            temporary=Path(name)
-            pending.append(temporary)
-            with os.fdopen(fd,'wb') as stream:
-                if isinstance(source,bytes): stream.write(source)
-                else:
-                    with source.open('rb') as original: shutil.copyfileobj(original,stream)
-                stream.flush();os.fsync(stream.fileno())
-            expected = hashlib.sha256(source).hexdigest() if isinstance(source,bytes) else _hash(source)
-            if _hash(temporary) != expected: raise DesktopError('Source changed while copying; retry integration')
-            temporary.chmod(0o755 if target==launcher or target.suffix=='.desktop' else 0o644)
-            backup=None
-            if target.exists():
-                backup=temporary.with_suffix('.previous');os.replace(target,backup)
-            operations.append((target,temporary,backup))
-            os.replace(temporary,target)
-        state.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-        fd,name=tempfile.mkstemp(prefix='.desktop-manifest-',dir=state.parent)
-        temporary=Path(name)
-        pending.append(temporary)
-        files=dict(prior['files']);files.update({str(p):_hash(p) for p in targets})
-        with os.fdopen(fd,'w') as stream:
-            json.dump(dict(format=1,files=files,launcher=str(launcher)),stream,indent=2)
-            stream.flush();os.fsync(stream.fileno())
-        os.replace(temporary,state)
-    except BaseException:
-        for target,temporary,backup in reversed(operations):
-            target.unlink(missing_ok=True)
-            if backup:os.replace(backup,target)
-            temporary.unlink(missing_ok=True)
-        raise
-    finally:
-        for temporary in pending: temporary.unlink(missing_ok=True)
-    for _,_,backup in operations:
-        if backup:backup.unlink(missing_ok=True)
+    _commit(paths, targets, launcher, prior, updates=updates)
     updater=shutil.which('update-desktop-database',path=env.get('PATH',''))
     if updater and menu:subprocess.run([updater,str(paths.desktop_entry.parent)],env=env,capture_output=True,check=False)
     return dict(launcher=str(launcher),menu=menu,shortcut=shortcut,local_image=local_image)

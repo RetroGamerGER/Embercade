@@ -1,4 +1,4 @@
 """Embercade desktop runtime."""
 
-__version__ = "0.0.1"
+from .version import __version__ as __version__
 

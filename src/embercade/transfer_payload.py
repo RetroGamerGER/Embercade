@@ -15,7 +15,7 @@ import shutil
 import stat
 import tarfile
 
-from embercade.installer import InstallationError, verify_payload
+from embercade.installer import InstallationError, PayloadVerification, verify_payload
 from embercade.version import __version__
 
 
@@ -122,8 +122,8 @@ def _install_script() -> str:
     )
 
 
-def _first_test_readme() -> str:
-    return """Embercade 0.1 Desktop-Test auf dem zweiten Rechner
+def _first_test_readme(version: str = __version__) -> str:
+    return f"""Embercade {version} Desktop-Test auf dem zweiten Rechner
 
 1. Dieses Archiv in ein normales Benutzerverzeichnis kopieren und entpacken.
 2. Das entpackte Verzeichnis öffnen.
@@ -175,9 +175,9 @@ def _runtime_surfaces(payload_root: Path) -> tuple[Path, ...]:
     return tuple(sorted(set(surfaces)))
 
 
-def audit_stage_payload(stage_root: Path, *, build_root: Path | None = None) -> None:
+def audit_stage_payload(stage_root: Path, *, build_root: Path | None = None) -> PayloadVerification:
     """Reject bundled user content and runtime-facing development references."""
-    verify_payload(stage_root)
+    verification = verify_payload(stage_root)
     for path in stage_root.rglob("*"):
         if path.is_dir() and not path.is_symlink():
             if path.name.casefold() in {"roms", "bios", "providers", "logs", "secrets"}:
@@ -210,6 +210,7 @@ def audit_stage_payload(stage_root: Path, *, build_root: Path | None = None) -> 
                 )
         if b"PRIVATE KEY-----" in data:
             raise TransferPayloadError(f"private-key material in runtime surface: {path}")
+    return verification
 
 
 def _checksum_text(bundle_root: Path) -> str:
@@ -282,7 +283,9 @@ def verify_transfer_bundle(bundle_root: Path) -> dict[str, Any]:
         raise TransferPayloadError(f"transfer checksums are unavailable: {checksum_path}")
     if checksum_path.read_text(encoding="utf-8") != _checksum_text(root):
         raise TransferPayloadError("transfer checksum file does not match bundle contents")
-    verify_payload(root / "payload")
+    stage = verify_payload(root / "payload")
+    if stage.version and stage.version != manifest.get("embercade_version"):
+        raise TransferPayloadError("transfer version disagrees with the payload")
     return manifest
 
 
@@ -344,7 +347,9 @@ def build_transfer_payload(
         raise TransferPayloadError("stage and transfer output roots must not overlap")
     if re.fullmatch(r"[0-9a-f]{7,64}", source_commit.casefold()) is None:
         raise TransferPayloadError("source commit must be a hexadecimal Git identifier")
-    audit_stage_payload(stage, build_root=build_root)
+    verified = audit_stage_payload(stage, build_root=build_root)
+    if verified.version != version:
+        raise TransferPayloadError("Production Stage package version is stale; rebuild the Stage first")
     bundle_name = f"Embercade-{version}-test"
     bundle = dist / bundle_name
     archive = dist / f"{bundle_name}.tar.gz"
@@ -365,7 +370,7 @@ def build_transfer_payload(
     install.write_text(_install_script(), encoding="utf-8")
     install.chmod(0o755)
     readme = bundle / README_NAME
-    readme.write_text(_first_test_readme(), encoding="utf-8")
+    readme.write_text(_first_test_readme(version), encoding="utf-8")
     readme.chmod(0o644)
 
     bundle_entries = _entries(bundle, excluded=(MANIFEST_NAME, CHECKSUM_NAME))

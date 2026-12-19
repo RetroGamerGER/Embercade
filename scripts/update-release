@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Prepare or verify stable updater metadata. No signing key or upload access needed."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from embercade.appimage import file_sha256
+from embercade.update_starter import KEY, MAX_IMAGE, MAX_METADATA, public_key, verify_metadata
+from embercade.version import __version__
+
+
+def run(args):
+    image = args.image
+    report_path = image.with_suffix(".manifest.json")
+    report = json.loads(report_path.read_bytes())
+    key_hash = hashlib.sha256(public_key(args.public_key)).hexdigest()
+    if (report["distribution"] != "PUBLIC" or report["build_kind"] != "production-candidate"
+            or report["source_tree_dirty"] or report["package_version"] != __version__
+            or report["architecture"] != "x86_64"
+            or image.name != f"Embercade-{__version__}-x86_64.AppImage"
+            or not any(f["path"] == KEY and f.get("sha256") == key_hash
+                       for f in report["included_files"])):
+        raise ValueError("Expected a clean stable build with the same update key")
+    identity = dict(filename=image.name, size=image.stat().st_size, sha256=file_sha256(image))
+    if report["image"] != identity:
+        raise ValueError("Image does not match the build report")
+    if not 0 < identity["size"] <= MAX_IMAGE:
+        raise ValueError("Image exceeds the stable updater size limit")
+    manifest = image.parent / "BUILD_INFO.json"
+    expected = dict(version=__version__, channel="stable", architecture="x86_64", python="3.14",
+                    source_commit=report["source_commit"], image=identity,
+                    build_manifest_sha256=file_sha256(report_path))
+    if args.verify:
+        data = verify_metadata(manifest.read_bytes(), manifest.with_suffix(".json.sig").read_bytes(),
+                               args.public_key)
+        if any(data.get(k) != v for k, v in expected.items()):
+            raise ValueError("Signed release no longer matches the build")
+        print("Verified stable release:", __version__)
+    else:
+        data = json.loads(args.base.read_bytes()) if args.base else {}
+        if not isinstance(data, dict) or any(k in data and data[k] != v for k, v in expected.items()):
+            raise ValueError("Conflicting release information")
+        raw = (json.dumps({**data, **expected}, ensure_ascii=False, indent=2) + "\n").encode()
+        if len(raw) > MAX_METADATA:
+            raise ValueError("BUILD_INFO.json exceeds the stable updater size limit")
+        with manifest.open("xb") as output:
+            output.write(raw)
+        print("Sign the exact bytes of", manifest, "and run again with --verify.")
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("image", type=Path)
+parser.add_argument("--public-key", required=True, type=Path)
+group = parser.add_mutually_exclusive_group()
+group.add_argument("--base", type=Path, help="retain source-kit and notice metadata from this release")
+group.add_argument("--verify", action="store_true", help="check the detached signature and local artifacts")
+try:
+    run(parser.parse_args())
+except (OSError, KeyError, ValueError, TypeError) as error:
+    parser.error(str(error))

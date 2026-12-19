@@ -18,6 +18,7 @@ from embercade.first_run_ui import Wizard, _gtk
 from embercade.host_install import read_result, run_installation
 from embercade.host_requirements import DistroInfo
 from embercade.i18n import Translator
+from embercade.update_preferences import load_preferences, preference_path, preset
 
 
 @unittest.skipUnless(os.environ.get("EMBERCADE_TEST_GTK") == "1", "opt-in GTK test display required")
@@ -116,7 +117,12 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         wizard._continue_xbox(); visit("ps3")
                         wizard._continue_ps3(); visit("desktop")
                         self.assertTrue(wizard.desktop_toggles["menu_enabled"].get_active())
-                        wizard._save_desktop(); visit("checks")
+                        wizard._save_desktop(); visit("updates")
+                        self.assertTrue(wizard.update_buttons["notify"].get_active())
+                        self.assertFalse(preference_path().exists())
+                        wizard._save_updates(); visit("checks")
+                        self.assertTrue(preference_path().is_file())
+                        self.assertEqual(load_preferences(), preset("notify"))
                         wizard._apply(); visit("finish")
                         self.assertTrue(wizard.state.configured)
                         self.assertEqual(read_state(config, environment).language, language)
@@ -127,7 +133,7 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         self.assertTrue(reopened.configured)
                         wizard._launch()
                         self.assertTrue(wizard.launch_after_close)
-                        self.assertEqual(visited, ["language", "welcome", "paths", "sources", "shadps4", "assets", "host", "controller", "controller", "xbox", "ps3", "desktop", "checks", "finish"])
+                        self.assertEqual(visited, ["language", "welcome", "paths", "sources", "shadps4", "assets", "host", "controller", "controller", "xbox", "ps3", "desktop", "updates", "checks", "finish"])
                     except BaseException as error:
                         failures.append(error); wizard.window.destroy()
                     return False

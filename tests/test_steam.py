@@ -129,6 +129,31 @@ class SteamIntegrationTests(unittest.TestCase):
         self.assertEqual(restored.appid, result.appid)
         self.assertEqual(steam._text(steam._fields(self.entries()[0].value), "exe"), f'"{self.paths.launcher}"')
 
+    def test_managed_appimage_registration_moves_only_the_approved_steam_entry_to_the_starter(self):
+        from embercade.desktop_integration import integrate
+        from embercade.update_starter import IMAGE, KEY, STARTER
+
+        env = self.appimage_environment()
+        self.write_entries(self.existing(exe=f'"{env["APPIMAGE"]}"'))
+        public_key = Path(env["APPDIR"]) / KEY
+        public_key.write_bytes(b"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA" +
+                               b"A" * 43 + b"=\n-----END PUBLIC KEY-----\n")
+        result = integrate(env)
+        target = self.paths.data_root / "application"
+        self.assertEqual(result["launcher"], str(target / STARTER))
+        env["APPIMAGE"] = str(target / IMAGE)
+        before = self.tree()
+        with self.assertRaisesRegex(steam.SteamError, "another executable"):
+            steam.register(self.profile, environment=env, running=lambda: False)
+        self.assertEqual(self.tree(), before)
+        registered = steam.register(self.profile, environment=env, running=lambda: False, replace_existing=True)
+        self.assertEqual(registered.appid, 4059814080)
+        self.assertEqual(len(self.entries()), 1)
+        fields = steam._fields(self.entries()[0].value)
+        self.assertEqual(steam._text(fields, "exe"), f'"{target / STARTER}"')
+        self.assertEqual(steam._text(fields, "launchoptions"), "start --windowed")
+        self.assertFalse(steam.register(self.profile, environment=env, running=lambda: False).changed)
+
     def test_extracted_appdir_cannot_register_transient_mount(self):
         env = self.appimage_environment()
         del env["APPIMAGE"]

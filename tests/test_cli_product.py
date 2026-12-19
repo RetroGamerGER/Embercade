@@ -8,15 +8,26 @@ import tomllib
 import unittest
 from types import SimpleNamespace
 
+import embercade
 from embercade.cli import _suggest_core_source, main
 from embercade.cores import LibretroCoreResolver, SearchDirectory
 from embercade.host_requirements import BootstrapPlan, DistroInfo, HostAssessment
 from tests.test_imports import elf, XENIA_METADATA
 from embercade.imports import ImportResult
 from embercade.cli import _print_provider_import
+from embercade.version import __version__
 
 
 class ProductCliTests(unittest.TestCase):
+    def test_version_reports_the_package_release_including_patch(self) -> None:
+        self.assertRegex(__version__, r"^\d+\.\d+\.\d+$")
+        self.assertEqual(embercade.__version__, __version__)
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+            main(["--version"])
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertEqual(output.getvalue(), f"Embercade {__version__}\n")
+
     def test_suggests_complete_core_collection_not_one_package_core(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

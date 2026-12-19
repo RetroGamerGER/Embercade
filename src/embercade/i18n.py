@@ -981,6 +981,34 @@ GERMAN.update({
         "Ein Controller ist noch nicht wieder verbunden. Schalte betroffene Controller aus und wieder ein, aktualisiere die Treiberprüfung und starte den Live-Test. Treiberanpassung und Exit-Kombination sind noch nicht als bereit bestätigt.",
 })
 
+GERMAN.update({
+    "Software Updates": "Software-Updates",
+    "How should Embercade handle new stable releases from GitHub?":
+        "Wie soll Embercade mit neuen stabilen Versionen auf GitHub umgehen?",
+    "Notify me only": "Nur benachrichtigen",
+    "Check daily. I decide when to download and install.":
+        "Täglich prüfen. Ich entscheide, wann ich Updates herunterlade und installiere.",
+    "Download automatically": "Automatisch herunterladen",
+    "Check daily and download in the background. Ask before installing.":
+        "Täglich prüfen und im Hintergrund herunterladen. Vor der Installation nachfragen.",
+    "Install automatically on exit": "Beim Beenden automatisch installieren",
+    "Check daily and download in the background. Install when I close Embercade.":
+        "Täglich prüfen und im Hintergrund herunterladen. Beim Beenden von Embercade installieren.",
+    "Manual": "Manuell",
+    "Only contact GitHub when I check for updates.":
+        "Ich starte die Suche nach Updates auf GitHub selbst.",
+    "Keep my custom settings": "Eigene Einstellungen beibehalten",
+    "Use the schedule I chose in Embercade.":
+        "Meine Auswahl aus den Embercade-Einstellungen übernehmen.",
+    "Automatic updates require a managed local copy of the official AppImage. Other installations can only check for updates.":
+        "Automatische Updates erfordern eine verwaltete lokale Kopie der offiziellen AppImage. Andere Installationen können nur nach Updates suchen.",
+    "Change this anytime under Embercade Settings → Software Updates.":
+        "Du kannst deine Auswahl jederzeit unter Embercade-Einstellungen → Software-Updates ändern.",
+    "Could not save your update settings. Check the folder permissions and try again.":
+        "Die Update-Einstellungen konnten nicht gespeichert werden. Prüfe die Ordnerrechte und versuche es erneut.",
+})
+
+
 def system_language(environment: Mapping[str, str] | None = None) -> str:
     env = os.environ if environment is None else environment
     locale = next((env[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if env.get(key)), "en")

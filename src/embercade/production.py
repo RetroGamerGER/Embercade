@@ -326,6 +326,7 @@ def production_command(
     frontend_arguments: Sequence[str] = (),
     config_path: Path | None = None,
     gamelist_endpoint: Path | None = None,
+    update_endpoint: Path | None = None,
     gamelists: dict[str, Path] | None = None,
 ) -> tuple[str, ...]:
     env = os.environ if environment is None else environment
@@ -414,6 +415,11 @@ def production_command(
     library_mounts, unavailable_metadata = metadata_mounts(
         paths, layout.resources / "emulationstation" / "es_systems.cfg", gamelists=gamelists
     )
+    if update_endpoint is not None:
+        library_mounts += ["--ro-bind", str(update_endpoint), "/run/embercade-updates",
+                           "--setenv", "EMBERCADE_UPDATE_SOCKET", "/run/embercade-updates/command"]
+    else:
+        library_mounts += ["--unsetenv", "EMBERCADE_UPDATE_SOCKET"]
     if gamelist_endpoint is not None:
         library_mounts += ["--bind", str(gamelist_endpoint), "/run/embercade-gamelist",
                            "--setenv", "EMBERCADE_GAMELIST_QUEUE", "/run/embercade-gamelist"]
@@ -559,10 +565,16 @@ def run_production(
     frontend_arguments: Sequence[str] = (),
     config_path: Path | None = None,
 ) -> int:
+    from embercade.update_starter import shared_session
+    from embercade.updates import update_service
+
+    env = os.environ if environment is None else environment
     gamelists: dict[str, Path] = {}
-    with gamelist_commit_queue(gamelists, paths.rom_root, paths.state / "gamelist-backups") as endpoint:
-        command = production_command(
-            layout, paths, config, environment=environment, frontend_arguments=frontend_arguments,
-            gamelist_endpoint=endpoint, gamelists=gamelists, config_path=config_path,
-        )
-        return subprocess.run(command, check=False).returncode
+    with shared_session(env), update_service(env) as updates:
+        with gamelist_commit_queue(gamelists, paths.rom_root, paths.state / "gamelist-backups") as endpoint:
+            command = production_command(
+                layout, paths, config, environment=environment, frontend_arguments=frontend_arguments,
+                gamelist_endpoint=endpoint, gamelists=gamelists, config_path=config_path,
+                update_endpoint=updates,
+            )
+            return subprocess.run(command, check=False).returncode

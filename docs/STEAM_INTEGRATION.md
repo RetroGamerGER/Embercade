@@ -3,8 +3,7 @@
 Interactive first run offers `Add Embercade to Steam? [Y/n]`. It uses the
 same implementation as `embercade steam`; it is not a separate installer.
 Steam is optional and normal frontend startup never edits Steam metadata.
-The private 1.0 AppImage reuses this registrar and the existing branding assets;
-it does not introduce a second Steam integration path.
+The AppImage uses the same registration code and branding assets.
 Declining or having no initialized Steam user profile makes no Steam changes.
 A failure of this optional setup step does not invalidate Embercade installation.
 The explicit command returns status 2 on an unsafe/failed registration.
@@ -28,8 +27,9 @@ deferred: running the host-owned payload from that sandbox needs a separately
 validated host-execution bridge. Current integration supports native Steam only.
 
 Classic registration uses the normal installed user-local `embercade` launcher.
-When invoked through the mounted Embercade AppImage, registration uses the
-user-owned executable image file itself. Files inside temporary mounted or
+When invoked from a [managed update installation](SOFTWARE_UPDATES.md#switching-an-existing-installation),
+registration uses the verified `embercade-start` launcher. For a portable
+AppImage, registration uses the user-owned executable image file itself. Files inside temporary mounted or
 extracted AppDirs and development harnesses are never Steam executable targets.
 A matching launcher/image path identifies
 an existing shortcut, including one renamed by the user. Its stored 32-bit
@@ -57,12 +57,12 @@ The binary wire types are cross-checked against
 Embercade's small byte-preserving implementation has no dependency on those
 packages and does not use a lossy whole-file dictionary reserialization.
 
-With Steam fully stopped, explicitly switch an existing classic shortcut to
-the image at its stable file path:
+To switch an existing classic shortcut to the AppImage, close Steam completely.
+Substitute the actual path and filename of the copy you intend to keep.
 
 ```sh
-/path/to/Embercade-1.0-x86_64.AppImage steam --dry-run --replace-existing
-/path/to/Embercade-1.0-x86_64.AppImage steam --yes --replace-existing
+/path/to/Embercade-1.0.3-x86_64.AppImage steam --dry-run --replace-existing
+/path/to/Embercade-1.0.3-x86_64.AppImage steam --yes --replace-existing
 ```
 
 The same option on the classic `embercade steam` command switches back. The
@@ -118,9 +118,9 @@ Successful backups are retained; there is no automatic pruning.
 Normal classic Embercade uninstall does not edit Steam profiles or remove shortcuts,
 artwork or backups. A retained shortcut points at an absent launcher until
 reinstall or manual removal in Steam; normal reinstall can reuse its identity.
-An AppImage shortcut instead retains its chosen image path. Replacing a closed
-image at that same path preserves the shortcut target; moving it requires an
-explicit registration update.
+A managed update keeps the starter path stable. A portable AppImage shortcut
+retains its chosen image path. Moving it or migrating to the starter requires
+an explicit registration update.
 ROMs, BIOS, saves, providers and normal emulator profiles are not registration
 targets. Steam integration requires no network or package installation.
 

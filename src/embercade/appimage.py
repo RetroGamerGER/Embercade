@@ -24,8 +24,9 @@ import urllib.request
 
 from embercade.elf_runtime import FRONTEND_BUNDLED_SONAMES, FRONTEND_HOST_SONAMES
 from embercade.frontend_build import verify_frontend, INFO_NAME
-from embercade.installer import APP_ICON_RELATIVE, InstallationError, verify_payload
+from embercade.installer import APP_ICON_RELATIVE, InstallationError, PayloadVerification
 from embercade.transfer_payload import FORBIDDEN_RUNTIME_MARKERS, TransferPayloadError, audit_stage_payload
+from embercade.update_starter import KEY, public_key
 from embercade.version import FRONTEND_PRODUCT_LABEL, FRONTEND_PRODUCT_VERSION, __version__
 
 
@@ -178,17 +179,17 @@ def _runtime_notices(project_root: Path, lock: Mapping[str, Any]) -> tuple[Path,
     return root, index
 
 
-def _desktop_text() -> str:
+def _desktop_text(version: str = __version__) -> str:
     return (
         f"[Desktop Entry]\nType=Application\nName={FRONTEND_PRODUCT_LABEL}\nExec=AppRun\n"
         "Icon=embercade\nCategories=Game;Emulator;\nTerminal=false\n"
-        f"X-AppImage-Version={FRONTEND_PRODUCT_VERSION}\n"
+        f"X-AppImage-Version={version}\n"
         f"X-Embercade-Product={FRONTEND_PRODUCT_LABEL}\n"
     )
 
 
-def _audit_bundle_boundary(stage_root: Path, *, build_root: Path | None = None) -> None:
-    audit_stage_payload(stage_root, build_root=build_root)
+def _audit_bundle_boundary(stage_root: Path, *, build_root: Path | None = None) -> PayloadVerification:
+    verification = audit_stage_payload(stage_root, build_root=build_root)
     _scan_private_paths(stage_root, build_root=build_root)
     themes = stage_root / "share/embercade/resources/emulationstation/themes"
     carbon = themes / "es-theme-carbon"
@@ -209,6 +210,7 @@ def _audit_bundle_boundary(stage_root: Path, *, build_root: Path | None = None) 
             "vulkan" in relative.parts and "icd.d" in relative.parts
         ):
             raise AppImageError("Host graphics drivers/dispatch/ICDs must never enter the AppImage")
+    return verification
 
 
 def _scan_private_paths(root: Path, *, build_root: Path | None = None) -> None:
@@ -251,23 +253,28 @@ def prepare_appdir(
     source_commit: str, source_date_epoch: int, source_tree_dirty: bool = False,
     development_without_screenscraper: bool = False,
     public_candidate: bool = False,
+    update_public_key: Path | None = None,
 ) -> dict[str, Any]:
     """Wrap the exact audited Stage; neither generate nor change runtime behavior."""
     if not re.fullmatch(r"[a-f0-9]{40}", source_commit) or source_date_epoch < 0:
         raise AppImageError("A Git source revision and nonnegative SOURCE_DATE_EPOCH are required")
     if public_candidate and (source_tree_dirty or development_without_screenscraper):
         raise AppImageError("Public preparation requires clean production sources and application authorization")
+    if update_public_key is not None and not public_candidate:
+        raise AppImageError("Only public production candidates may enable managed updates")
+    update_key = public_key(update_public_key) if update_public_key is not None else None
     destination = _contained_path(appdir, project_root)
     stage_path, destination_path = stage_root.resolve(), destination.resolve()
     if (destination.exists() or stage_path.is_relative_to(destination_path)
             or destination_path.is_relative_to(stage_path)):
         raise AppImageError("AppDir destination must be a fresh path outside the Stage")
-    _audit_bundle_boundary(stage_root, build_root=project_root)
-    verification = verify_payload(stage_root)
+    verification = _audit_bundle_boundary(stage_root, build_root=project_root)
     authorization = verify_frontend(stage_root / "share/embercade/frontend/emulationstation",
         stage_root / "share/embercade/frontend" / INFO_NAME, development=development_without_screenscraper)
     if verification.product_label != FRONTEND_PRODUCT_LABEL:
         raise AppImageError("Production Stage product label is stale; rebuild the Stage first")
+    if verification.version != __version__:
+        raise AppImageError("Production Stage package version is stale; rebuild the Stage first")
     lock = load_build_lock(project_root)
     notice_root, notices = _runtime_notices(project_root, lock)
     template = project_root / "packaging/appimage"
@@ -276,6 +283,9 @@ def prepare_appdir(
         raise AppImageError("Production branding icon is missing")
     destination.mkdir(parents=True)
     destination.chmod(0o755)
+    if update_key:
+        (destination / KEY).write_bytes(update_key)
+        (destination / KEY).chmod(0o644)
     shutil.copytree(stage_root, destination / "usr", symlinks=True)
     shutil.copy2(template / "AppRun", destination / "AppRun")
     (destination / "AppRun").chmod(0o755)
@@ -289,8 +299,8 @@ def prepare_appdir(
     shutil.copytree(notice_root, destination / "packaging-notices")
     for path in (destination / "packaging-notices", *(destination / "packaging-notices").rglob("*")):
         path.chmod(0o755 if path.is_dir() else 0o644)
-    _audit_bundle_boundary(destination / "usr", build_root=project_root)
-    if verify_payload(destination / "usr").manifest_sha256 != verification.manifest_sha256:
+    copied = _audit_bundle_boundary(destination / "usr", build_root=project_root)
+    if copied.manifest_sha256 != verification.manifest_sha256:
         raise AppImageError("AppDir altered the golden Production Stage")
     manifest = {
         "format": 1, "distribution": "PUBLIC" if public_candidate else "PRIVATE",
@@ -333,11 +343,23 @@ def verify_appdir(appdir: Path, *, build_root: Path | None = None) -> dict[str, 
         raise AppImageError("Public preparation requires a clean production candidate")
     if manifest.get("included_files") != _entries(root, excluded=APPDIR_MANIFEST):
         raise AppImageError("AppDir contents differ from the complete packaging manifest")
+    if (root / KEY).exists():
+        if publication[0] != "PUBLIC":
+            raise AppImageError("Unexpected update key in private build")
+        public_key(root / KEY)
     _scan_private_paths(root, build_root=build_root)
-    _audit_bundle_boundary(root / "usr", build_root=build_root)
-    if verify_payload(root / "usr").manifest_sha256 != manifest.get("stage_manifest_sha256"):
+    stage = _audit_bundle_boundary(root / "usr", build_root=build_root)
+    if stage.manifest_sha256 != manifest.get("stage_manifest_sha256"):
         raise AppImageError("AppDir Stage manifest identity mismatch")
-    if manifest.get("product_label") != FRONTEND_PRODUCT_LABEL or (root / "embercade.desktop").read_text() != _desktop_text():
+    if not stage.version or manifest.get("package_version") != stage.version:
+        raise AppImageError("AppImage package version disagrees with the Production Stage")
+    if not re.fullmatch(r"[0-9A-Za-z.+_-]+", stage.version):
+        raise AppImageError("AppImage package version must fit one desktop metadata value")
+    # Published 1.0.0–1.0.2 images used the shorter branding version in the desktop file.
+    desktop_version = FRONTEND_PRODUCT_VERSION if stage.version == "0.1.dev0" else stage.version
+    if (manifest.get("product_label") != FRONTEND_PRODUCT_LABEL
+            or manifest.get("product_version") != FRONTEND_PRODUCT_VERSION
+            or (root / "embercade.desktop").read_text() != _desktop_text(desktop_version)):
         raise AppImageError("AppImage branding/desktop metadata disagrees with the central version")
     authorization = verify_frontend(root / "usr/share/embercade/frontend/emulationstation",
         root / "usr/share/embercade/frontend" / INFO_NAME, development=manifest.get("build_kind") == "development")
@@ -353,6 +375,7 @@ def build_appimage(
     source_commit: str, source_date_epoch: int, source_tree_dirty: bool = False,
     development_without_screenscraper: bool = False,
     public_candidate: bool = False,
+    update_public_key: Path | None = None,
 ) -> AppImageResult:
     lock = load_build_lock(project_root)
     image = _contained_path(output, project_root)
@@ -375,11 +398,11 @@ def build_appimage(
                               source_commit=source_commit, source_date_epoch=source_date_epoch,
                               source_tree_dirty=source_tree_dirty,
                               development_without_screenscraper=development_without_screenscraper,
-                              public_candidate=public_candidate)
+                              public_candidate=public_candidate, update_public_key=update_public_key)
     environment = dict(os.environ)
     for name in ("APPIMAGE", "APPDIR", "LD_LIBRARY_PATH", "LD_PRELOAD"):
         environment.pop(name, None)
-    environment.update({"ARCH": "x86_64", "VERSION": FRONTEND_PRODUCT_VERSION,
+    environment.update({"ARCH": "x86_64", "VERSION": __version__,
                         "SOURCE_DATE_EPOCH": str(source_date_epoch), "LC_ALL": "C", "TZ": "UTC"})
     extracted = subprocess.run([str(tools["appimagetool"]), "--appimage-extract"],
                                cwd=build_root, env=environment, umask=0o022,
@@ -443,6 +466,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audit-appdir", type=Path)
     parser.add_argument("--source-commit")
     parser.add_argument("--development-without-screenscraper", action="store_true")
+    parser.add_argument("--update-public-key", type=Path,
+                        help="embed an Ed25519 PEM public key for supervised stable releases")
     parser.add_argument("--public-candidate", action="store_true",
                         help="prepare a public-distribution candidate locally; never upload or publish")
     parser.add_argument("--source-date-epoch", type=int)
@@ -468,16 +493,21 @@ def main(argv: list[str] | None = None) -> int:
                                                cwd=project_root, text=True).strip())
         result = build_appimage(project_root=project_root,
                                stage_root=args.stage_root or project_root / ".work/stage",
-                               output=args.output or project_root / "dist" / f"Embercade-{FRONTEND_PRODUCT_VERSION}{'-Development' if args.development_without_screenscraper else ''}-x86_64.AppImage",
+                               output=args.output or project_root / "dist" / f"Embercade-{__version__}{'-Development' if args.development_without_screenscraper else ''}-x86_64.AppImage",
                                source_commit=commit, source_date_epoch=epoch,
                                development_without_screenscraper=args.development_without_screenscraper,
-                               public_candidate=args.public_candidate,
+                               public_candidate=args.public_candidate, update_public_key=args.update_public_key,
                                source_tree_dirty=bool(subprocess.check_output(
                                    ["git", "status", "--porcelain"], cwd=project_root, text=True).strip()))
     except (AppImageError, InstallationError, TransferPayloadError, OSError, ValueError,
             subprocess.CalledProcessError) as error:
         parser.error(str(error))
-    label = "Private development AppImage (ScreenScraper authorization omitted)" if args.development_without_screenscraper else "Private AppImage"
+    if args.public_candidate:
+        label = "Public AppImage candidate (prepared locally)"
+    elif args.development_without_screenscraper:
+        label = "Private development AppImage (ScreenScraper authorization omitted)"
+    else:
+        label = "Private AppImage"
     print(f"{label}: {result.image}")
     print(f"SHA-256: {result.image_sha256}")
     print(f"Verified manifest: {result.manifest}")

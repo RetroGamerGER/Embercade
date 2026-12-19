@@ -471,7 +471,7 @@ emulator installation is part of this operation.
 
 Preflight verifies all incoming file hashes and the existing managed install.
 The output separates the visible product label (`EMBERCADE 1.0`), internal
-package version (`0.1.dev0`) and short SHA-256 of each Stage manifest. An
+package version (for example, `1.0.3`) and short SHA-256 of each Stage manifest. An
 older install without a recorded product label is honestly shown as unknown;
 no semantic-version ordering is inferred. A matching verified payload, desktop
 entry and icon returns `ALREADY UP TO DATE` without rewriting files, creating
@@ -600,16 +600,17 @@ manifest and per-file hashes. See [COMPATIBILITY_1_0.md](COMPATIBILITY_1_0.md)
 for BIOS, CUE/BIN, tests and visible acceptance details.
 
 `scripts/build-test-payload` first rebuilds the verified Production Stage and
-then creates these ignored release-test artifacts:
+then creates the following ignored files. Substitute the current package version
+for `1.0.3` in the examples below.
 
 ```text
-.work/dist/Embercade-0.1.dev0-test/
+.work/dist/Embercade-1.0.3-test/
 ├── install
 ├── payload/                    exact verified Production Stage
 ├── manifest.json               version, source commit and per-file SHA-256
 ├── SHA256SUMS                  pre-install integrity input
 └── README-FIRST-TEST.txt
-.work/dist/Embercade-0.1.dev0-test.tar.gz
+.work/dist/Embercade-1.0.3-test.tar.gz
 ```
 
 The archive is generated with sorted entries, normalized ownership, modes and
@@ -633,7 +634,7 @@ recommended provider directory.
 Second-host test sequence:
 
 ```text
-1. Copy and extract Embercade-0.1.dev0-test.tar.gz.
+1. Copy and extract Embercade-1.0.3-test.tar.gz.
 2. Run ./install (no sudo).
 3. Run embercade wizard (or embercade setup without a desktop).
 4. Review the check and optionally run embercade bootstrap.
@@ -645,7 +646,7 @@ Copying to a second host is a manual operation after the build; pass the
 operator's own SSH target instead of storing it in the project:
 
 ```sh
-scp ".work/dist/Embercade-0.1.dev0-test.tar.gz" "<ssh-target>:~/"
+scp ".work/dist/Embercade-1.0.3-test.tar.gz" "<ssh-target>:~/"
 ```
 
 Packaging never connects to or installs on the second host.

@@ -1,0 +1,874 @@
+diff --git a/es-app/src/EmbercadeUpdates.h b/es-app/src/EmbercadeUpdates.h
+new file mode 100644
+--- /dev/null
++++ b/es-app/src/EmbercadeUpdates.h
+@@ -0,0 +1,135 @@
++#pragma once
++
++// The host owns network requests, signatures, preferences and file replacement.
++// This frontend only exchanges actions and display values with the local CLI.
++#include "EmbercadeEmulatorMenu.h"
++#include <chrono>
++#include <future>
++#include <map>
++
++namespace EmbercadeUpdates
++{
++using Status = std::map<std::string, std::string>;
++
++inline bool enabled()
++{
++	const char* socket = std::getenv("EMBERCADE_UPDATE_SOCKET");
++	return socket && *socket;
++}
++
++inline bool command(const std::string& action, const std::string& value = {},
++	const char* executable = EmbercadeEmulatorMenu::launcher)
++{
++#ifdef __linux__
++	if (enabled())
++	{
++		const char* args[] = { executable, "updates", action.c_str(), value.empty() ? nullptr : value.c_str(), nullptr };
++		auto pid = EmbercadeEmulatorMenu::start(executable, args);
++		return pid > 0 && EmbercadeEmulatorMenu::waitFor(pid) == 0;
++	}
++#endif
++	return false;
++}
++
++inline Status readStatus(const char* executable = EmbercadeEmulatorMenu::launcher)
++{
++	Status data;
++#ifdef __linux__
++	int fds[2];
++	if (!enabled() || pipe2(fds, O_CLOEXEC) != 0)
++		return {};
++	const char* args[] = { executable, "updates", "status", nullptr };
++	auto pid = EmbercadeEmulatorMenu::start(executable, args, fds[1]);
++	close(fds[1]);
++	std::string output;
++	char buf[2048];
++	ssize_t count;
++	do
++	{
++		count = read(fds[0], buf, sizeof(buf));
++		if (count > 0)
++			output.append(buf, count);
++	} while ((count > 0 || (count < 0 && errno == EINTR)) && output.size() <= 65536);
++	close(fds[0]);
++	if (pid <= 0 || EmbercadeEmulatorMenu::waitFor(pid) != 0 || count != 0)
++		return {};
++
++	std::istringstream lines(output);
++	std::string line;
++	while (std::getline(lines, line))
++	{
++		auto tab = line.find('\t');
++		if (tab == std::string::npos || tab == 0 || line.find('\t', tab+1) != std::string::npos)
++			return {};
++		data[line.substr(0, tab)] = line.substr(tab+1);
++	}
++	for (auto key : { "state", "version", "interval", "download", "install" })
++		if (data[key].empty())
++			return {};
++#endif
++	return data;
++}
++
++// Keep one outstanding status query, even when the user closes the page.
++// The worker has no GUI references. Results are consumed on the render thread.
++struct Monitor
++{
++	Status data;
++	std::future<Status> pending;
++	unsigned int last = 0;
++	unsigned int revision = 0;
++	bool refresh = true;
++	bool viewing = false;
++	bool explicitQuit = false;
++
++	bool poll(unsigned int now)
++	{
++		using namespace std::chrono;
++		if (pending.valid())
++		{
++			if (pending.wait_for(milliseconds(0)) != std::future_status::ready)
++				return false;
++			auto next = pending.get();
++			if (!refresh)
++			{
++				data = std::move(next);
++				++revision;
++				return true;
++			}
++		}
++
++		const bool busy = data.count("state") && (data.at("state") == "checking" || data.at("state") == "downloading");
++		const unsigned int interval = viewing && busy ? 1500 : (busy || viewing ? 5000 : 60000);
++		if (!refresh && ((!viewing && !busy && data.count("interval") && data.at("interval") == "manual") || now - last < interval))
++			return false;
++		last = now;
++		refresh = false;
++		pending = std::async(std::launch::async, [] { return readStatus(); });
++		return false;
++	}
++};
++
++inline Monitor& monitor()
++{
++	static Monitor instance;
++	return instance;
++}
++
++inline std::string preset(const Status& status)
++{
++	auto interval = status.at("interval");
++	auto download = status.at("download");
++	auto install = status.at("install");
++	if (download == "ask" && install == "ask")
++	{
++		if (interval == "daily") return "notify";
++		if (interval == "manual") return "manual";
++	}
++	if (interval == "daily" && download == "auto")
++	{
++		if (install == "ask") return "download";
++		if (install == "exit") return "automatic";
++	}
++	return "custom";
++}
++}
+diff --git a/es-app/src/guis/GuiEmbercadeUpdates.h b/es-app/src/guis/GuiEmbercadeUpdates.h
+new file mode 100644
+--- /dev/null
++++ b/es-app/src/guis/GuiEmbercadeUpdates.h
+@@ -0,0 +1,187 @@
++#pragma once
++
++#include "EmbercadeUpdates.h"
++#include "components/OptionListComponent.h"
++#include "guis/GuiMsgBox.h"
++#include "guis/GuiSettings.h"
++#include "utils/Platform.h"
++#include "Window.h"
++
++class GuiEmbercadeUpdates : public GuiSettings
++{
++	using Options = std::vector<std::pair<std::string, std::string>>;
++	unsigned int seen = 0;
++	EmbercadeUpdates::Status snapshot;
++
++	static void send(Window* window, const std::string& action, const std::string& value = {})
++	{
++		auto& monitor = EmbercadeUpdates::monitor();
++		monitor.refresh = true;
++		if (!EmbercadeUpdates::command(action, value))
++		{
++			window->pushGui(new GuiMsgBox(window, _("This update action is unavailable. Check the update status and try again.")));
++			return;
++		}
++		if (action == "restart" || action == "rollback")
++		{
++			monitor.explicitQuit = true;
++			Utils::Platform::quitES(Utils::Platform::QuitMode::QUIT);
++		}
++	}
++
++	void choice(const std::string& title, const std::string& key, const std::string& value, const Options& options)
++	{
++		auto list = std::make_shared<OptionListComponent<std::string>>(mWindow, title, false);
++		list->addRange(options, value);
++		list->setSelectedChangedCallback([window = mWindow, key](const std::string& selected) {
++			if (selected != "custom")
++				send(window, "set-" + key, selected);
++		});
++		addWithLabel(title, list);
++	}
++
++	void action(const std::string& label, const std::string& key, const std::string& question = {})
++	{
++		addEntry(label, false, [window = mWindow, key, question] {
++			if (question.empty())
++				send(window, key);
++			else
++				window->pushGui(new GuiMsgBox(window, question, _("YES"), [window, key] {
++					send(window, key);
++				}, _("NO"), nullptr));
++		});
++	}
++
++	void details(const std::string& label, const std::string& value)
++	{
++		auto theme = ThemeData::getMenuTheme();
++		addWithLabel(label, std::make_shared<TextComponent>(mWindow, value, theme->Text.font, theme->Text.color));
++	}
++
++	void populate(EmbercadeUpdates::Status data)
++	{
++		if (data.empty())
++		{
++			addEntry(_("UPDATE SERVICE UNAVAILABLE"));
++			action(_("TRY AGAIN"), "check");
++			return;
++		}
++		auto state = data["state"];
++		std::string message;
++		if (data["error"] == "network") message = _("Could not reach GitHub. Try again later.");
++		else if (data["error"] == "storage") message = _("Check free space and write permissions.");
++		else if (data["error"] == "verification") message = _("Update verification failed. The installed version was kept.");
++		else if (data["error"] == "busy") message = _("Close other Embercade sessions and retry.");
++		else if (data["error"] == "rollback") message = _("The new version could not start. The previous version was restored.");
++		else if (state == "failed" || data["error"] == "failed") message = _("Update failed. Please try again.");
++		else if (state == "current") message = _("EMBERCADE IS UP TO DATE");
++		else if (state == "checking") message = _("CHECKING FOR UPDATES");
++		else if (state == "downloading") message = pgettext("embercade-updates", "DOWNLOADING") + std::string("  ") + data["progress"] + "%";
++		else if (state == "paused") message = _("DOWNLOAD PAUSED") + std::string("  ") + data["progress"] + "%";
++		else if (data["planned"] == "exit") message = _("INSTALLATION SCHEDULED ON EXIT");
++		else if (data["planned"] == "startup") message = _("INSTALLATION SCHEDULED ON NEXT START");
++		else if (state == "ready") message = _("UPDATE READY TO INSTALL");
++		else if (!data["available"].empty()) message = _("EMBERCADE UPDATE AVAILABLE");
++		if (!message.empty())
++			mMenu.addWithDescription(_("STATUS"), message, nullptr, nullptr, "", false, true);
++
++		details(_("INSTALLED VERSION"), data["version"]);
++		if (!data["available"].empty())
++		{
++			auto available = data["available"];
++			if (!data["size"].empty())
++				available += "  (" + data["size"] + " MB)";
++			details(_("AVAILABLE VERSION"), available);
++		}
++		details(_("LAST CHECK"), data["last_check"].empty() ? _("NEVER") : data["last_check"]);
++		if (data["managed"] != "1")
++			mMenu.addWithDescription(_("MANUAL INSTALLATION"), _("Automatic installation requires the official local AppImage and the Embercade starter. Run setup to configure them."), nullptr, nullptr, "", false, true);
++
++		const auto profile = EmbercadeUpdates::preset(data);
++		Options profiles = { { _("NOTIFY ME ONLY"), "notify" }, { _("DOWNLOAD AUTOMATICALLY"), "download" },
++			{ _("INSTALL AUTOMATICALLY ON EXIT"), "automatic" }, { pgettext("embercade-updates", "MANUAL"), "manual" } };
++		if (profile == "custom")
++			profiles.emplace_back(_("CUSTOM"), "custom");
++		choice(_("UPDATE MODE"), "preset", profile, profiles);
++		choice(_("CHECK FOR UPDATES"), "interval", data["interval"], {
++			{ pgettext("embercade-updates", "MANUAL"), "manual" }, { _("EVERY START"), "startup" },
++			{ _("DAILY"), "daily" }, { _("WEEKLY"), "weekly" } });
++		choice(_("DOWNLOAD"), "download", data["download"], {
++			{ _("ASK FIRST"), "ask" }, { _("AUTOMATIC"), "auto" } });
++		choice(_("INSTALLATION"), "install", data["install"], {
++			{ _("ASK FIRST"), "ask" }, { _("ON EXIT"), "exit" }, { _("ON NEXT START"), "startup" } });
++
++		if (state != "checking" && state != "downloading" && state != "paused" && state != "ready")
++			action(_("CHECK NOW"), "check");
++		if (!data["notes"].empty())
++			addEntry(_("VIEW CHANGES"), true, [window = mWindow, notes = data["notes"]] {
++				auto page = new GuiSettings(window, _("VIEW CHANGES"));
++				auto font = ThemeData::getMenuTheme()->Text.font;
++				std::istringstream lines(font->wrapText(notes, page->getMenu().getSize().x() * 0.8f));
++				std::string line;
++				while (std::getline(lines, line))
++					if (!line.empty()) page->addEntry(line);
++				window->pushGui(page);
++			});
++		if (data["managed"] == "1")
++		{
++			if (state == "available" || (state == "failed" && !data["available"].empty()))
++				action(_("DOWNLOAD UPDATE"), "fetch");
++			if (state == "downloading")
++				action(_("PAUSE DOWNLOAD"), "pause");
++			if (state == "paused")
++				action(_("RESUME DOWNLOAD"), "fetch");
++			if (state == "downloading" || state == "paused")
++				action(_("CANCEL DOWNLOAD"), "cancel", _("Discard the partial download?"));
++			if (state == "ready")
++			{
++				action(_("INSTALL AND RESTART"), "restart", _("Close Embercade and install the update now?"));
++				if (data["planned"] != "exit") action(_("INSTALL ON EXIT"), "on-exit");
++				if (data["planned"] != "startup") action(_("INSTALL ON NEXT START"), "on-startup");
++				action(_("POSTPONE INSTALLATION"), "later");
++				action(_("DISCARD UPDATE"), "cancel", _("Remove the downloaded update and keep the installed version?"));
++			}
++			if (!data["previous"].empty() && state != "checking" && state != "downloading")
++				action(_("RESTORE PREVIOUS VERSION") + std::string("  ") + data["previous"], "rollback",
++					_("Restore the previous version and restart Embercade?"));
++		}
++		if (!data["available"].empty() && (state == "available" || state == "unsupported"))
++		{
++			action(_("REMIND ME LATER"), "later");
++			action(_("SKIP THIS VERSION"), "skip");
++		}
++	}
++
++public:
++	explicit GuiEmbercadeUpdates(Window* window) : GuiSettings(window, _("SOFTWARE UPDATES"))
++	{
++		auto& monitor = EmbercadeUpdates::monitor();
++		monitor.viewing = true;
++		monitor.refresh = true;
++		addEntry(_("LOADING UPDATE STATUS"));
++	}
++
++	~GuiEmbercadeUpdates() override
++	{
++		EmbercadeUpdates::monitor().viewing = false;
++	}
++
++	void update(int deltaTime) override
++	{
++		GuiSettings::update(deltaTime);
++		auto& monitor = EmbercadeUpdates::monitor();
++		if (mWindow->peekGui() != this || !monitor.revision || monitor.revision == seen)
++			return;
++		if (seen && snapshot == monitor.data && !snapshot.empty())
++		{
++			seen = monitor.revision;
++			return;
++		}
++		int cursor = mMenu.getCursorIndex();
++		seen = monitor.revision;
++		snapshot = monitor.data;
++		clear();
++		populate(snapshot);
++		mMenu.getList()->setCursorIndex(std::min(cursor, mMenu.size() - 1), true);
++	}
++};
+diff --git a/es-app/src/guis/GuiMenu.cpp b/es-app/src/guis/GuiMenu.cpp
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -16,6 +16,7 @@
+ #include "guis/GuiBezelInstaller.h"
+ #include "guis/GuiBatoceraStore.h"
+ #include "guis/GuiSettings.h"
++#include "guis/GuiEmbercadeUpdates.h"
+ #include "guis/GuiRetroAchievements.h"
+ #include "guis/GuiGamelistOptions.h"
+ #include "guis/GuiImageViewer.h"
+@@ -206,6 +207,8 @@
+ 		{ { _("SYSTEM DEFAULT"), "" }, { "Deutsch", "de" }, { "English (US)", "en_US" }, { "English (UK)", "en_GB" } },
+ 		Embercade::InterfaceLanguage, true, nullptr);
+ 	s->addEntry(_("OPEN EMULATOR SETTINGS"), true, [window] { openEmbercadeEmulators(window); });
++	if (EmbercadeUpdates::enabled())
++		s->addEntry(_("SOFTWARE UPDATES"), true, [window] { window->pushGui(new GuiEmbercadeUpdates(window)); });
+ 	window->pushGui(s);
+ }
+ 
+@@ -4819,7 +4822,10 @@
+ 	{
+ 		s->addEntry(_("QUIT EMBERCADE"), false, [window] {
+ 			window->pushGui(new GuiMsgBox(window, _("REALLY QUIT?"),
+-				_("YES"), [] { Utils::Platform::quitES(Utils::Platform::QuitMode::QUIT); },
++				_("YES"), [] {
++					EmbercadeUpdates::monitor().explicitQuit = true;
++					Utils::Platform::quitES(Utils::Platform::QuitMode::QUIT);
++				},
+ 				_("NO"), nullptr));
+ 		}, "iconQuit");
+ 	}
+diff --git a/es-app/src/FileData.cpp b/es-app/src/FileData.cpp
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -1,5 +1,6 @@
+ #include "FileData.h"
+ #include "EmbercadeLaunchNotice.h"
++#include "EmbercadeUpdates.h"
+ #include <cstdlib>
+ 
+ #include "utils/FileSystemUtil.h"
+@@ -732,7 +733,9 @@
+ 	ProcessStartInfo process(command);
+ 	process.window = hideWindow ? NULL : window;
+ 	
++	EmbercadeUpdates::command("playing");
+ 	int exitCode = process.run();
++	EmbercadeUpdates::command("idle");
+ 	
+ 	// Resume watchers when returning to ES
+ 	WatchersManager::resume();
+diff --git a/es-app/src/main.cpp b/es-app/src/main.cpp
+--- a/es-app/src/main.cpp
++++ b/es-app/src/main.cpp
+@@ -1,5 +1,6 @@
+ #include "EmbercadeStartupSplash.h"
+ #include "EmbercadeInterfaceLanguage.h"
++#include "EmbercadeUpdates.h"
+ //EmulationStation, a graphical front-end for ROM browsing. Created by Alec "Aloshi" Lofquist.
+ //http://www.aloshi.com
+ 
+@@ -733,6 +734,10 @@
+ 	int ps_time = SDL_GetTicks();
+ 
+ 	bool running = true;
++	const bool updatesEnabled = errorMsg == nullptr && EmbercadeUpdates::enabled();
++	std::future<bool> ready;
++	int readyAttempts = 0;
++	std::string lastUpdateNotice;
+ 
+ #ifdef BATOCERA
+ 	bool hotkeyPressed = false;
+@@ -885,7 +890,56 @@
+ 			}
+ 		}
+ 
+-		Renderer::swapBuffers();		
++		Renderer::swapBuffers();
++		if (running && updatesEnabled)
++		{
++			auto& monitor = EmbercadeUpdates::monitor();
++			if (ready.valid() && ready.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
++			{
++				if (ready.get())
++					readyAttempts = 3;
++			}
++			if (!ready.valid() && readyAttempts < 3)
++			{
++				++readyAttempts;
++				ready = std::async(std::launch::async, [] { return EmbercadeUpdates::command("ready"); });
++			}
++			if (!ready.valid() && !screensaver.isScreenSaverActive() && monitor.poll(SDL_GetTicks()))
++			{
++				auto& status = monitor.data;
++				if (status.count("notify") && status.at("notify") == "1")
++				{
++					const auto notice = status["notice"];
++					const bool completed = notice == "installed" || notice == "rollback" || notice == "deferred" || notice == "failed";
++					const auto tag = completed ? notice + status["version"] : status["state"] + status["available"];
++					std::string text;
++					if (notice == "rollback")
++						text = _("PREVIOUS VERSION RESTORED");
++					else if (notice == "deferred")
++						text = _("UPDATE POSTPONED: OTHER SESSIONS ACTIVE");
++					else if (notice == "failed")
++						text = _("UPDATE FAILED. VERSION UNCHANGED.");
++					else if (notice == "installed")
++						text = _("EMBERCADE UPDATED") + std::string("  ") + status["version"];
++					else if (!monitor.viewing && !status["available"].empty())
++					{
++						if (status["state"] == "ready")
++							text = _("UPDATE READY TO INSTALL");
++						else if (status["state"] == "available" || status["state"] == "unsupported")
++							text = _("EMBERCADE UPDATE AVAILABLE");
++						if (!text.empty())
++							text += "  " + status["available"];
++					}
++					if (!text.empty() && tag != lastUpdateNotice)
++					{
++						window.displayNotificationMessage(text, 6000);
++						lastUpdateNotice = tag;
++						if (completed)
++							EmbercadeUpdates::command("ack");
++					}
++				}
++			}
++		}
+ 	}
+ 
+ 	if (Utils::Platform::isFastShutdown())
+@@ -920,6 +974,8 @@
+ 
+ 	window.deinit();
+ 
++	if (updatesEnabled && EmbercadeUpdates::monitor().explicitQuit && !Utils::Platform::isFastShutdown())
++		EmbercadeUpdates::command("quit");
+ 	Utils::Platform::processQuitMode();
+ 
+ 	LOG(LogInfo) << "EmulationStation cleanly shutting down.";
+diff --git a/locale/lang/de/LC_MESSAGES/emulationstation2.po b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -2271,7 +2271,7 @@
+ msgstr "THEMES"
+ 
+ msgid "SOFTWARE UPDATES"
+-msgstr "SOFTWARE UPDATES"
++msgstr "SOFTWARE-UPDATES"
+ 
+ msgid "CHECK FOR UPDATES"
+ msgstr "AUF UPDATES PRÜFEN"
+@@ -3723,7 +3723,7 @@
+ msgstr "AKTIVIERT"
+ 
+ msgid "up/down"
+-msgstr "hinauf/hinunter"
++msgstr "up/down"
+ 
+ msgid "WORKING..."
+ msgstr "VERARBEITE…"
+@@ -4135,3 +4135,188 @@
+ 
+ msgid "COULD NOT SAVE CONTROLLER CONFIGURATION."
+ msgstr "Die Controller-Konfiguration konnte nicht gespeichert werden."
++
++msgid "DISCARD UPDATE"
++msgstr "UPDATE VERWERFEN"
++
++msgid "Remove the downloaded update and keep the installed version?"
++msgstr "Das heruntergeladene Update entfernen und die installierte Version behalten?"
++
++msgid "PREVIOUS VERSION RESTORED"
++msgstr "VORHERIGE VERSION WIEDERHERGESTELLT"
++
++msgid "UPDATE POSTPONED: OTHER SESSIONS ACTIVE"
++msgstr "UPDATE VERSCHOBEN – SITZUNGEN AKTIV"
++
++msgid "UPDATE FAILED. VERSION UNCHANGED."
++msgstr "UPDATE FEHLGESCHLAGEN. VERSION UNVERÄNDERT."
++
++msgid "ASK FIRST"
++msgstr "AUF NACHFRAGE"
++
++msgid "AUTOMATIC"
++msgstr "AUTOMATISCH"
++
++msgid "AVAILABLE VERSION"
++msgstr "VERFÜGBARE VERSION"
++
++msgid "Automatic installation requires the official local AppImage and the Embercade starter. Run setup to configure them."
++msgstr "Für automatische Installationen brauchst du die offizielle lokale AppImage und den Embercade-Starter. Richte beide im Assistenten ein."
++
++msgid "CANCEL DOWNLOAD"
++msgstr "DOWNLOAD ABBRECHEN"
++
++msgid "CHECK NOW"
++msgstr "JETZT NACH UPDATES SUCHEN"
++
++msgid "CHECKING FOR UPDATES"
++msgstr "SUCHE NACH UPDATES"
++
++msgid "Check free space and write permissions."
++msgstr "Prüfe den freien Speicherplatz und die Schreibrechte."
++
++msgid "Close Embercade and install the update now?"
++msgstr "Embercade beenden und das Update jetzt installieren?"
++
++msgid "Close other Embercade sessions and retry."
++msgstr "Schließe andere Embercade-Sitzungen und versuche es erneut."
++
++msgid "Could not reach GitHub. Try again later."
++msgstr "GitHub ist nicht erreichbar. Versuche es später erneut."
++
++msgid "DAILY"
++msgstr "TÄGLICH"
++
++msgid "DOWNLOAD"
++msgstr "DOWNLOAD"
++
++msgid "DOWNLOAD AUTOMATICALLY"
++msgstr "AUTOMATISCH HERUNTERLADEN"
++
++msgid "DOWNLOAD PAUSED"
++msgstr "DOWNLOAD PAUSIERT"
++
++msgid "DOWNLOAD UPDATE"
++msgstr "UPDATE HERUNTERLADEN"
++
++msgid "Discard the partial download?"
++msgstr "Den unvollständigen Download verwerfen?"
++
++msgid "EMBERCADE IS UP TO DATE"
++msgstr "EMBERCADE IST AKTUELL"
++
++msgid "EMBERCADE UPDATE AVAILABLE"
++msgstr "EMBERCADE-UPDATE VERFÜGBAR"
++
++msgid "EMBERCADE UPDATED"
++msgstr "EMBERCADE AKTUALISIERT"
++
++msgid "EVERY START"
++msgstr "BEI JEDEM START"
++
++msgid "INSTALL AND RESTART"
++msgstr "INSTALLIEREN UND NEU STARTEN"
++
++msgid "INSTALL AUTOMATICALLY ON EXIT"
++msgstr "BEIM BEENDEN AUTOMATISCH INSTALLIEREN"
++
++msgid "INSTALL ON EXIT"
++msgstr "BEIM BEENDEN INSTALLIEREN"
++
++msgid "INSTALL ON NEXT START"
++msgstr "BEIM NÄCHSTEN START INSTALLIEREN"
++
++msgid "INSTALLATION"
++msgstr "INSTALLATION"
++
++msgid "INSTALLATION SCHEDULED ON EXIT"
++msgstr "INSTALLATION BEIM BEENDEN GEPLANT"
++
++msgid "INSTALLATION SCHEDULED ON NEXT START"
++msgstr "INSTALLATION BEIM NÄCHSTEN START GEPLANT"
++
++msgid "INSTALLED VERSION"
++msgstr "INSTALLIERTE VERSION"
++
++msgid "LAST CHECK"
++msgstr "LETZTE ÜBERPRÜFUNG"
++
++msgid "LOADING UPDATE STATUS"
++msgstr "UPDATE-STATUS WIRD GELADEN"
++
++msgid "MANUAL INSTALLATION"
++msgstr "MANUELLE INSTALLATION"
++
++msgid "NEVER"
++msgstr "NOCH NIE"
++
++msgid "NOTIFY ME ONLY"
++msgstr "NUR BENACHRICHTIGEN"
++
++msgid "ON EXIT"
++msgstr "BEIM BEENDEN"
++
++msgid "ON NEXT START"
++msgstr "BEIM NÄCHSTEN START"
++
++msgid "PAUSE DOWNLOAD"
++msgstr "DOWNLOAD PAUSIEREN"
++
++msgid "POSTPONE INSTALLATION"
++msgstr "INSTALLATION VERSCHIEBEN"
++
++msgid "REMIND ME LATER"
++msgstr "SPÄTER ERINNERN"
++
++msgid "RESTORE PREVIOUS VERSION"
++msgstr "VORHERIGE VERSION WIEDERHERSTELLEN"
++
++msgid "RESUME DOWNLOAD"
++msgstr "DOWNLOAD FORTSETZEN"
++
++msgid "Restore the previous version and restart Embercade?"
++msgstr "Die vorherige Version wiederherstellen und Embercade neu starten?"
++
++msgid "SKIP THIS VERSION"
++msgstr "DIESE VERSION ÜBERSPRINGEN"
++
++msgid "STATUS"
++msgstr "STATUS"
++
++msgid "TRY AGAIN"
++msgstr "ERNEUT VERSUCHEN"
++
++msgid "The new version could not start. The previous version was restored."
++msgstr "Die neue Version konnte nicht starten. Die vorherige Version wurde wiederhergestellt."
++
++msgid "This update action is unavailable. Check the update status and try again."
++msgstr "Diese Aktion ist nicht verfügbar. Prüfe den Update-Status und versuche es erneut."
++
++msgid "UPDATE MODE"
++msgstr "UPDATE-MODUS"
++
++msgid "UPDATE READY TO INSTALL"
++msgstr "UPDATE BEREIT ZUR INSTALLATION"
++
++msgid "UPDATE SERVICE UNAVAILABLE"
++msgstr "UPDATE-DIENST NICHT ERREICHBAR"
++
++msgid "Update failed. Please try again."
++msgstr "Update fehlgeschlagen. Versuche es erneut."
++
++msgid "Update verification failed. The installed version was kept."
++msgstr "Das Update konnte nicht verifiziert werden. Die installierte Version bleibt erhalten."
++
++msgid "VIEW CHANGES"
++msgstr "ÄNDERUNGEN ANZEIGEN"
++
++msgid "WEEKLY"
++msgstr "WÖCHENTLICH"
++
++msgctxt "embercade-updates"
++msgid "MANUAL"
++msgstr "MANUELL"
++
++msgctxt "embercade-updates"
++msgid "DOWNLOADING"
++msgstr "WIRD HERUNTERGELADEN"
+diff --git a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4101,3 +4101,188 @@
+ 
+ msgid "The clipboard has no usable text. Copy the full key again and try Paste."
+ msgstr "The clipboard has no usable text. Copy the full key again and try Paste."
++
++msgid "DISCARD UPDATE"
++msgstr "DISCARD UPDATE"
++
++msgid "Remove the downloaded update and keep the installed version?"
++msgstr "Remove the downloaded update and keep the installed version?"
++
++msgid "PREVIOUS VERSION RESTORED"
++msgstr "PREVIOUS VERSION RESTORED"
++
++msgid "UPDATE POSTPONED: OTHER SESSIONS ACTIVE"
++msgstr "UPDATE POSTPONED: OTHER SESSIONS ACTIVE"
++
++msgid "UPDATE FAILED. VERSION UNCHANGED."
++msgstr "UPDATE FAILED. VERSION UNCHANGED."
++
++msgid "ASK FIRST"
++msgstr "ASK FIRST"
++
++msgid "AUTOMATIC"
++msgstr "AUTOMATIC"
++
++msgid "AVAILABLE VERSION"
++msgstr "AVAILABLE VERSION"
++
++msgid "Automatic installation requires the official local AppImage and the Embercade starter. Run setup to configure them."
++msgstr "Automatic installation requires the official local AppImage and the Embercade starter. Run setup to configure them."
++
++msgid "CANCEL DOWNLOAD"
++msgstr "CANCEL DOWNLOAD"
++
++msgid "CHECK NOW"
++msgstr "CHECK NOW"
++
++msgid "CHECKING FOR UPDATES"
++msgstr "CHECKING FOR UPDATES"
++
++msgid "Check free space and write permissions."
++msgstr "Check free space and write permissions."
++
++msgid "Close Embercade and install the update now?"
++msgstr "Close Embercade and install the update now?"
++
++msgid "Close other Embercade sessions and retry."
++msgstr "Close other Embercade sessions and retry."
++
++msgid "Could not reach GitHub. Try again later."
++msgstr "Could not reach GitHub. Try again later."
++
++msgid "DAILY"
++msgstr "DAILY"
++
++msgid "DOWNLOAD"
++msgstr "DOWNLOAD"
++
++msgid "DOWNLOAD AUTOMATICALLY"
++msgstr "DOWNLOAD AUTOMATICALLY"
++
++msgid "DOWNLOAD PAUSED"
++msgstr "DOWNLOAD PAUSED"
++
++msgid "DOWNLOAD UPDATE"
++msgstr "DOWNLOAD UPDATE"
++
++msgid "Discard the partial download?"
++msgstr "Discard the partial download?"
++
++msgid "EMBERCADE IS UP TO DATE"
++msgstr "EMBERCADE IS UP TO DATE"
++
++msgid "EMBERCADE UPDATE AVAILABLE"
++msgstr "EMBERCADE UPDATE AVAILABLE"
++
++msgid "EMBERCADE UPDATED"
++msgstr "EMBERCADE UPDATED"
++
++msgid "EVERY START"
++msgstr "EVERY START"
++
++msgid "INSTALL AND RESTART"
++msgstr "INSTALL AND RESTART"
++
++msgid "INSTALL AUTOMATICALLY ON EXIT"
++msgstr "INSTALL AUTOMATICALLY ON EXIT"
++
++msgid "INSTALL ON EXIT"
++msgstr "INSTALL ON EXIT"
++
++msgid "INSTALL ON NEXT START"
++msgstr "INSTALL ON NEXT START"
++
++msgid "INSTALLATION"
++msgstr "INSTALLATION"
++
++msgid "INSTALLATION SCHEDULED ON EXIT"
++msgstr "INSTALLATION SCHEDULED ON EXIT"
++
++msgid "INSTALLATION SCHEDULED ON NEXT START"
++msgstr "INSTALLATION SCHEDULED ON NEXT START"
++
++msgid "INSTALLED VERSION"
++msgstr "INSTALLED VERSION"
++
++msgid "LAST CHECK"
++msgstr "LAST CHECK"
++
++msgid "LOADING UPDATE STATUS"
++msgstr "LOADING UPDATE STATUS"
++
++msgid "MANUAL INSTALLATION"
++msgstr "MANUAL INSTALLATION"
++
++msgid "NEVER"
++msgstr "NEVER"
++
++msgid "NOTIFY ME ONLY"
++msgstr "NOTIFY ME ONLY"
++
++msgid "ON EXIT"
++msgstr "ON EXIT"
++
++msgid "ON NEXT START"
++msgstr "ON NEXT START"
++
++msgid "PAUSE DOWNLOAD"
++msgstr "PAUSE DOWNLOAD"
++
++msgid "POSTPONE INSTALLATION"
++msgstr "POSTPONE INSTALLATION"
++
++msgid "REMIND ME LATER"
++msgstr "REMIND ME LATER"
++
++msgid "RESTORE PREVIOUS VERSION"
++msgstr "RESTORE PREVIOUS VERSION"
++
++msgid "RESUME DOWNLOAD"
++msgstr "RESUME DOWNLOAD"
++
++msgid "Restore the previous version and restart Embercade?"
++msgstr "Restore the previous version and restart Embercade?"
++
++msgid "SKIP THIS VERSION"
++msgstr "SKIP THIS VERSION"
++
++msgid "STATUS"
++msgstr "STATUS"
++
++msgid "TRY AGAIN"
++msgstr "TRY AGAIN"
++
++msgid "The new version could not start. The previous version was restored."
++msgstr "The new version could not start. The previous version was restored."
++
++msgid "This update action is unavailable. Check the update status and try again."
++msgstr "This update action is unavailable. Check the update status and try again."
++
++msgid "UPDATE MODE"
++msgstr "UPDATE MODE"
++
++msgid "UPDATE READY TO INSTALL"
++msgstr "UPDATE READY TO INSTALL"
++
++msgid "UPDATE SERVICE UNAVAILABLE"
++msgstr "UPDATE SERVICE UNAVAILABLE"
++
++msgid "Update failed. Please try again."
++msgstr "Update failed. Please try again."
++
++msgid "Update verification failed. The installed version was kept."
++msgstr "Update verification failed. The installed version was kept."
++
++msgid "VIEW CHANGES"
++msgstr "VIEW CHANGES"
++
++msgid "WEEKLY"
++msgstr "WEEKLY"
++
++msgctxt "embercade-updates"
++msgid "MANUAL"
++msgstr "MANUAL"
++
++msgctxt "embercade-updates"
++msgid "DOWNLOADING"
++msgstr "DOWNLOADING"

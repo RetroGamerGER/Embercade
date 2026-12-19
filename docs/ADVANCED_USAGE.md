@@ -33,11 +33,20 @@ session. For a persistent SDL mapping, use **Configuration → HID/SDL**.
 
 ## Verify a download
 
-Keep the AppImage, checksum and manifest together. Use the exact filename of your downloaded release:
+For the first installation of 1.0.3, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
+The following checksum is also available for checking a download for corruption.
+
+Download the AppImage and its matching `.AppImage.sha256` file from the
+[same release](https://github.com/RetroGamerGER/Embercade/releases/latest).
+Keep both original filenames. In the download folder, run the command below
+using your checksum filename. This example uses version 1.0.3.
 
 ```sh
-sha256sum -c Embercade-1.0.1-x86_64.AppImage.sha256
+sha256sum -c Embercade-1.0.3-x86_64.AppImage.sha256
 ```
+
+Wait for `OK` before launching the AppImage. If verification fails, check
+that you downloaded both files for the same version and download them again.
 
 ## Reuse a RetroBat or Batocera library
 
@@ -172,9 +181,12 @@ and the difference between automated probes and user-confirmed results.
 
 ## Updates and removal
 
-Close Embercade before updating. For an AppImage, replace the closed executable
-at its durable location, keeping the previous image and sidecars for rollback.
-There is no built-in download service. See [AppImage updates](APPIMAGE.md#steam-and-update).
+The 1.0.3 release adds **Embercade Settings → Software Updates**. The first
+setup defaults to daily notifications. See [Software updates](SOFTWARE_UPDATES.md)
+for schedules, signed AppImage installation, recovery and release preparation.
+For a [manual AppImage upgrade](GETTING_STARTED.md#updating-embercade), close
+Embercade first and keep the previous AppImage and its checksums for rollback.
+See [Steam and update](APPIMAGE.md#steam-and-update) for Steam shortcuts.
 
 For a checkout installation, build the new stage, preview and apply it:
 
@@ -188,8 +200,11 @@ embercade doctor
 An offline bundle uses `./install --dry-run` and `./install`. An identical
 verified payload is a no-op. Normal updates preserve configuration, saves,
 themes, imported cores/providers and external collection references. They do
-not repeat first-run setup. `EMBERCADE 1.0` is the product label; `0.1.dev0`
-remains the internal packaging version, not a way to compare update age.
+not repeat first-run setup. The product label stays `EMBERCADE 1.0`.
+New builds report the full package version with `--version`. Published
+AppImages through v1.0.2 still report `0.1.dev0`. Identify those downloads
+by matching their SHA-256 to the AppImage checksum in the release's
+`BUILD_INFO.json`.
 See [installation and update internals](PRODUCTION.md#user-local-installation).
 
 For a classic installation:
