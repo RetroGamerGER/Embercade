@@ -23,7 +23,7 @@ from embercade.first_run import (
     FirstRunError, action_arguments, branding_icon, launcher_command,
     read_state, run_action, setup_arguments, validate_asset_sources,
 )
-from embercade.version import FRONTEND_PRODUCT_LABEL
+from embercade.version import FRONTEND_PRODUCT_LABEL, __version__
 from embercade.i18n import Translator, system_language
 from embercade.paths import EmbercadePaths
 from embercade.host_install import TerminalInstallation
@@ -39,7 +39,7 @@ STEPS = (("Language", {"language"}), ("Welcome", {"welcome"}),
          ("Xbox", {"xbox"}), ("PlayStation 3", {"ps3"}),
          ("Desktop integration", {"desktop"}), ("Software Updates", {"updates"}),
          ("System checks", {"checks"}),
-         ("Complete", {"finish"}))
+         ("Complete", {"finish", "image_done"}))
 
 
 UPDATE_CHOICES = (
@@ -48,6 +48,22 @@ UPDATE_CHOICES = (
     ("automatic", "Install automatically on exit", "Check daily and download in the background. Install when I close Embercade."),
     ("manual", "Manual", "Only contact GitHub when I check for updates."),
 )
+
+
+DESKTOP_ERRORS = {
+    "The installed version is newer than this AppImage":
+        "A newer version of Embercade is already installed. Open it from the Games menu or choose a newer AppImage.",
+    "Close Embercade and all running games before updating":
+        "Close Embercade and all running games. Then open the new AppImage and try again.",
+    "The previous AppImage could not be verified":
+        "Embercade could not verify the previous AppImage. Check which file the Games menu opens before trying again.",
+    "The previous installation could not be verified":
+        "Embercade could not verify your previous installation. Check the Games menu shortcut and the original installation files before trying again.",
+    "This migration needs an official AppImage":
+        "Open the official Embercade AppImage from GitHub to set up the update starter.",
+    "This installation needs an official AppImage with its update starter":
+        "This installation needs the update starter. Download the official Embercade AppImage from GitHub and try again.",
+}
 
 
 class Gamepad:
@@ -372,7 +388,7 @@ class Wizard:
     def _button(self, text: str, action: Callable, *, focus: bool = True):
         button = self.Gtk.Button(label=self._t(text))
         button.connect("clicked", lambda _button: action())
-        navigation = text in {"Continue", "Back", "Language", "Finish", "Save language and continue", "Start Embercade"}
+        navigation = text in {"Continue", "Back", "Language", "Finish", "Later", "Save language and continue", "Start Embercade"}
         (self.navigation if navigation else self.root).pack_start(button, False, False, 0)
         if text in {"Continue", "Save language and continue", "Start Embercade", "Begin setup", "Save and check setup"}:
             button.get_style_context().add_class("primary")
@@ -406,7 +422,8 @@ class Wizard:
         self._remember_visible_fields()
         pages = {"paths": "welcome", "controller": "host", "sources": "paths",
                  "shadps4": "sources", "assets": "shadps4", "host": "assets", "xbox": "controller",
-                 "ps3": "xbox", "desktop": "ps3", "updates": "desktop", "checks": "updates", "finish": "checks"}
+                 "ps3": "xbox", "desktop": "ps3", "updates": "desktop", "checks": "updates", "finish": "checks",
+                 "image_done": "welcome"}
         if self.page == "language":
             if self._language_return is not None:
                 self._go(self._language_return)
@@ -443,16 +460,17 @@ class Wizard:
                  "controller": 'Controller & Hotkeys', "sources": 'More emulator files',
                  "assets": 'Additional system files',
                  "shadps4": 'PlayStation 4 (optional)',
-                 "checks": 'Check and set up', "finish": 'Complete'}
+                 "checks": 'Check and set up', "finish": 'Complete', "image_done": 'Complete'}
         pages.update(language="Language", host="Host software", xbox="Xbox console settings",
                      ps3="PlayStation 3 firmware", desktop="Desktop integration", updates="Software Updates")
         groups = STEPS
         current = next(index for index, (_, group) in enumerate(groups) if self.page in group)
         self.step_progress.set_fraction(current / (len(groups)-1))
+        # A wrapping sidebar can make GTK reserve more than 720px of height
+        # even when every step fits on a single line at the actual width.
         for index, (title, _) in enumerate(groups):
             label = self.Gtk.Label(label=f"{index+1:02d}  {self._t(title)}")
             label.set_xalign(0)
-            label.set_line_wrap(True)
             label.get_style_context().add_class("step")
             if index == current: label.get_style_context().add_class("active")
             self.steps_box.pack_start(label, False, False, 0)
@@ -471,14 +489,21 @@ class Wizard:
             self._button("Back", self._back)
         elif self.page == "welcome":
             self._label('Installer supports Arch-based Linux distributions.')
-            self._label('Show Embercade where your files are. Embercade will take care of the rest.')
-            self._label('Your games, BIOS files and source files will be preserved.', muted=True)
             if self.state.configured:
                 self._label('Your existing setup was found. You can check it now or change its settings.')
                 self._button('Check existing setup', lambda: self._go("checks"))
+                if os.environ.get("EMBERCADE_APPIMAGE") == "1" and os.environ.get("APPIMAGE"):
+                    self._migration_button(quick=True)
+                    self._button("Update local AppImage", lambda: self._save_desktop(quick=True))
+                    self._label(self._t(
+                        "Use this AppImage to install Embercade {version} for the Games menu. Steam shortcuts and update preferences stay unchanged.",
+                        version=__version__,
+                    ), muted=True)
                 self._button('Change settings', lambda: self._go("paths"))
                 self._button('Controller & Hotkeys', lambda: self._go("controller"))
             else:
+                self._label('Show Embercade where your files are. Embercade will take care of the rest.')
+                self._label('Your games, BIOS files and source files will be preserved.', muted=True)
                 self._button('Begin setup', lambda: self._go("paths"))
             self._button('Later', self.window.destroy)
         elif self.page == "paths":
@@ -574,7 +599,10 @@ class Wizard:
             self._button("Back", self._back)
         elif self.page == "desktop":
             self._label("Keep Embercade easy to find in Games, on your desktop or in Steam.")
-            self._label("A local AppImage copy keeps your launcher working when the original drive is disconnected. Existing classic installations keep their verified launcher.", muted=True)
+            if self._migration_button(quick=False):
+                self._label("For manual setup, select the options below and choose Continue.", muted=True)
+            else:
+                self._label("A local AppImage copy keeps your launcher working when the original drive is disconnected. Existing classic installations keep their verified launcher.", muted=True)
             self.desktop_toggles = {}
             for key, label in (("menu_enabled", "Application menu · Games (recommended)"),
                                ("local_image_enabled", "Keep a stable local AppImage copy"),
@@ -601,6 +629,17 @@ class Wizard:
             self._button('Show missing host software', lambda: self._run("host-status", self._host_status))
             self._button('Install optional host software', self._bootstrap)
             self._button('Back', self._back)
+        elif self.page == "image_done":
+            from gi.repository import Pango
+
+            summary = self._label(self._image_result_text(self.desktop_result))
+            summary.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            summary.set_selectable(True)
+            if self.desktop_result.get("steam_target") in ("running", "ready", "failed"):
+                self._button("Switch Steam shortcut", lambda: self._migrate(quick=True, pending=True))
+            self._button("Start Embercade", self._launch)
+            self._button("Finish", self.window.destroy)
+            self._button("Back", self._back)
         elif self.page == "finish":
             self._label(self.finish_text)
             self._label('PS3, Xbox and PSP firmware and additional files were included in the check.', muted=True)
@@ -1304,33 +1343,199 @@ class Wizard:
             self._message("Check complete", "PS3 firmware is installed in Embercade's isolated profile.")
         self._run("host-status", self._refresh_page)
 
-    def _save_desktop(self):
-        self._remember_visible_fields()
-        self.integration_launcher = None
+    def _migration_button(self, *, quick: bool) -> bool:
+        if os.environ.get("EMBERCADE_APPIMAGE") != "1" or not os.environ.get("APPIMAGE"):
+            return False
+        from embercade.desktop_integration import migration_offer
+
+        try:
+            offer = migration_offer(os.environ)
+        except (OSError, ValueError):
+            return False  # Keep the existing manual setup and update routes available.
+        if not offer:
+            return False
+        pending = offer["pending"]
+        title = "Switch Steam shortcut" if pending else "Set up update starter"
+        button = self._button(title, lambda: self._migrate(quick=quick, pending=pending))
+        button.get_style_context().add_class("primary")
+        if not pending:
+            self._label("Set this up once so Embercade can install updates on your chosen schedule.", muted=True)
+        return True
+
+    def _migrate(self, *, quick: bool, pending: bool) -> None:
+        from embercade.desktop_integration import migration_offer
+
+        # Recheck at activation. Steam may have closed since the page was shown.
+        try:
+            offer = migration_offer(os.environ)
+        except (OSError, ValueError) as error:
+            self._desktop_error(str(error))
+            return
+        if pending and not offer:
+            self._message("Switch Steam shortcut", "No matching Steam shortcut was found. Check the target in Steam.")
+            return
+        if not offer or offer["pending"] != pending:
+            self._desktop_error("The previous installation could not be verified")
+            return
+        paths = self._t("Previous target\n{old}\n\nUpdate starter\n{launcher}",
+                        old=offer["old"], launcher=offer["launcher"])
+        steam = offer["steam"]
+        if not pending:
+            text = self._t(
+                "Use the update starter for Embercade {version} in the Games menu and existing desktop shortcuts? "
+                "Embercade will back up the previous installation and keep your update schedule.",
+                version=__version__,
+            )
+            note = (self._t("You can decide separately whether to switch the Steam shortcut.")
+                    if steam == "ready" else self._steam_notice(steam))
+            if not self._question("Set up update starter?", "\n\n".join(filter(None, (text, paths, note)))):
+                return
+        elif steam != "ready":
+            self._message("Switch Steam shortcut", self._steam_notice(steam) or
+                          self._t("No matching Steam shortcut was found. Check the target in Steam."))
+            return
+        switch = steam == "ready" and self._question(
+            "Switch Steam shortcut?",
+            self._t("Point the existing Embercade shortcut in Steam at the update starter? "
+                    "Your Steam AppID and artwork will stay the same.") + "\n\n" + paths,
+        )
+        if pending and not switch:
+            return
+        if not quick:
+            self._remember_visible_fields()
+        args = ("--config", str(self.state.config_path), "installer", "desktop",
+                "--migrate-to-starter", offer["old"])
+        if switch:
+            args += ("--migrate-steam",)
+        self._run_arguments(args, lambda result: self._desktop_done(
+            result, quick=quick, migration=offer, switch_steam=switch,
+        ))
+
+    def _save_desktop(self, *, quick: bool = False):
+        if quick:
+            menu, shortcut, local_image = True, False, True
+        else:
+            self._remember_visible_fields()
+            menu, shortcut, local_image = self.menu_enabled, self.shortcut_enabled, self.local_image_enabled
         if not os.environ.get("EMBERCADE_PREFIX"):
             self._message("Desktop integration", "Desktop integration is available from the installed application or AppImage. You can continue setup here.")
-            self._go("updates")
+            if not quick:
+                self._go("updates")
             return
-        if not self.menu_enabled and not self.shortcut_enabled and not self.local_image_enabled:
+        if not menu and not shortcut and not local_image:
+            self.integration_launcher = None
             if self.steam_enabled: self._steam()
             self._go("updates")
             return
         extra = []
-        if not self.menu_enabled: extra.append("--no-menu")
-        if self.shortcut_enabled: extra.append("--shortcut")
-        if not self.local_image_enabled: extra.append("--original-image")
-        self._run_arguments(("--config", str(self.state.config_path), "installer", "desktop", *extra), self._desktop_done)
+        if not menu: extra.append("--no-menu")
+        if shortcut: extra.append("--shortcut")
+        if not local_image: extra.append("--original-image")
+        if local_image and os.environ.get("EMBERCADE_APPIMAGE") == "1":
+            from embercade.desktop_integration import legacy_menu_image
 
-    def _desktop_done(self, result):
+            try:
+                legacy = legacy_menu_image(os.environ)
+            except (OSError, ValueError) as error:
+                self._desktop_error(str(error))
+                return
+            if legacy and legacy != Path(os.environ.get("APPIMAGE", "")):
+                if not self._question("Replace the previous AppImage?", self._t(
+                    "Replace this file with Embercade {version}?\n{path}\n\nBefore replacing the file, Embercade will save a backup.",
+                    version=__version__, path=legacy,
+                )):
+                    return
+                extra.extend(("--replace-legacy", str(legacy)))
+        self._run_arguments(
+            ("--config", str(self.state.config_path), "installer", "desktop", *extra),
+            lambda result: self._desktop_done(result, quick=quick),
+        )
+
+    def _image_result_text(self, data: dict) -> str:
+        messages = {
+            "migrated": "The update starter is set up for Embercade {version}.",
+            "updated": "Updated to Embercade {version}.",
+            "installed": "Installed Embercade {version}.",
+            "current": "Embercade {version} is already installed here.",
+        }
+        status = data.get("image_status")
+        parts = []
+        if status in messages:
+            if not data["version"] or not Path(data["image"]).is_absolute():
+                raise ValueError
+            parts.append(self._t(messages[status], version=data["version"]) + "\n" + data["image"])
+        elif status == "kept":
+            parts.append(self._t("The classic installation is protected. The AppImage was not installed.") + "\n" + data["launcher"])
+        if status == "migrated" or "steam_migrated" in data:
+            parts.append(self._t("Start Embercade with the update starter\n{launcher}", launcher=data["launcher"]))
+        if data.get("backup"):
+            parts.append(self._t("Backup folder\n{path}", path=data["backup"]))
+        if data.get("steam_migrated"):
+            parts.append(self._t("Steam now uses the update starter. Your AppID and artwork are unchanged."))
+            if data.get("steam_backup"):
+                parts.append(self._t("Steam shortcut backup\n{path}", path=data["steam_backup"]))
+        elif notice := self._steam_notice(data.get("steam_target")):
+            parts.append(notice)
+        return "\n\n".join(parts)
+
+    def _steam_notice(self, status: str | None) -> str:
+        notice = {
+            "running": "Steam is running. Close it completely before switching the Steam shortcut. You can do this later.",
+            "ready": "Steam still uses the previous shortcut. You can switch it now or later in Setup.",
+            "failed": "Embercade could not switch the Steam shortcut. Close Steam completely and try again.",
+            "different": "Steam still points to a different file. Close Steam completely and update the shortcut in Desktop integration.",
+            "ambiguous": "The Embercade shortcut is unclear. Review the entries and their targets in Steam.",
+            "unreadable": "Embercade could not read the Steam shortcuts. Check the target in Steam.",
+        }.get(status)
+        return self._t(notice) if notice else ""
+
+    def _desktop_error(self, detail: str) -> None:
+        message = next((hint for reason, hint in DESKTOP_ERRORS.items() if reason in detail),
+                       "Check the selected folders, file permissions and free space. Files changed outside Embercade are protected.")
+        self._message("Desktop integration needs attention", self._t(message), error=True)
+
+    def _desktop_done(self, result, *, quick: bool = False, migration: dict | None = None,
+                      switch_steam: bool = False):
         if result.returncode:
-            self._message("Desktop integration needs attention", "Check the Desktop folder and free space. Existing files changed outside Embercade are preserved. Adjust your choices and retry, or turn off menu and desktop integration to continue.", error=True)
+            self._desktop_error(str(result.stderr or ""))
             return
-        try: self.integration_launcher = json.loads(result.stdout)["launcher"]
-        except (ValueError, KeyError):
-            self._message("Desktop integration needs attention", "Host status could not be checked. Please try again.", error=True)
+        try:
+            data = json.loads(result.stdout)
+            launcher = data["launcher"]
+            if not Path(launcher).is_absolute():
+                raise ValueError
+            if migration:
+                status = data["image_status"]
+                if launcher != migration["launcher"] or status not in ("migrated", "current"):
+                    raise ValueError
+                if status == "migrated" and (migration["pending"] or data["version"] != __version__
+                                             or not Path(data["backup"]).is_absolute()):
+                    raise ValueError
+                if (not isinstance(data["steam_migrated"], bool)
+                        or data["steam_target"] not in ("", "ready", "running", "different", "ambiguous", "unreadable", "failed")
+                        or data["steam_migrated"] and (not switch_steam or data["steam_target"])):
+                    raise ValueError
+                previous = getattr(self, "desktop_result", {})
+                if migration["pending"] and not data.get("backup") and previous.get("launcher") == launcher:
+                    data["backup"] = previous.get("backup")
+            elif quick and data.get("image_status") not in ("updated", "installed", "current", "kept"):
+                raise ValueError
+            summary = self._image_result_text(data)
+        except (ValueError, TypeError, KeyError):
+            self._message("Desktop integration needs attention", "The installation result could not be confirmed. Check the installed version before trying again.", error=True)
             return
+        if quick and data["image_status"] == "kept":
+            self._message("Classic installation preserved", summary)
+            return
+        self.integration_launcher = launcher
+        if quick:
+            self.desktop_result = data
+            self._go("image_done")
+            return
+        if summary:
+            self._message("Desktop integration", summary)
         self._go("updates")
-        if self.steam_enabled: self._steam()
+        if self.steam_enabled and not migration: self._steam()
 
     def _firmware(self) -> None:
         if self._question("Open the isolated RPCS3 firmware installer?",
@@ -1360,7 +1565,7 @@ class Wizard:
         return bool(self.integration_launcher and Path(self.integration_launcher).name == update_starter.STARTER)
 
     def _launch(self) -> None:
-        if self._uses_update_starter():
+        if self.integration_launcher:
             self.command = (self.integration_launcher,)
         self.launch_after_close = True
         self.window.destroy()

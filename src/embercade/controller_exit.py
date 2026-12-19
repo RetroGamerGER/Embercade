@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 from threading import Event, Thread
-from typing import Callable, Iterator, Mapping
+from time import monotonic
+from typing import Any, Callable, Iterator, Mapping
 import logging
 import os
 import select
@@ -22,6 +24,8 @@ SDL_CONTROLLER_BUTTON_START = 6
 
 _logger = logging.getLogger(__name__)
 _STEAM_VIRTUAL_GAMEPAD = (0x28DE, 0x11FF)
+_INPUT_SYSFS = Path("/sys/class/input")
+_RETRY_SECONDS = 0.5
 
 
 class ControllerExitError(RuntimeError):
@@ -106,6 +110,170 @@ def _steam_virtual_gamepad_paths(
     return tuple(result)
 
 
+@dataclass(frozen=True)
+class _PadIdentity:
+    """Keep the live evdev identity for this launch only, never the event number."""
+
+    name: str
+    info: Any
+    uniq: str
+    phys: str
+
+    @classmethod
+    def from_device(cls, device: Any) -> _PadIdentity:
+        return cls(device.name, device.info, device.uniq or "", device.phys or "")
+
+    def replacement(self, evdev: Any) -> Any | None:
+        # A model name or VID:PID alone can just as easily belong to player 2.
+        # On Bluetooth the physical path may identify only the adapter.
+        if not self.uniq and (not self.phys or self.info.bustype == evdev.ecodes.BUS_BLUETOOTH):
+            return None
+        candidates = []
+        for node in _INPUT_SYSFS.glob("event*"):
+            directory = node / "device"
+            try:
+                if all(
+                    (directory / key).read_text(errors="replace").rstrip("\n") == value
+                    for key, value in (("name", self.name), ("uniq", self.uniq), ("phys", self.phys))
+                ):
+                    candidates.append(node.name)
+            except OSError:
+                continue
+        if len(candidates) != 1:
+            return None
+        # The device may have been replaced again between the scan and open.
+        device = evdev.InputDevice(f"/dev/input/{candidates[0]}")
+        if self == self.from_device(device):
+            return device
+        device.close()
+        return None
+
+
+@dataclass
+class _ExitPad:
+    identity: _PadIdentity
+    device: Any | None = None
+    held: set[int] = field(default_factory=set)
+    armed: bool = False
+    syncing: bool = False
+
+    def _snapshot(self, device: Any, buttons: set[int]) -> None:
+        self.held = buttons.intersection(device.active_keys())
+        self.armed = not self.held
+        self.syncing = False
+
+    def connect(self, device: Any, buttons: set[int]) -> None:
+        try:
+            self._snapshot(device, buttons)
+        except OSError:
+            device.close()
+            raise
+        self.device = device
+
+    def disconnect(self) -> None:
+        if self.device is not None:
+            self.device.close()
+            self.device = None
+        self.held.clear()
+        self.armed = False
+
+    def pressed(self, buttons: set[int], ecodes: Any) -> bool:
+        for event in self.device.read():
+            if event.type == ecodes.EV_SYN:
+                # The evdev queue overflowed. Discard the incomplete frame,
+                # including any missed releases, then re-arm as on reconnect.
+                if event.code == ecodes.SYN_DROPPED:
+                    self.syncing = True
+                elif self.syncing and event.code == ecodes.SYN_REPORT:
+                    self._snapshot(self.device, buttons)
+                continue
+            if self.syncing or event.type != ecodes.EV_KEY or event.code not in buttons:
+                continue
+            if event.value == 0:
+                self.held.discard(event.code)
+                if not self.held:
+                    self.armed = True
+            elif event.value == 1:
+                self.held.add(event.code)
+                if self.armed and self.held == buttons:
+                    return True
+        return False
+
+
+def _watch_chord(
+    pads: list[_ExitPad], evdev: Any, buttons: set[int], stop: Event, on_exit: Callable[[], None]
+) -> None:
+    poller = select.poll()
+    active = {pad.device.fd: pad for pad in pads}
+    for fd in active:
+        poller.register(fd, select.POLLIN)
+    next_retry = 0.0
+    while not stop.is_set():
+        if len(active) < len(pads) and monotonic() >= next_retry:
+            next_retry = monotonic() + _RETRY_SECONDS
+            for pad in pads:
+                if pad.device is None:
+                    try:
+                        replacement = pad.identity.replacement(evdev)
+                        if replacement is not None:
+                            pad.connect(replacement, buttons)
+                            active[replacement.fd] = pad
+                            poller.register(replacement.fd, select.POLLIN)
+                    except OSError:
+                        continue  # Device still disappearing or permissions not ready.
+        if not active:
+            stop.wait(_RETRY_SECONDS)
+            continue
+        for fd, flags in poller.poll(50):
+            pad = active[fd]
+            if not flags & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                try:
+                    pressed = pad.pressed(buttons, evdev.ecodes)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    pass
+                else:
+                    if pressed and not stop.is_set():
+                        on_exit()
+                        return
+                    continue
+            poller.unregister(fd)
+            del active[fd]
+            pad.disconnect()
+
+
+def _open_forwarded_pad(
+    evdev: Any, environment: Mapping[str, str], buttons: set[int], primary: Path | None = None,
+) -> _ExitPad | None:
+    paths = _steam_virtual_gamepad_paths(evdev, environment)
+    if len(paths) != 1 or paths[0] == primary:
+        return None
+    device = evdev.InputDevice(str(paths[0]))
+    if (device.info.vendor, device.info.product) != _STEAM_VIRTUAL_GAMEPAD:
+        device.close()
+        return None
+    pad = _ExitPad(_PadIdentity.from_device(device))
+    pad.connect(device, buttons)
+    return pad
+
+
+def watch_forwarded_exit(
+    environment: Mapping[str, str], stop: Event, on_exit: Callable[[], None], evdev: Any = None,
+) -> None:
+    """Apply the same P1 and button rules in the external provider process."""
+    if evdev is None:
+        evdev = load_host_evdev()
+    hotkey = EXIT_HOTKEYS.get(environment.get("EMBERCADE_EXIT_HOTKEY", ""), EXIT_HOTKEYS["back-start"])
+    buttons = set(_evdev_exit_button_codes(evdev.ecodes, hotkey))
+    pad = _open_forwarded_pad(evdev, environment, buttons)
+    if pad is not None:
+        try:
+            _watch_chord([pad], evdev, buttons, stop, on_exit)
+        finally:
+            pad.disconnect()
+
+
 @contextmanager
 def controller_exit_bridge(
     controller: ControllerDevice,
@@ -115,85 +283,56 @@ def controller_exit_bridge(
     on_exit: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Translate one live configured chord edge to a launch-scoped exit action."""
-    try:
-        evdev = load_host_evdev()
-        UInput = evdev.UInput
-        ecodes = evdev.ecodes
-        input_devices = [evdev.InputDevice(str(controller.device_path))]
-    except (ImportError, OSError) as error:
-        raise ControllerExitError(
-            f"Cannot open {controller.device_path} for the {emulator} exit bridge: {error}"
-        ) from error
-
-    for candidate in _steam_virtual_gamepad_paths(evdev, os.environ):
-        if candidate == controller.device_path:
-            continue
-        try:
-            input_devices.append(evdev.InputDevice(str(candidate)))
-        except OSError as error:
-            _logger.warning(
-                "Cannot open Steam virtual gamepad %s for the %s exit bridge: %s",
-                candidate,
-                emulator,
-                error,
-            )
-
+    pads: list[_ExitPad] = []
     keyboard = None
-    if on_exit is None:
-        try:
-            keyboard = UInput(
-                {ecodes.EV_KEY: [ecodes.KEY_LEFTALT, ecodes.KEY_F4]},
-                name=f"Embercade {emulator.upper()} Exit",
-            )
-        except OSError as error:
-            for input_device in input_devices:
-                input_device.close()
-            raise ControllerExitError(
-                f"Cannot create the temporary {emulator} exit keyboard: {error}"
-            ) from error
-
+    thread = None
     stop = Event()
-    exit_button, start_button = _evdev_exit_button_codes(ecodes, hotkey)
-
-    def watch() -> None:
-        devices_by_fd = {device.fd: device for device in input_devices}
-        held = {device.fd: set() for device in input_devices}
-        exit_requested = False
-        try:
-            while not stop.is_set():
-                readable, _, _ = select.select(tuple(devices_by_fd), (), (), 0.02)
-                if not readable:
-                    continue
-                for fd in readable:
-                    for event in devices_by_fd[fd].read():
-                        if event.type != ecodes.EV_KEY or event.code not in {
-                            exit_button,
-                            start_button,
-                        }:
-                            continue
-                        if event.value:
-                            held[fd].add(event.code)
-                        else:
-                            held[fd].discard(event.code)
-                        chord = exit_button in held[fd] and start_button in held[fd]
-                        if chord and not exit_requested:
-                            exit_requested = True
-                            if on_exit is None:
-                                assert keyboard is not None
-                                _emit_alt_f4(keyboard, ecodes)
-                            else:
-                                on_exit()
-        except OSError as error:
-            _logger.error("%s exit bridge input failed: %s", emulator, error)
-
-    thread = Thread(target=watch, name=f"embercade-{emulator}-exit", daemon=True)
     try:
-        thread.start()
+        try:
+            evdev = load_host_evdev()
+            ecodes = evdev.ecodes
+            buttons = set(_evdev_exit_button_codes(ecodes, hotkey))
+
+            device = evdev.InputDevice(str(controller.device_path))
+            pad = _ExitPad(_PadIdentity.from_device(device))
+            pad.connect(device, buttons)
+            pads.append(pad)
+            if controller.real_name and pads[0].identity.name.strip() != controller.real_name:
+                raise OSError("Player 1 changed during launch")
+            # Steam can consume all events on the physical node. Only a
+            # single forwarded gamepad is unambiguous in the virtual stream.
+            try:
+                forwarded = _open_forwarded_pad(evdev, os.environ, buttons, controller.device_path)
+                if forwarded is not None:
+                    pads.append(forwarded)
+            except OSError as error:
+                _logger.warning("Cannot open Steam virtual gamepad: %s", error)
+
+            if on_exit is None:
+                keyboard = evdev.UInput(
+                    {ecodes.EV_KEY: [ecodes.KEY_LEFTALT, ecodes.KEY_F4]},
+                    name=f"Embercade {emulator.upper()} Exit",
+                )
+                def emit_exit() -> None:
+                    _emit_alt_f4(keyboard, ecodes)
+
+                on_exit = emit_exit
+
+            thread = Thread(
+                target=_watch_chord, args=(pads, evdev, buttons, stop, on_exit),
+                name=f"embercade-{emulator}-exit", daemon=True,
+            )
+            thread.start()
+        except (ImportError, OSError, RuntimeError) as error:
+            raise ControllerExitError(
+                f"Cannot start the {emulator} exit bridge for {controller.device_path}: {error}"
+            ) from error
         yield
     finally:
         stop.set()
-        thread.join(timeout=1)
+        if thread is not None and thread.ident is not None:
+            thread.join()
         if keyboard is not None:
             keyboard.close()
-        for input_device in input_devices:
-            input_device.close()
+        for pad in pads:
+            pad.disconnect()

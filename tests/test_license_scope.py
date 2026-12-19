@@ -55,6 +55,7 @@ class LicenseScopeTests(unittest.TestCase):
         mapped = {row["path_or_group"] for row in rows}
         expected = set()
         for folder, pattern in (("src/embercade", "*.py"), ("patches/batocera-launch", "*.patch"),
+                                ("patches/batocera-catalog", "*.patch"),
                                 ("patches/emulationstation", "*.patch"), ("patches/emulationstation", "*.h")):
             expected.update(p.relative_to(PROJECT).as_posix() for p in (PROJECT / folder).glob(pattern))
         self.assertTrue(expected <= mapped, sorted(expected - mapped))

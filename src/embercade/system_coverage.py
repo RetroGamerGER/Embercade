@@ -50,6 +50,7 @@ def structure_inputs_digest(project: Path) -> str:
               project / "src/embercade/ui_data.py", project / "integration/batocera/adapter.py",
               project / "resources/defaults/batocera.conf", project / "upstream.lock"]
     inputs += sorted((project / "patches/batocera-launch").glob("*.patch"))
+    inputs += sorted((project / "patches/batocera-catalog").glob("*.patch"))
     digest = sha256()
     for path in inputs:
         digest.update(path.relative_to(project).as_posix().encode())

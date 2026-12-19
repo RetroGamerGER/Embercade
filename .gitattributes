@@ -1,4 +1,5 @@
 # Unified-diff files require a leading context marker on otherwise blank lines.
+patches/batocera-catalog/*.patch whitespace=-blank-at-eol
 patches/batocera-launch/*.patch whitespace=-blank-at-eol
 patches/emulationstation/*.patch whitespace=-blank-at-eol,-space-before-tab
 ## Official Creative Commons copies retain their original final blank lines.

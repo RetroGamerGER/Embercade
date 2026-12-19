@@ -128,6 +128,18 @@ def build_ui(args: argparse.Namespace) -> dict:
             'features': str(args.output / 'es_features.cfg')}
 
 
+def check_ps3_storage(profile: Path, current: Path) -> str:
+    """Consult the same read-only selection logic that RPCS3 runs before launch."""
+    from batocera_launch import BatoceraException
+    from batocera_launch_rpcs3.emulator import _desktop_hdd0
+
+    try:
+        selected = _desktop_hdd0(profile, current)
+    except BatoceraException:
+        return 'conflict'
+    return 'current' if selected == current else 'legacy'
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--protocol', type=int, choices=(1,), default=1)
@@ -138,6 +150,9 @@ def main(argv: list[str] | None = None) -> int:
         operation.add_argument('rom')
     operations.add_parser('probe-runtime')
     operations.add_parser('check-choices')
+    storage = operations.add_parser('check-ps3-storage')
+    storage.add_argument('profile', type=Path)
+    storage.add_argument('current', type=Path)
     builder = operations.add_parser('build-ui')
     builder.add_argument('--source', required=True, type=Path)
     builder.add_argument('--defaults', required=True, type=Path)
@@ -155,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
             result = probe_runtime()
         elif args.operation == 'check-choices':
             result = check_choices(json.load(sys.stdin))
+        elif args.operation == 'check-ps3-storage':
+            result = check_ps3_storage(args.profile, args.current)
         else:
             result = build_ui(args)
     print(json.dumps(result, sort_keys=True))

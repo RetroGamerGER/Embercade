@@ -1,0 +1,285 @@
+--- /dev/null
++++ b/python-src/batocera-launch/batocera_launch/profile_files.py
+@@ -0,0 +1,28 @@
++"""Preserve local emulator profiles when a generator fails."""
++from contextlib import contextmanager
++import os
++from pathlib import Path
++from tempfile import NamedTemporaryFile
++
++from batocera_launch import BatoceraException
++
++
++def check_profile(path: Path) -> None:
++    if any(p.is_symlink() for p in (path, *path.parents)) or (path.exists() and not path.is_file()):
++        raise BatoceraException(f'Unsafe emulator profile: {path.name}')
++
++
++@contextmanager
++def atomic_profile(path: Path):
++    """Write beside the destination, allowing validation before replacement."""
++    check_profile(path)
++    with NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}.', delete=False) as handle:
++        temp = Path(handle.name)
++    try:
++        yield temp
++        with temp.open('rb') as written:
++            os.fsync(written.fileno())
++        check_profile(path)
++        temp.replace(path)
++    finally:
++        temp.unlink(missing_ok=True)
+--- a/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
++++ b/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
+@@ -13,6 +13,7 @@
+ from batocera_launch import BatoceraException, Command, Emulator, HotkeysContext
+ from batocera_launch.native_preferences import read_native_preferences
+ from batocera_launch.paths import configure_emulator
++from batocera_launch.profile_files import atomic_profile, check_profile
+ 
+ _logger = logging.getLogger(__name__)
+ 
+@@ -73,12 +74,13 @@
+                 _logger.error('Playlist target %s not found', xbla_path)
+ 
+         toml_file = self.config_dir / 'xenia-edge.config.toml'
+-        config: dict[str, dict[str, Any]] = {}
++        check_profile(toml_file)
++        config = toml.document()
+         if toml_file.is_file():
+             try:
+-                config = toml.loads(toml_file.read_text())
++                config = toml.loads(toml_file.read_text(encoding='utf-8'))
+             except Exception:
+-                _logger.exception('Failed to parse Xenia config TOML')
++                raise BatoceraException('Cannot read xenia-edge.config.toml, original kept') from None
+ 
+         guest_refresh = self.config.get_str('xenia_edge_guest_refresh_rate', '60hz')
+         vsync_enabled = self.config.get_bool('xenia_edge_vsync', True)
+@@ -93,7 +95,7 @@
+             os.environ.get('EMBERCADE_XENIA_EDGE_CACHE_ROOT') or xenia_cache
+         )
+ 
+-        config.update(
++        settings = dict(
+             APU={'apu': self.config.get_str('xenia_edge_apu', 'alsa')},
+             CPU={
+                 'break_on_unimplemented_instructions': False,
+@@ -130,12 +132,14 @@
+             GPU={
+                 'gpu': 'vulkan',
+                 'framerate_limit': self.config.get_int('xenia_edge_vsync_fps', 0),
+-                'texture_cache_memory_limit_hard': self.config.get_int('xenia_edge_limit_hard', 768),
+-                'texture_cache_memory_limit_render_to_texture': self.config.get_int(
+-                    'xenia_edge_limit_render_to_texture', 24
+-                ),
+-                'texture_cache_memory_limit_soft': self.config.get_int('xenia_edge_limit_soft', 384),
+-                'texture_cache_memory_limit_soft_lifetime': self.config.get_int('xenia_edge_limit_soft_lifetime', 30),
++                'Debug': {
++                    'texture_cache_memory_limit_hard': self.config.get_int('xenia_edge_limit_hard', 768),
++                    'texture_cache_memory_limit_render_to_texture': self.config.get_int(
++                        'xenia_edge_limit_render_to_texture', 24
++                    ),
++                    'texture_cache_memory_limit_soft': self.config.get_int('xenia_edge_limit_soft', 384),
++                    'texture_cache_memory_limit_soft_lifetime': self.config.get_int('xenia_edge_limit_soft_lifetime', 30),
++                },
+                 'render_target_path': self.config.get_str('xenia_edge_render_target_path', 'performance'),
+                 'occlusion_query': self.config.get_str('xenia_edge_occlusion_query', 'fast'),
+                 'precise_interpolation': self.config.get_bool('xenia_edge_precise_interpolation', True),
+@@ -146,7 +150,6 @@
+                 'guest_display_refresh_cap': guest_refresh != 'uncapped',
+             },
+             HID={
+-                'guide_button': False,
+                 'hid': 'sdl',
+                 'left_stick_deadzone_percentage': self.config.get_float('xenia_edge_deadzone_left', 0.0),
+                 'right_stick_deadzone_percentage': self.config.get_float('xenia_edge_deadzone_right', 0.0),
+@@ -162,6 +165,7 @@
+                 'mount_cache': self.config.get_bool('xenia_edge_cache', True),
+             },
+             UI={
++                'guide_button': False,
+                 'show_achievement_notification': self.config.get_bool('xenia_edge_achievement'),
+             },
+             Vulkan={
+@@ -172,10 +176,28 @@
+         log_file = Path(
+             os.environ.get('EMBERCADE_XENIA_EDGE_LOG', self.config_dir / 'xenia.log')
+         )
+-        config.setdefault('Logging', {})['log_file'] = str(log_file)
+-
+-        with toml_file.open('w') as f:
+-            toml.dump(config, f)
++        settings['Logging'] = {'log_file': str(log_file)}
++
++        # Keep user options, including unknown keys inside managed tables.
++        def update_table(table, values):
++            for key, value in values.items():
++                if isinstance(value, dict):
++                    section = table.setdefault(key, {})
++                    if not isinstance(section, dict):
++                        raise BatoceraException('Invalid table in xenia-edge.config.toml, original kept')
++                    update_table(section, value)
++                else:
++                    table[key] = value
++
++        update_table(config, settings)
++        # Remove only obsolete keys previously generated in the wrong sections.
++        for key in settings['GPU']['Debug']:
++            config['GPU'].pop(key, None)
++        config['HID'].pop('guide_button', None)
++
++        with atomic_profile(toml_file) as temporary:
++            temporary.write_text(toml.dumps(config), encoding='utf-8')
++            toml.loads(temporary.read_text(encoding='utf-8'))
+ 
+         # Embercade resolves a native executable or user-supplied AppImage
+         # before entering the pinned Batocera plugin.  Batocera retains its
+--- a/python-src/batocera-launch-rpcs3/batocera_launch_rpcs3/emulator.py
++++ b/python-src/batocera-launch-rpcs3/batocera_launch_rpcs3/emulator.py
+@@ -23,6 +23,7 @@
+ from batocera_common.yaml import safe_dump_yaml12, safe_load_yaml12
+ from batocera_launch import BatoceraException, Command, Emulator, HotkeysContext
+ from batocera_launch.paths import configure_emulator
++from batocera_launch.profile_files import atomic_profile, check_profile
+ 
+ from .controllers import generate_controllers_config
+ from .sfo import SFO
+@@ -351,6 +352,49 @@
+     return None
+ 
+ 
++def _profile_yaml(path: Path) -> dict[str, Any]:
++    check_profile(path)
++    if not path.is_file():
++        return {}
++    try:
++        data = safe_load_yaml12(path, dict[str, Any])
++    except Exception:
++        raise BatoceraException(f'Cannot read {path.name}, original kept') from None
++    if data is None and not path.read_text().strip():
++        return {}
++    if not isinstance(data, dict):
++        raise BatoceraException(f'Invalid {path.name}, original kept')
++    return data
++
++
++def _write_yaml(data: dict[str, Any], path: Path) -> None:
++    with atomic_profile(path) as temporary:
++        safe_dump_yaml12(data, temporary)
++        _profile_yaml(temporary)
++
++
++def _desktop_hdd0(config_dir: Path, current: Path) -> Path:
++    """Never migrate or delete a desktop save tree on launch."""
++    legacy = config_dir / 'dev_hdd0'
++    for path in (current, legacy):
++        if any(p.is_symlink() for p in (path, *path.parents)) or (path.exists() and not path.is_dir()):
++            raise BatoceraException('Unsafe RPCS3 dev_hdd0 location')
++    vfs = _profile_yaml(config_dir / 'vfs.yml')
++    if not legacy.exists() or not any(legacy.iterdir()):
++        return current
++    if not current.exists() or not any(current.iterdir()):
++        return legacy
++    # Both profiles have content. Honour an existing choice only inside these
++    # two Embercade locations. Never mount an arbitrary path from vfs.yml.
++    active = vfs.get('/dev_hdd0/')
++    if isinstance(active, str):
++        if active.rstrip('/') == '$(EmulatorDir)dev_hdd0' or Path(active) == legacy:
++            return legacy
++        if Path(active) == current:
++            return current
++    raise BatoceraException('Ambiguous RPCS3 save locations: check /dev_hdd0/ in vfs.yml before launch')
++
++
+ def _migrate_dev_hdd0(config_dir: Path, hdd0_dir: Path, /) -> None:
+     legacy_dev_hdd0 = config_dir / 'dev_hdd0'
+     if not legacy_dev_hdd0.exists():
+@@ -540,7 +584,10 @@
+ 
+     @cached_property
+     def hdd0_dir(self) -> Path:
+-        return self.saves_dir / 'rpcs3' / 'dev_hdd0'
++        current = self.saves_dir / 'rpcs3' / 'dev_hdd0'
++        if environ.get('EMBERCADE_DESKTOP') == '1':
++            return _desktop_hdd0(self.config_dir, current)
++        return current
+ 
+     @cached_property
+     def in_game_ratio(self) -> float:
+@@ -636,8 +683,9 @@
+                 'PID': slot_usb_config.get('PID', ''),
+             }
+ 
+-        safe_dump_yaml12(
++        _write_yaml(
+             {
++                **_profile_yaml(self.config_dir / 'vfs.yml'),
+                 '$(EmulatorDir)': '',
+                 '/dev_hdd0/': dev_hdd0,
+                 '/dev_hdd1/': dev_hdd1,
+@@ -664,7 +712,19 @@
+                 _merge_patch_config(self.config_dir / 'patch_config.yml', _TAIKO_PATCH_CONFIG)
+ 
+     async def configure(self) -> Command:
+-        _migrate_dev_hdd0(self.config_dir, self.hdd0_dir)
++        if environ.get('EMBERCADE_DESKTOP') != '1':
++            _migrate_dev_hdd0(self.config_dir, self.hdd0_dir)
++        config_file_path = self.config_dir / 'config.yml'
++        rpcs3_yml_config = _profile_yaml(config_file_path)
++        # Mount points moved to vfs.yml, but cache and directory preferences
++        # are still read from config.yml.
++        if 'VFS' in rpcs3_yml_config:
++            vfs = rpcs3_yml_config['VFS']
++            if not isinstance(vfs, dict):
++                raise BatoceraException('Invalid VFS settings in config.yml, original kept')
++            for key in list(vfs):
++                if isinstance(key, str) and key.startswith(('/', '$(')):
++                    del vfs[key]
+ 
+         self.hdd0_dir.mkdir(parents=True, exist_ok=True)
+         self.config_dir.mkdir(parents=True, exist_ok=True)
+@@ -679,8 +739,10 @@
+ 
+         # Generates CurrentSettings.ini with values to disable prompts on first run
+         current_settings = CaseSensitiveConfigParser(interpolation=None)
++        check_profile(current_settings_path)
+         if current_settings_path.exists():
+-            current_settings.read(current_settings_path)
++            with current_settings_path.open(encoding='utf-8') as configfile:
++                current_settings.read_file(configfile)
+ 
+         # Sets Gui Settings to close completely and disables some popups
+         if not current_settings.has_section('main_window'):
+@@ -690,19 +752,9 @@
+         current_settings.set('main_window', 'infoBoxEnabledInstallPUP', 'false')
+         current_settings.set('main_window', 'infoBoxEnabledWelcome', 'false')
+ 
+-        with current_settings_path.open('w') as configfile:
+-            current_settings.write(configfile)
+-
+-        config_file_path = self.config_dir / 'config.yml'
+-
+-        # Generate a default config if it doesn't exist otherwise just open the existing
+-        rpcs3_yml_config: dict[str, dict[str, Any]] = {}
+-        if config_file_path.is_file():
+-            rpcs3_yml_config = safe_load_yaml12(config_file_path, dict[str, dict[str, Any]]) or {}
+-
+-        # VFS is no longer stored in config.yml: RPCS3 reads it from a dedicated vfs.yml
+-        # file. Drop any stale VFS section that older versions may have written here.
+-        rpcs3_yml_config.pop('VFS', None)
++        with atomic_profile(current_settings_path) as temporary:
++            with temporary.open('w', encoding='utf-8') as configfile:
++                current_settings.write(configfile)
+ 
+         # Add Nodes if not in the file
+         if 'Core' not in rpcs3_yml_config:
+@@ -943,7 +995,7 @@
+         if 'Vulkan' in rpcs3_yml_config['Video']:
+             rpcs3_yml_config['Video']['Vulkan'].pop('Asynchronous Texture Streaming 2', None)
+ 
+-        safe_dump_yaml12(rpcs3_yml_config, config_file_path)
++        _write_yaml(rpcs3_yml_config, config_file_path)
+ 
+         if self.config.use_guns and self.guns:
+             # D-Pad mapping is face buttons of the PS Move △ =up ✕ =down □ =left ○ =right

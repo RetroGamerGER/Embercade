@@ -114,11 +114,47 @@ if os.environ.get('NO_QUIT') != '1':
         self.assertFalse(starter.managed_version(self.env))
         self.assertEqual(starter.managed_version(self.session()), __version__)
         self.assertFalse(starter.managed_version(dict(self.session(), APPIMAGE=str(self.source))))
+
+    def test_setup_protects_managed_updates_and_refuses_older_images(self):
+        prior = self.paths.receipt.read_bytes()
+        with self.assertRaisesRegex(starter.DesktopError, 'official AppImage'):
+            integrate(self.desktop_env, local_image=False)
+        with patch('embercade.desktop_integration.__version__', '1.0.2'):
+            with self.assertRaisesRegex(starter.DesktopError, 'newer'):
+                integrate(self.desktop_env)
+        with patch('embercade.desktop_integration.__version__', NEW):
+            with self.assertRaisesRegex(starter.DesktopError, 'running wizard'):
+                integrate(self.desktop_env)
         self.pub.unlink()
-        self.assertEqual(integrate(self.desktop_env)['launcher'], str(self.paths.image))
-        self.assertIsNone(starter.managed_launcher(self.env))
+        with self.assertRaisesRegex(starter.DesktopError, 'official AppImage'):
+            integrate(self.desktop_env)
+        self.assertEqual(self.paths.receipt.read_bytes(), prior)
+        self.assertEqual(starter.managed_launcher(self.env), self.launcher)
+
+    def test_setup_respects_a_running_emulator_session(self):
+        profile = self.paths.state_root / 'emulator-sessions/xemu'
+        profile.mkdir(parents=True)
+        with starter._lock(profile, directory=True):
+            with self.assertRaisesRegex(starter.DesktopError, 'Close Embercade'):
+                integrate(self.desktop_env)
+        self.assertEqual(integrate(self.desktop_env)['image_status'], 'current')
 
     def test_startup_installs_before_run_and_manual_rollback_rejects_problematic_release(self):
+        from embercade.steam import update_shortcut
+
+        integrate(self.desktop_env, shortcut=True)
+        shortcut = self.paths.home / 'Schreibtisch/embercade.desktop'
+        steam_file = self.paths.home / '.local/share/Steam/userdata/456/config/shortcuts.vdf'
+        steam_file.parent.mkdir(parents=True)
+        steam_file.write_bytes(update_shortcut(None, self.launcher, self.paths.icon)[0])
+        self.assertIn(f'Exec="{self.launcher}"', shortcut.read_text())
+        self.assertIn(f'"{self.launcher}"'.encode(), steam_file.read_bytes())
+
+        def shortcuts():
+            return [(path.read_bytes(), path.stat().st_mtime_ns)
+                    for path in (self.paths.desktop_entry, shortcut, steam_file, self.launcher)]
+
+        before = shortcuts()
         self.plan('startup')
         self.assertEqual(self.launch('--version').returncode, 0)
         self.assertEqual(starter.planned_action(self.env), 'startup')
@@ -129,6 +165,7 @@ if os.environ.get('NO_QUIT') != '1':
         self.assertEqual(starter._hash(self.paths.previous), starter._hash(self.source))
         self.assertEqual(starter._hash(self.paths.image), self.digest)
         self.assertNotIn('trial', self.paths.registered()['updates'])
+        self.assertEqual(shortcuts(), before)
         self.plan('rollback')
         self.assertEqual(self.launch().returncode, 0)
         self.assertEqual(self.events()[-1], [__version__, 'rollback', starter.IMAGE])
@@ -136,6 +173,7 @@ if os.environ.get('NO_QUIT') != '1':
         self.assertFalse(self.paths.previous.exists())
         self.assertEqual(starter.rejected_version(self.env), NEW)
         self.assertEqual(starter._hash(self.paths.image), starter._hash(self.source))
+        self.assertEqual(shortcuts(), before)
 
     def test_exit_requires_both_success_and_a_normal_quit(self):
         self.plan('exit')

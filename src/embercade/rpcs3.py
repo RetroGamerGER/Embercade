@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 
 from embercade.paths import EmbercadePaths
 
@@ -48,15 +50,38 @@ def _configured_path(
     return Path(value).expanduser().absolute()
 
 
+FIRMWARE_COMPONENTS = ("dev_flash", "dev_flash2", "dev_flash3")
+
+
 def firmware_version(root: Path) -> str | None:
+    """Only a complete firmware tree can be installed or imported."""
+    for name in FIRMWARE_COMPONENTS:
+        component = root / name
+        if component.is_symlink() or not component.is_dir() or not os.access(component, os.R_OK | os.X_OK):
+            return None
     version_file = root / "dev_flash" / "vsh" / "etc" / "version.txt"
+    if not version_file.is_file() or any(
+        p.is_symlink() for p in (version_file, version_file.parent, version_file.parent.parent)
+    ):
+        return None
     try:
         for line in version_file.read_text(encoding="utf-8").splitlines():
             if match := re.match(r"^release:([^:]+):", line):
                 return match.group(1)
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     return None
+
+
+def firmware_conflict(root: Path) -> str | None:
+    """Identify remnants without deleting an existing profile or reusing its files."""
+    if any(p.is_symlink() for p in (root, *root.parents)):
+        return "rpcs3"
+    if firmware_version(root):
+        return None
+    names = (*FIRMWARE_COMPONENTS, *(f".{name}.embercade-new" for name in FIRMWARE_COMPONENTS),
+             "embercade-firmware.json")
+    return next((name for name in names if os.path.lexists(root / name)), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +97,8 @@ def inspect_rpcs3_firmware(
     environment: Mapping[str, str],
 ) -> Rpcs3FirmwareStatus:
     isolated = paths.emulator_configs / "rpcs3"
+    if conflict := firmware_conflict(isolated):
+        return Rpcs3FirmwareStatus(False, None, f"Incomplete isolated RPCS3 profile: {conflict}")
     if version := firmware_version(isolated):
         return Rpcs3FirmwareStatus(True, version, f"installed in {isolated}")
     source = _firmware_source(paths, config, environment)
@@ -88,10 +115,17 @@ def inspect_rpcs3_firmware(
 
 def _firmware_source(paths: EmbercadePaths, config: Mapping[str, Any],
                      environment: Mapping[str, str]) -> Path | None:
+    isolated = paths.emulator_configs / "rpcs3"
+    # The launcher exposes a configured external profile at this read-only
+    # mount point only until the isolated copy is installed.
+    if environment.get("EMBERCADE_PREFIX") == "/app":
+        if environment.get("EMBERCADE_RPCS3_FIRMWARE_SOURCE") == "/host-rpcs3-profile":
+            return Path("/host-rpcs3-profile")
+        if firmware_version(isolated) is not None:
+            return isolated
     source = _configured_path(config, "firmware_source", environment, "EMBERCADE_RPCS3_FIRMWARE_SOURCE")
     if source is not None:
         return source
-    isolated = paths.emulator_configs / "rpcs3"
     if firmware_version(isolated) is not None:
         return isolated
     home = Path(environment.get("HOME", str(Path.home()))).expanduser().absolute()
@@ -184,57 +218,88 @@ def resolve_rpcs3_runtime(
     return Rpcs3Runtime(config_dir, source, source_version, icons)
 
 
+def _reject_firmware_links(directory: str, names: list[str]) -> list[str]:
+    if any((Path(directory) / name).is_symlink() for name in names):
+        raise Rpcs3RuntimeError("Cannot import linked firmware files")
+    return []
+
+
+def activate_firmware(source: Path, target: Path, version: str, *, record_source: bool) -> None:
+    """Copy under ps3.lock, publishing the version marker last.
+
+    Both installers stage beside the target, so activation can use rename even
+    when the source is on another disk. Never remove a pre-existing component.
+    """
+    if firmware_conflict(target) or firmware_version(target):
+        raise Rpcs3RuntimeError("Existing isolated firmware requires inspection; nothing overwritten")
+    if firmware_version(source) != version:
+        raise Rpcs3RuntimeError("Incomplete or changed RPCS3 firmware source")
+    for name in FIRMWARE_COMPONENTS:
+        if target.resolve().is_relative_to((source / name).resolve()):
+            raise Rpcs3RuntimeError("RPCS3 firmware target overlaps its source")
+    with tempfile.TemporaryDirectory(prefix=".firmware-", dir=target) as staging:
+        staged = Path(staging)
+        for name in FIRMWARE_COMPONENTS:
+            shutil.copytree(source / name, staged / name, ignore=_reject_firmware_links)
+        if firmware_version(staged) != version:
+            raise Rpcs3RuntimeError("Incomplete staged RPCS3 firmware")
+        names = ["dev_flash2", "dev_flash3"]
+        if record_source:
+            marker = "embercade-firmware.json"
+            (staged / marker).write_text(
+                json.dumps({"source": str(source), "version": version, "components": FIRMWARE_COMPONENTS},
+                           indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            names.append(marker)
+        names.append("dev_flash")
+        activated = []
+        try:
+            for name in names:
+                destination = target / name
+                if os.path.lexists(destination):
+                    raise Rpcs3RuntimeError("Firmware target changed during installation")
+                item = staged / name
+                identity = item.stat()
+                item.rename(destination)
+                activated.append((destination, identity))
+        except BaseException:
+            for destination, identity in reversed(activated):
+                if os.path.samestat(destination.lstat(), identity):
+                    destination.rename(staged / destination.name)
+            raise
+
+
 def prepare_rpcs3_firmware(
     paths: EmbercadePaths,
     config: Mapping[str, Any],
     environment: Mapping[str, str],
 ) -> Rpcs3Runtime:
-    runtime = resolve_rpcs3_runtime(
-        paths,
-        config,
-        environment,
-        require_isolated_firmware=False,
-    )
-    runtime.config_dir.mkdir(parents=True, exist_ok=True)
-
-    current_version = firmware_version(runtime.config_dir)
-    if current_version is not None and current_version != runtime.firmware_version:
-        raise Rpcs3RuntimeError(
-            f"Isolated RPCS3 firmware {current_version} differs from source "
-            f"{runtime.firmware_version}; refusing to overwrite it"
-        )
-
-    if current_version is None:
-        for name in ("dev_flash", "dev_flash2", "dev_flash3"):
-            source = runtime.firmware_source / name
-            if not source.is_dir():
-                raise Rpcs3RuntimeError(f"RPCS3 firmware component is missing: {source}")
-            target = runtime.config_dir / name
-            if target.exists():
-                raise Rpcs3RuntimeError(
-                    f"Incomplete isolated RPCS3 firmware target already exists: {target}"
-                )
-            temporary = runtime.config_dir / f".{name}.embercade-new"
-            if temporary.exists():
-                raise Rpcs3RuntimeError(f"Stale RPCS3 firmware staging path exists: {temporary}")
-            shutil.copytree(source, temporary, copy_function=shutil.copy2)
-            temporary.replace(target)
-
-    if runtime.firmware_source == runtime.config_dir:
+    paths.validate_application_boundary(environment)
+    runtime = resolve_rpcs3_runtime(paths, config, environment, require_isolated_firmware=False)
+    directory = runtime.config_dir
+    if conflict := firmware_conflict(directory):
+        raise Rpcs3RuntimeError(f"Incomplete isolated RPCS3 profile: {conflict}; nothing overwritten")
+    current_version = firmware_version(directory)
+    if current_version is not None:
+        if current_version != runtime.firmware_version:
+            raise Rpcs3RuntimeError(
+                f"Isolated RPCS3 firmware {current_version} differs from source "
+                f"{runtime.firmware_version}; refusing to overwrite it"
+            )
         return runtime
 
-    marker = runtime.config_dir / "embercade-firmware.json"
-    marker.write_text(
-        json.dumps(
-            {
-                "source": str(runtime.firmware_source),
-                "version": runtime.firmware_version,
-                "components": ["dev_flash", "dev_flash2", "dev_flash3"],
-            },
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    lock_dir = paths.state / "installer"
+    if any(p.is_symlink() for p in (lock_dir, *lock_dir.parents)):
+        raise Rpcs3RuntimeError("Unsafe firmware lock directory")
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = os.open(lock_dir / "ps3.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise Rpcs3RuntimeError("RPCS3 firmware installation in progress") from exc
+        activate_firmware(runtime.firmware_source, directory, runtime.firmware_version, record_source=True)
+    finally:
+        os.close(lock)
     return resolve_rpcs3_runtime(paths, config, environment)

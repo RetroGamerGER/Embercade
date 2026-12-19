@@ -74,6 +74,28 @@ def _staging_paths(target: Path, transaction: str) -> tuple[Path, Path]:
     return temporary, temporary.with_name(temporary.name + '.previous')
 
 
+def _classic_handoff(paths, migration):
+    """Validate the saved owner of the two files shared with the classic installer."""
+    identifier = migration.get('id') if isinstance(migration, dict) else None
+    if not isinstance(identifier, str) or not re.fullmatch('[a-f0-9]{32}', identifier):
+        raise DesktopError('Invalid starter migration')
+    saved = paths.state_root / 'starter-migrations' / identifier / 'install-manifest.json'
+    original = paths.state_root / 'install-manifest.json'
+    _safe(saved)
+    _safe(original)
+    expected = migration.get('classic_sha256')
+    if _hash(saved) != expected or (original.exists() and _hash(original) != expected):
+        raise DesktopError('The previous installation could not be verified')
+    data = json.loads(saved.read_bytes())
+    if (not isinstance(data, dict) or data.get('format') != 1
+            or data.get('desktop_entry') != str(paths.desktop_entry)):
+        raise DesktopError('The previous installation could not be verified')
+    owned = {str(paths.desktop_entry): data.get('desktop_entry_sha256')}
+    if data.get('icon_path') == str(paths.icon):
+        owned[str(paths.icon)] = data.get('icon_sha256')
+    return original, owned
+
+
 def _finish(paths, state: Path, journal: Path, *, resume=False) -> None:
     """Resolve a pending transaction under desktop.lock, including after process death."""
     _safe(journal)
@@ -89,6 +111,11 @@ def _finish(paths, state: Path, journal: Path, *, resume=False) -> None:
     consumed = pending.pop('consumed', None)
     prior = _manifest(state)
     committed = prior.get('transaction') == token
+    retire = pending.pop('retire_classic', False)
+    previous_files = prior['files']
+    if retire:
+        original, owned = _classic_handoff(paths, pending.get('migration'))
+        previous_files = {**owned, **previous_files}
     folder = paths.data_root / 'application'
     allowed = {paths.icon, paths.desktop_entry, folder / IMAGE, folder / STARTER,
                folder / PREVIOUS, folder / KEY}
@@ -101,7 +128,7 @@ def _finish(paths, state: Path, journal: Path, *, resume=False) -> None:
         if (not isinstance(change, dict) or change.get('mode') not in (0o644, 0o755)
                 or change.get('after') != pending['files'].get(name) or 'before' not in change
                 or (not committed and change['before'] is not None
-                    and prior['files'].get(name) != change['before'])):
+                    and previous_files.get(name) != change['before'])):
             raise DesktopError('Pending desktop integration does not match the installation')
 
     # Files are published in journal order, with the local image last.
@@ -136,6 +163,11 @@ def _finish(paths, state: Path, journal: Path, *, resume=False) -> None:
         backup.unlink(missing_ok=True)
         if target.parent.is_dir():
             _sync_directory(target.parent)
+    if committed and retire:
+        # A registered starter must never compete with the classic installer.
+        # The hash-verified backup remains available even after a power loss.
+        original.unlink(missing_ok=True)
+        _sync_directory(paths.state_root)
     if committed and consumed in (NEXT, PREVIOUS):
         # A crash can land between publishing the image and discarding the
         # staging name. In particular never leave the active file aliased to a
@@ -190,15 +222,21 @@ def _is_shortcut(target: Path, home: Path) -> bool:
             and target.is_relative_to(home) and '..' not in target.parts)
 
 
-def _commit(paths, targets, launcher, prior, *, updates=None, verified=None):
+def _commit(paths, targets, launcher, prior, *, updates=None, verified=None, legacy_image=None,
+            migration=None):
     state = paths.state_root / 'desktop-integration.json'
     journal = paths.state_root / 'desktop-integration.pending'
     files = dict(prior['files'])
+    retire = migration is not None and 'classic_sha256' in migration
+    if retire:
+        _, owned = _classic_handoff(paths, migration)
+        files = {**owned, **files}
     changes = {}
     for target, source in targets.items():
         _safe(target)
         current = _hash(target) if target.exists() else None
         expected = hashlib.sha256(source).hexdigest() if isinstance(source, bytes) else _hash(source)
+        previous = files.get(str(target))
         files[str(target)] = expected
         expected_digest = (verified or {}).get(target)
         if expected_digest is not None and expected_digest != expected:
@@ -206,19 +244,25 @@ def _commit(paths, targets, launcher, prior, *, updates=None, verified=None):
         executable = target == launcher or target.suffix in ('.desktop', '.AppImage')
         if current == expected and (not executable or os.access(target, os.X_OK)):
             continue
-        if current is not None and prior['files'].get(str(target)) != current:
+        if current is not None and previous != current:
             raise DesktopError('An integration file already exists and is not managed or has changed; nothing overwritten')
         changes[str(target)] = dict(before=current, after=expected, mode=0o755 if executable else 0o644)
 
-    if (changes or files != prior['files'] or prior.get('launcher') != str(launcher)
-            or prior.get('updates') != updates):
+    if (migration is not None or changes or files != prior['files'] or prior.get('launcher') != str(launcher)
+            or prior.get('updates') != updates or prior.get('legacy_image') != legacy_image):
         token = uuid.uuid4().hex
         for name in changes:
             Path(name).parent.mkdir(parents=True, exist_ok=True)
         receipt = dict(format=1, files=files, launcher=str(launcher), transaction=token)
         if updates is not None:
             receipt['updates'] = updates
+        if legacy_image is not None:
+            receipt['legacy_image'] = legacy_image
+        if migration is not None or 'migration' in prior:
+            receipt['migration'] = migration if migration is not None else prior['migration']
         pending = dict(receipt, changes=changes)
+        if retire:
+            pending['retire_classic'] = True
         if verified:
             consumed = targets[paths.image]
             pending['consumed'] = consumed.name
@@ -548,6 +592,15 @@ def _activate(paths, receipt, plan):
     _sync_directory(paths.state_root)
 
 
+def _lock_emulators(paths, locks):
+    directory = paths.state_root/'emulator-sessions'
+    _safe(directory)
+    if directory.is_dir():
+        for profile in sorted(directory.iterdir()):
+            if profile.is_dir():
+                locks.enter_context(_lock(profile, directory=True))
+
+
 def _transition(paths, event, transaction=None):
     """Never wait for or interrupt a running game or another frontend."""
     with ExitStack() as locks:
@@ -566,12 +619,7 @@ def _transition(paths, event, transaction=None):
             wanted = {'startup'} if event == 'startup' else {'exit', 'restart', 'rollback'}
             if plan.get('transaction') != receipt['transaction'] or plan.get('action') not in wanted:
                 return
-        directory = paths.state_root/'emulator-sessions'
-        _safe(directory)
-        if directory.is_dir():
-            for profile in sorted(directory.iterdir()):
-                if profile.is_dir():
-                    locks.enter_context(_lock(profile, directory=True))
+        _lock_emulators(paths, locks)
         try:
             _activate(paths, paths.registered(verify=True), plan)
         except (OSError, ValueError, KeyError):

@@ -112,7 +112,11 @@ for path in "${required[@]}"; do
   fi
 done
 
-if [[ ! -f "$batocera_source/.embercade-source-commit" ]] || \
+catalog_patch="$project_root/patches/batocera-catalog/0001-embercade-catalog-corrections.patch"
+catalog_checksum="$(sha256sum < "$catalog_patch")"
+if [[ ! -f "$batocera_source/.embercade-catalog-checksum" ]] || \
+   [[ "$(<"$batocera_source/.embercade-catalog-checksum")" != "$catalog_checksum" ]] || \
+   [[ ! -f "$batocera_source/.embercade-source-commit" ]] || \
    [[ "$(<"$batocera_source/.embercade-source-commit")" != "$batocera_commit" ]] || \
    [[ ! -f "$batocera_source/package/batocera/emulators/retroarch/libretro/libretro-opera/opera.libretro.core.yml" ]] || \
    [[ ! -f "$batocera_source/package/batocera/emulators/dolphin-emu/dolphin.emulator.yml" ]] || \
@@ -194,6 +198,8 @@ if [[ ! -f "$batocera_source/.embercade-source-commit" ]] || \
     package/batocera/emulators/cemu-common/cemu.emulator.yml \
     package/batocera/emulators/xenia-edge/xenia-edge.emulator.yml \
     | tar -x -C "$batocera_source"
+  patch --directory "$batocera_source" --strip=1 --forward --fuzz=0 < "$catalog_patch"
+  printf '%s\n' "$catalog_checksum" > "$batocera_source/.embercade-catalog-checksum"
   printf '%s\n' "$batocera_commit" > "$batocera_source/.embercade-source-commit"
 fi
 

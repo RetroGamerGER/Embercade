@@ -200,7 +200,8 @@ class ProviderRunnerTests(unittest.TestCase):
 
     def test_host_watcher_exits_only_its_provider_group_on_select_start(self) -> None:
         probe = Mock(info=Mock(vendor=0x28DE, product=0x11FF))
-        device = Mock(fd=12)
+        device = Mock(fd=12, info=probe.info)
+        device.active_keys.return_value = ()
         device.read.return_value = (
             Mock(type=1, code=314, value=1),
             Mock(type=1, code=315, value=1),
@@ -215,14 +216,12 @@ class ProviderRunnerTests(unittest.TestCase):
         exit_requested = Event()
 
         with (
-            patch(
-                "embercade.provider_runner.select.select",
-                return_value=([12], [], []),
-            ),
+            patch("embercade.controller_exit.select.poll") as poll,
             patch(
                 "embercade.provider_runner._terminate_provider_process_group"
             ) as terminate,
         ):
+            poll.return_value.poll.return_value = [(12, 1)]
             _watch_steam_exit_chord(
                 {"SteamAppId": "4059814080"},
                 process,
@@ -235,6 +234,18 @@ class ProviderRunnerTests(unittest.TestCase):
         terminate.assert_called_once_with(process)
         probe.close.assert_called_once_with()
         device.close.assert_called_once_with()
+
+    def test_provider_ignores_ambiguous_steam_pads(self):
+        probes = [Mock(info=Mock(vendor=0x28DE, product=0x11FF)) for _ in range(2)]
+        evdev = Mock()
+        evdev.list_devices.return_value = ("/dev/input/event25", "/dev/input/event26")
+        evdev.InputDevice.side_effect = probes
+        requested = Event()
+        _watch_steam_exit_chord({"SteamAppId": "123"}, Mock(), Event(), requested, evdev=evdev)
+        self.assertFalse(requested.is_set())
+        self.assertEqual(evdev.InputDevice.call_count, 2)
+        for probe in probes:
+            probe.close.assert_called_once_with()
 
     def test_production_sandbox_paths_translate_only_through_whitelist(self) -> None:
         environment = {

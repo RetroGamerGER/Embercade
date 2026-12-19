@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 import zipfile
 
 from embercade.batocera_config import CheckChoice, check_choices
@@ -70,6 +71,55 @@ class SystemCheckTests(unittest.TestCase):
         for n in range(len(cases)):
             self.assertEqual(worst_state(reversed(cases[:n + 1])), cases[n].state)
         self.assertEqual(worst_state([]), "unknown")
+
+    @unittest.skipUnless(ProjectRuntime(PROJECT).python.is_file(), "Prepared pinned runtime required")
+    def test_partial_settings_do_not_break_batched_choices_or_get_replaced(self):
+        settings = self.paths.emulationstation_config / "es_settings.cfg"
+        requests = [(s, Path("probe")) for s in ("nes", "snes", "wii", "ps2", "ps3", "xbox")]
+        for content, bad in [
+                (None, False), ("<config/>", False), ("<config>", True),
+                ('<config><string name="UIMode"/></config>', True),
+                ('<config><string name="UIMode" value="Kid"/><bool/></config>', True),
+                ('<string name="Name" value=""/><bool name="Enabled" value="true"/>', False)]:
+            with self.subTest(content=content):
+                settings.unlink(missing_ok=True)
+                if content is not None:
+                    settings.write_text(content)
+                rows = check_choices(requests, self.paths, ProjectRuntime(PROJECT), self.env)
+                self.assertEqual(sum(r is not None for r in rows), len(requests))
+                checks = self.check("de").general()
+                self.assertEqual(any(c.label == "Oberflächeneinstellungen" and c.state == "info"
+                                     for c in checks), bad)
+                self.assertEqual(settings.read_text() if settings.exists() else None, content)
+
+    def test_7z_warning_only_for_the_affected_game_and_core(self):
+        for core, suffix, bad in (("mame078plus", ".7Z", True), ("mame078plus", ".zip", False),
+                                  ("fbneo", ".7z", False)):
+            self.choices.side_effect = lambda *a: [CheckChoice("libretro", core)]
+            rom = self.roms / ("Game" + suffix)
+            rom.touch()
+            check = self.check()
+            self.assertEqual(any(c.label == "Game format" and c.state == "bad"
+                                 for c in check.system("mame", rom)), bad)
+            self.assertFalse(any(c.label == "Game format" for c in check.system("mame")))
+
+    @unittest.skipUnless((PROJECT / ".work/system-catalog/output/es_systems.cfg").is_file(),
+                         "Prepared system catalog required")
+    def test_pinned_catalog_includes_only_targeted_corrections(self):
+        catalog = PROJECT / ".work/system-catalog/output"
+        systems = ET.parse(catalog / "es_systems.cfg")
+        msx = systems.find(".//system[name='msxturbor']")
+        self.assertEqual(msx.findtext("platform"), "msx2turbor")
+        mame = [node for node in systems.iter("core") if node.text == "mame078plus"]
+        self.assertTrue(mame)
+        self.assertTrue(all(node.get("incompatible_extensions") == ".7z" for node in mame))
+        features = ET.parse(catalog / "es_features.cfg")
+        choice = features.find(".//emulator[@name='xenia-edge']//choice[@name='2304MB']")
+        self.assertEqual(choice.get("value"), "2304")
+        self.args["catalog_root"] = catalog
+        rule = next(r for r in self.check()._requirements["psx"] if r.relative_path == "scph1001.bin")
+        self.assertEqual(rule.accepted_md5, ("dc2b9bf8da62ec93e868cfd29f0d067d",
+                                             "924e392ed05558ffdb115408c263dccf"))
 
     def test_general_reads_but_never_creates_folders_or_prepares_profiles(self):
         self.paths.saves.parent.mkdir(parents=True)
@@ -320,6 +370,9 @@ class SystemCheckTests(unittest.TestCase):
         self.assertFalse(destination.exists())
         (destination / version).parent.mkdir(parents=True)
         (destination / version).write_text("release:04.9000:fake")
+        self.assertEqual(worst_state(self.check().system("ps3")), "bad")
+        (destination / "dev_flash2").mkdir()
+        (destination / "dev_flash3").mkdir()
         self.assertEqual(worst_state(self.check().system("ps3")), "good")
         (destination / version).write_text("release:04.8000:fake")
         self.assertEqual(worst_state(self.check().system("ps3")), "bad")

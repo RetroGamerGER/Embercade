@@ -6,15 +6,15 @@ from pathlib import Path
 from threading import Event, Thread
 from typing import Callable, Mapping, Sequence
 import ctypes
-from importlib import import_module
 import os
-import select
 import signal
 import shlex
 import shutil
 import subprocess
 import sys
 import time
+
+from embercade.controller_exit import watch_forwarded_exit
 
 
 class ProviderRunnerError(RuntimeError):
@@ -51,8 +51,6 @@ _FORWARDED_ENVIRONMENT = (
     "XAUTHORITY",
     "XDG_SESSION_TYPE",
 )
-
-_STEAM_VIRTUAL_GAMEPAD = (0x28DE, 0x11FF)
 
 
 class _XClassHint(ctypes.Structure):
@@ -236,49 +234,6 @@ def tag_xenia_windows_once(
     )
 
 
-def _load_host_evdev() -> object:
-    try:
-        return import_module("evdev")
-    except ImportError as direct_error:
-        host_packages = (
-            Path(sys.base_prefix)
-            / "lib"
-            / f"python{sys.version_info.major}.{sys.version_info.minor}"
-            / "site-packages"
-        )
-        if not host_packages.is_dir():
-            raise direct_error
-        value = str(host_packages)
-        sys.path.insert(0, value)
-        try:
-            return import_module("evdev")
-        except ImportError as host_error:
-            raise direct_error from host_error
-        finally:
-            if sys.path[:1] == [value]:
-                del sys.path[0]
-
-
-def _steam_virtual_gamepad_paths(
-    evdev: object,
-    environment: Mapping[str, str],
-) -> tuple[Path, ...]:
-    if not environment.get("SteamAppId"):
-        return ()
-    result: list[Path] = []
-    for candidate in evdev.list_devices():
-        try:
-            device = evdev.InputDevice(candidate)
-        except OSError:
-            continue
-        try:
-            if (device.info.vendor, device.info.product) == _STEAM_VIRTUAL_GAMEPAD:
-                result.append(Path(candidate))
-        finally:
-            device.close()
-    return tuple(result)
-
-
 def _terminate_provider_process_group(process: subprocess.Popen[object]) -> None:
     """Stop only this provider's process group, escalating after a short grace."""
     try:
@@ -310,48 +265,15 @@ def _watch_steam_exit_chord(
     evdev: object | None = None,
 ) -> None:
     """Watch Steam's forwarded gamepad at the host/provider boundary."""
+    def request_exit() -> None:
+        exit_requested.set()
+        _terminate_provider_process_group(process)
+
     try:
-        evdev = _load_host_evdev() if evdev is None else evdev
-        devices = [
-            evdev.InputDevice(str(path))
-            for path in _steam_virtual_gamepad_paths(evdev, environment)
-        ]
+        watch_forwarded_exit(environment, stop, request_exit, evdev)
     except (ImportError, OSError) as error:
-        print(f"Cannot start the Xenia exit watcher: {error}", file=sys.stderr)
-        return
-    if not devices:
-        return
-    ecodes = evdev.ecodes
-    exit_button = (
-        ecodes.BTN_MODE
-        if environment.get("EMBERCADE_EXIT_HOTKEY") == "guide-start"
-        else ecodes.BTN_SELECT
-    )
-    held = {device.fd: set() for device in devices}
-    devices_by_fd = {device.fd: device for device in devices}
-    try:
-        while not stop.is_set():
-            readable, _, _ = select.select(tuple(devices_by_fd), (), (), 0.05)
-            for fd in readable:
-                for event in devices_by_fd[fd].read():
-                    if event.type != ecodes.EV_KEY or event.code not in {
-                        exit_button,
-                        ecodes.BTN_START,
-                    }:
-                        continue
-                    if event.value:
-                        held[fd].add(event.code)
-                    else:
-                        held[fd].discard(event.code)
-                    if exit_button in held[fd] and ecodes.BTN_START in held[fd]:
-                        exit_requested.set()
-                        _terminate_provider_process_group(process)
-                        return
-    except OSError as error:
         print(f"Xenia exit watcher input failed: {error}", file=sys.stderr)
-    finally:
-        for device in devices:
-            device.close()
+
 
 _SANDBOX_PATH_MAPPINGS = (
     (Path("/userdata/system/xdg/config/embercade"), "EMBERCADE_HOST_CONFIG_ROOT"),

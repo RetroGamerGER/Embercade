@@ -1,0 +1,29 @@
+diff --git a/package/batocera/emulationstation/batocera-es-system/es_systems.yml b/package/batocera/emulationstation/batocera-es-system/es_systems.yml
+--- a/package/batocera/emulationstation/batocera-es-system/es_systems.yml
++++ b/package/batocera/emulationstation/batocera-es-system/es_systems.yml
+@@ -1370,5 +1370,5 @@
+   release: 1990
+   hardware: computer
+-  platform: msxturbor
++  platform: msx2turbor
+ 
+ mz2000:
+diff --git a/package/batocera/emulators/retroarch/libretro/libretro-mame2003-plus/mame078plus.libretro.core.yml b/package/batocera/emulators/retroarch/libretro/libretro-mame2003-plus/mame078plus.libretro.core.yml
+--- a/package/batocera/emulators/retroarch/libretro/libretro-mame2003-plus/mame078plus.libretro.core.yml
++++ b/package/batocera/emulators/retroarch/libretro/libretro-mame2003-plus/mame078plus.libretro.core.yml
+@@ -52,5 +52,4 @@
+ file_extensions:
+   - zip
+-  - 7z
+ systems:
+   - mame
+diff --git a/package/batocera/emulators/xenia-edge/xenia-edge.emulator.yml b/package/batocera/emulators/xenia-edge/xenia-edge.emulator.yml
+--- a/package/batocera/emulators/xenia-edge/xenia-edge.emulator.yml
++++ b/package/batocera/emulators/xenia-edge/xenia-edge.emulator.yml
+@@ -338,5 +338,5 @@
+       768MB (Default): 768
+       1536MB: 1536
+-      2304MB: 2034
++      2304MB: 2304
+       3072MB: 3072
+       3840MB: 3840

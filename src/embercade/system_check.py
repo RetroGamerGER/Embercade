@@ -17,9 +17,10 @@ from pathlib import Path
 import re
 import subprocess
 from typing import NamedTuple
+import xml.etree.ElementTree as ET
 
 from embercade import pcsx2, rpcs3, xemu
-from embercade.batocera_config import CheckChoice, check_choices
+from embercade.batocera_config import CheckChoice, check_choices, check_ps3_storage
 from embercade.bios_inventory import (
     BATOCERA_COMMIT, MATCHED_STATUSES, OPERA_BIOS_HASHES, BiosInventoryError,
     BiosRequirement, RequirementEvaluator, inspect_opera_bios, scan_bios_root,
@@ -52,6 +53,30 @@ class Check(NamedTuple):
 
 def worst_state(checks: Iterable[Check]) -> str:
     return max((c.state for c in checks), key=("good", "info", "unknown", "bad").index, default="unknown")
+
+
+def _settings_readable(path: Path) -> bool:
+    """Mirror the frontend's read-only fallback, including legacy sibling nodes."""
+    try:
+        if not path.is_file():
+            return not path.exists() and not path.is_symlink()
+        data = path.read_bytes()
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError:
+            # EmulationStation historically wrote XML fragments without a wrapper.
+            fragment = re.sub(rb"^\s*<\?xml\s+.*?\?>", b"", data, count=1)
+            root = ET.fromstring(b"<legacy>" + fragment + b"</legacy>")
+            if not len(root):
+                return False
+        else:
+            if root.tag != "config":
+                root = (root,)
+        return all(node.tag in {"string", "bool", "float", "int"} and node.get("name")
+                   and "value" in node.attrib and not len(node) and not (node.text or "").strip()
+                   for node in root)
+    except (OSError, ET.ParseError, ValueError, LookupError):
+        return False
 
 
 def _writable(path: Path) -> bool:
@@ -111,6 +136,11 @@ class SystemCheck:
     def general(self) -> tuple[Check, ...]:
         tr = self.tr
         result = []
+        if not _settings_readable(self.paths.emulationstation_config / "es_settings.cfg"):
+            result.append(Check("info", tr("Frontend settings", "Oberflächeneinstellungen"),
+                                tr("Cannot save changes", "Änderungen werden nicht gespeichert"),
+                                tr("Back up and repair es_settings.cfg, then restart Embercade.",
+                                   "Sichere und repariere es_settings.cfg und starte Embercade neu.")))
         for root, name in zip(self.paths.validate_collection_roots(), (
             tr("Games folder", "Spieleordner"), tr("BIOS folder", "BIOS-Ordner"),
         )):
@@ -217,6 +247,12 @@ class SystemCheck:
                                         tr("Check the emulator and core selection.",
                                            "Prüfe die Auswahl von Emulator und Core."), "emulator"))
                     continue
+                if (rom is not None and choice.emulator == "libretro"
+                        and choice.core == "mame078plus" and rom.suffix.lower() == ".7z"):
+                    result.append(Check("bad", tr("Game format", "Spielformat"),
+                                        tr("MAME 2003-Plus requires ZIP", "MAME 2003-Plus benötigt ZIP"),
+                                        tr("Select a compatible core or use a matching ZIP set.",
+                                           "Wähle einen passenden Core oder ein passendes ZIP-Set."), "emulator"))
                 route = self._route(system_id, choice)
                 if not index:
                     result.extend(route)
@@ -236,6 +272,8 @@ class SystemCheck:
             result.extend(self._ps2())
         elif system_id == "ps3":
             result.append(self._ps3())
+            if storage := self._ps3_saves():
+                result.append(storage)
         return tuple(result)
 
     @cached_property
@@ -455,7 +493,7 @@ class SystemCheck:
         if status == "HASH_MISMATCH":
             # Other dumps may be usable. The strict Opera rule is handled above.
             return Check("info", label, tr("Checksum differs", "Prüfsumme abweichend"),
-                         f"{hint} · MD5 {rule.expected_md5}", "bios")
+                         f"{hint} · MD5 {' / '.join(rule.accepted_md5)}", "bios")
         if status == "UNKNOWN":
             return Check("unknown", label, tr("Could not verify file", "Datei nicht prüfbar"), hint, "bios")
         if status in ("WRONG_LOCATION", "CASE_MISMATCH"):
@@ -488,7 +526,7 @@ class SystemCheck:
                 digest = hashlib.file_digest(stream, "md5").hexdigest()
         except OSError:
             return Check("bad", label, tr("Not readable", "Nicht lesbar"), str(image), "bios")
-        if digest != rule.expected_md5:
+        if digest not in rule.accepted_md5:
             return Check("info", label, tr("Checksum differs", "Prüfsumme abweichend"),
                          f"{image} · MD5 {rule.expected_md5}", "bios")
         return Check("info" if source else "good", label,
@@ -544,6 +582,11 @@ class SystemCheck:
     def _ps3(self) -> Check:
         tr = self.tr
         label = tr("PS3 firmware", "PS3-Firmware")
+        if conflict := rpcs3.firmware_conflict(self.paths.emulator_configs / "rpcs3"):
+            return Check("bad", label, tr("Incomplete profile", "Unvollständiges Profil"),
+                         tr("Check the existing RPCS3 firmware folders before trying again.",
+                            "Prüfe vor einem neuen Versuch die vorhandenen RPCS3-Firmwareordner.")
+                         + f" · {conflict}", "setup")
         try:
             fw = rpcs3.resolve_rpcs3_runtime(self.paths, self.config, self.env, require_isolated_firmware=False)
         except rpcs3.Rpcs3RuntimeError:
@@ -560,14 +603,36 @@ class SystemCheck:
         if current:
             return Check("bad", label, tr("Version conflict", "Versionskonflikt"),
                          f"Embercade {current} · " + tr("Source", "Quelle") + f" {fw.firmware_version}", "setup")
-        for name in ("dev_flash", "dev_flash2", "dev_flash3"):
-            if not (fw.firmware_source / name).is_dir():
-                return Check("bad", label, tr("Incomplete source", "Unvollständige Quelle"), name, "setup")
-            if (fw.config_dir / name).exists() or (fw.config_dir / f".{name}.embercade-new").exists():
-                return Check("bad", label, tr("Incomplete profile", "Unvollständiges Profil"), name, "setup")
         return Check("info", label, tr("Ready to import", "Zum Import verfügbar") + f" · {fw.firmware_version}",
                      tr("Embercade can import this firmware on first launch.",
                         "Embercade kann diese Firmware beim ersten Spielstart übernehmen."))
+
+    def _ps3_saves(self) -> Check | None:
+        tr = self.tr
+        label = tr("PS3 storage", "PS3-Speicher")
+        profile = self.paths.emulator_configs / "rpcs3"
+        legacy = profile / "dev_hdd0"
+        current = self.paths.saves / "ps3/rpcs3/dev_hdd0"
+        try:
+            for path in (legacy, current):
+                if any(p.is_symlink() for p in (path, *path.parents)) or (path.exists() and not path.is_dir()):
+                    return Check("bad", label, tr("Invalid folder", "Ungültiger Ordner"), str(path), "folders")
+            if not legacy.exists() or not any(legacy.iterdir()):
+                return None
+            if not current.exists() or not any(current.iterdir()):
+                return Check("info", label, tr("Using previous folder", "Bisheriger Ordner wird verwendet"),
+                             str(legacy))
+            choice = check_ps3_storage(self.paths, self.runtime, self.env)
+            if choice in ("current", "legacy"):
+                return Check("info", label, tr("Two data folders", "Zwei Datenordner"),
+                             tr("Active folder", "Aktiver Ordner") + " · " +
+                             str(legacy if choice == "legacy" else current))
+            return Check("unknown" if choice is None else "bad", label,
+                         tr("Two data folders", "Zwei Datenordner"),
+                         tr("Check /dev_hdd0/ in vfs.yml. Keep both folders until you verify your saves.",
+                            "Prüfe /dev_hdd0/ in vfs.yml. Behalte beide Ordner, bis du die Spielstände geprüft hast."))
+        except OSError:
+            return Check("unknown", label, tr("Cannot read save folders", "Speicherordner nicht lesbar"))
 
     def _xbox(self) -> list[Check]:
         tr = self.tr

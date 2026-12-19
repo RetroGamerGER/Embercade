@@ -4,6 +4,11 @@ import socket
 import sys
 
 
+# Scheduling waits for the plan and its directory to reach disk. A slow sync
+# must not be mistaken for a rejected action after the plan was written.
+_PLAN_ACTIONS = {"on-exit", "on-startup", "restart", "rollback"}
+
+
 def request(arguments: list[str]) -> int:
     endpoint = os.environ.get("EMBERCADE_UPDATE_SOCKET")
     if not endpoint or not 1 <= len(arguments) <= 2 or any(
@@ -15,6 +20,9 @@ def request(arguments: list[str]) -> int:
             client.settimeout(2)
             client.connect(endpoint)
             client.sendall((" ".join(arguments) + "\n").encode("ascii"))
+            if arguments[0] in _PLAN_ACTIONS:
+                # Only extend the acknowledgement wait. Never resend a command.
+                client.settimeout(10)
             with client.makefile("rb") as stream:
                 result = stream.read(16384)
         if not result.startswith(b"OK\n"):

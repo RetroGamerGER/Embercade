@@ -10,6 +10,7 @@ from hashlib import md5
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import stat
 import subprocess
 from typing import Any, Iterable, Mapping
@@ -68,6 +69,13 @@ class BiosRequirement:
     core: str | None = None
     optional: bool = False
     alternatives: tuple[str, ...] = ()
+    alternative_md5: tuple[str, ...] = ()
+
+    @property
+    def accepted_md5(self) -> tuple[str, ...]:
+        if not self.expected_md5:
+            return ()
+        return (self.expected_md5, *self.alternative_md5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,9 +170,18 @@ def load_batocera_bios_requirements(source: str) -> tuple[BiosRequirement, ...]:
             if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
                 raise BiosInventoryError(f"Batocera BIOS entry is malformed for {system}")
             source_path = entry["file"]
-            expected_md5 = entry.get("md5") or None
-            if expected_md5 is not None:
-                expected_md5 = str(expected_md5).casefold()
+            raw = entry.get("md5")
+            hashes = ()
+            if raw is not None and raw != "":
+                values = raw if isinstance(raw, (list, tuple)) else (raw,)
+                if not values or not all(isinstance(v, str) and re.fullmatch(r"[a-fA-F0-9]{32}", v)
+                                         for v in values):
+                    raise BiosInventoryError(f"Batocera BIOS hashes are malformed for {system}")
+                hashes = tuple(dict.fromkeys(v.lower() for v in values))
+            # Batocera 44 (6b08b8730b) accepts both revisions of this image.
+            if (system == "psx" and source_path == "bios/scph1001.bin"
+                    and hashes == ("dc2b9bf8da62ec93e868cfd29f0d067d",)):
+                hashes += ("924e392ed05558ffdb115408c263dccf",)
             alternatives = entry.get("alternatives", ())
             if isinstance(alternatives, str):
                 alternatives = (alternatives,)
@@ -178,7 +195,8 @@ def load_batocera_bios_requirements(source: str) -> tuple[BiosRequirement, ...]:
                     system_name=str(system_name),
                     source_path=source_path,
                     relative_path=_bios_relative_path(source_path),
-                    expected_md5=expected_md5,
+                    expected_md5=hashes[0] if hashes else None,
+                    alternative_md5=hashes[1:],
                     zipped_file=entry.get("zippedFile"),
                     emulator=entry.get("emulator", system_emulator),
                     core=entry.get("core", system_core),
@@ -304,7 +322,7 @@ class RequirementEvaluator:
                     actual_hash = self._hash_file(scanned.path)
                     diagnostic += (
                         "; content hash matches"
-                        if actual_hash == requirement.expected_md5
+                        if actual_hash in requirement.accepted_md5
                         else "; content hash does not match"
                     )
             return self._result(
@@ -355,6 +373,7 @@ class RequirementEvaluator:
             "status": status,
             "hash_algorithm": "md5" if requirement.expected_md5 else None,
             "expected_hash": requirement.expected_md5,
+            "accepted_hashes": list(requirement.accepted_md5),
             "actual_hash": actual_hash,
             "size": size,
             "matched_path": matched_path,
@@ -407,7 +426,7 @@ class RequirementEvaluator:
                 actual_hash = self._hash_zip_member(scanned.path, member)
                 status = (
                     success_status or "HASH_MATCH"
-                    if actual_hash == requirement.expected_md5
+                    if actual_hash in requirement.accepted_md5
                     else "HASH_MISMATCH"
                 )
                 return self._result(
@@ -427,7 +446,7 @@ class RequirementEvaluator:
             actual_hash = self._hash_file(scanned.path)
             status = (
                 success_status or "HASH_MATCH"
-                if actual_hash == requirement.expected_md5
+                if actual_hash in requirement.accepted_md5
                 else "HASH_MISMATCH"
             )
             return self._result(

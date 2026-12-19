@@ -62,6 +62,8 @@ The English/German setup wizard helps you configure game and BIOS folders, contr
 
 Open **Embercade Settings → System Check** to find missing emulators, cores, libraries and system files. Start with systems in your library, show only issues or include all supported systems. Select a result for the expected file and suggested next step. If a game fails to start, open the check from the error message to include that game's settings. [How to use System Check](docs/GETTING_STARTED.md#system-check)
 
+[Changes in 1.0.5](docs/RELEASE_1_0_5.md) cover profile recovery, controller reconnection, display changes and catalog corrections. Older installations can [switch to the update starter](docs/SOFTWARE_UPDATES.md#one-time-setup-for-older-installations) once and keep their Steam shortcuts.
+
 ## Screenshots
 
 These are screenshots from a real Embercade 1.0 installation — not mockups.
@@ -112,11 +114,11 @@ The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Hand
 
 The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
 
-Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.3. Substitute the exact filename you downloaded.
+Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.5. Substitute the exact filename you downloaded.
 
 ```sh
-chmod +x Embercade-1.0.3-x86_64.AppImage
-./Embercade-1.0.3-x86_64.AppImage
+chmod +x Embercade-1.0.5-x86_64.AppImage
+./Embercade-1.0.5-x86_64.AppImage
 ```
 
 See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.

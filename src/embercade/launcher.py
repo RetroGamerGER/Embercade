@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from typing import Any, Mapping
 import os
 import signal
@@ -598,36 +599,15 @@ def _run_launch(plan: LaunchPlan) -> int:
                 bridge_options["hotkey"] = preset
             popen_options = dict(run_options)
             popen_options.pop("check", None)
-            process = subprocess.Popen(plan.command, **popen_options)
-
-            def request_process_exit() -> None:
-                if process.poll() is None:
-                    provider_unit = plan.environment.get(
-                        "EMBERCADE_EXTERNAL_PROVIDER_UNIT"
-                    )
-                    if provider_unit:
-                        systemctl = shutil.which(
-                            "systemctl", path=plan.environment.get("PATH")
-                        )
-                        if systemctl is not None:
-                            stopped = subprocess.run(
-                                (
-                                    systemctl,
-                                    "--user",
-                                    "stop",
-                                    f"{provider_unit}.service",
-                                ),
-                                env=service_control_environment(plan.environment),
-                                check=False,
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                            )
-                            if stopped.returncode == 0:
-                                return
-                    process.send_signal(signal.SIGINT)
-
-            bridge_options["on_exit"] = request_process_exit
-            with controller_exit_bridge(plan.controller, **bridge_options):
+            # Opening P1 can fail after SDL enumeration. Keep the child inside
+            # the bridge lifetime, including chords received during startup.
+            exit_requested = Event()
+            with controller_exit_bridge(plan.controller, on_exit=exit_requested.set, **bridge_options):
+                process = subprocess.Popen(plan.command, **popen_options)
+                while process.poll() is None:
+                    if exit_requested.wait(0.05):
+                        _request_process_exit(process, plan.environment)
+                        break
                 returncode = process.wait()
             completed = subprocess.CompletedProcess(plan.command, returncode)
         except ControllerExitError as error:
@@ -643,3 +623,26 @@ def _run_launch(plan: LaunchPlan) -> int:
         except (AzaharConfigError, KeyError) as error:
             raise LaunchError(str(error)) from error
     return completed.returncode
+
+
+def _request_process_exit(process: subprocess.Popen, environment: Mapping[str, str]) -> None:
+    if process.poll() is not None:
+        return
+    provider_unit = environment.get("EMBERCADE_EXTERNAL_PROVIDER_UNIT")
+    if provider_unit:
+        systemctl = shutil.which("systemctl", path=environment.get("PATH"))
+        if systemctl is not None:
+            try:
+                stopped = subprocess.run(
+                    (systemctl, "--user", "stop", f"{provider_unit}.service"),
+                    env=service_control_environment(environment),
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                pass  # The waiting provider also handles SIGINT for this unit.
+            else:
+                if stopped.returncode == 0:
+                    return
+    process.send_signal(signal.SIGINT)

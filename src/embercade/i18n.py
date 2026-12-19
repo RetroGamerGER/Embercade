@@ -982,6 +982,82 @@ GERMAN.update({
 })
 
 GERMAN.update({
+    "Set up update starter": "Update-Starter einrichten",
+    "Set up update starter?": "Update-Starter einrichten?",
+    "Switch Steam shortcut": "Steam-Verknüpfung umstellen",
+    "Switch Steam shortcut?": "Steam-Verknüpfung umstellen?",
+    "Set this up once so Embercade can install updates on your chosen schedule.":
+        "Einmal einrichten, damit Embercade Updates nach deinem Zeitplan installieren kann.",
+    "For manual setup, select the options below and choose Continue.":
+        "Für die manuelle Einrichtung wähle unten deine Optionen und dann „Weiter“.",
+    "Previous target\n{old}\n\nUpdate starter\n{launcher}":
+        "Bisheriges Ziel\n{old}\n\nUpdate-Starter\n{launcher}",
+    "Use the update starter for Embercade {version} in the Games menu and existing desktop shortcuts? "
+    "Embercade will back up the previous installation and keep your update schedule.":
+        "Im Spielemenü und für bestehende Desktop-Verknüpfungen den Update-Starter für Embercade {version} verwenden? "
+        "Embercade sichert die bisherige Installation. Dein Update-Zeitplan bleibt erhalten.",
+    "You can decide separately whether to switch the Steam shortcut.":
+        "Ob du auch die Steam-Verknüpfung umstellen möchtest, entscheidest du im nächsten Schritt.",
+    "Point the existing Embercade shortcut in Steam at the update starter? "
+    "Your Steam AppID and artwork will stay the same.":
+        "Die vorhandene Embercade-Verknüpfung in Steam auf den Update-Starter umstellen? "
+        "Deine Steam-AppID und dein Artwork bleiben erhalten.",
+    "Steam is running. Close it completely before switching the Steam shortcut. You can do this later.":
+        "Steam läuft. Beende Steam vollständig, bevor du die Verknüpfung umstellst. Das geht auch später.",
+    "Steam still uses the previous shortcut. You can switch it now or later in Setup.":
+        "Steam verwendet noch die bisherige Verknüpfung. Du kannst sie jetzt oder später im Assistenten umstellen.",
+    "Embercade could not switch the Steam shortcut. Close Steam completely and try again.":
+        "Embercade konnte die Steam-Verknüpfung nicht umstellen. Beende Steam vollständig und versuche es erneut.",
+    "No matching Steam shortcut was found. Check the target in Steam.":
+        "Keine passende Steam-Verknüpfung gefunden. Prüfe das Ziel in Steam.",
+    "The update starter is set up for Embercade {version}.":
+        "Der Update-Starter für Embercade {version} ist eingerichtet.",
+    "Start Embercade with the update starter\n{launcher}":
+        "Embercade über den Update-Starter starten\n{launcher}",
+    "Steam now uses the update starter. Your AppID and artwork are unchanged.":
+        "Steam verwendet jetzt den Update-Starter. Deine AppID und dein Artwork sind unverändert.",
+    "Steam shortcut backup\n{path}": "Sicherung der Steam-Verknüpfungen\n{path}",
+    "Embercade could not verify your previous installation. Check the Games menu shortcut and the original installation files before trying again.":
+        "Embercade konnte die bisherige Installation nicht verifizieren. Prüfe die Verknüpfung im Spielemenü und die ursprünglichen Installationsdateien.",
+    "Open the official Embercade AppImage from GitHub to set up the update starter.":
+        "Öffne die offizielle Embercade-AppImage von GitHub, um den Update-Starter einzurichten.",
+})
+
+GERMAN.update({
+    "Update local AppImage": "Lokale AppImage aktualisieren",
+    "Use this AppImage to install Embercade {version} for the Games menu. Steam shortcuts and update preferences stay unchanged.":
+        "Installiere Embercade {version} aus dieser AppImage für das Spielemenü. Steam-Verknüpfungen und Update-Einstellungen bleiben unverändert.",
+    "A newer version of Embercade is already installed. Open it from the Games menu or choose a newer AppImage.":
+        "Eine neuere Version von Embercade ist bereits installiert. Öffne sie über das Spielemenü oder wähle eine neuere AppImage.",
+    "Close Embercade and all running games. Then open the new AppImage and try again.":
+        "Beende Embercade und alle laufenden Spiele. Öffne danach die neue AppImage und versuche es erneut.",
+    "Embercade could not verify the previous AppImage. Check which file the Games menu opens before trying again.":
+        "Embercade konnte die bisherige AppImage nicht verifizieren. Prüfe vor dem nächsten Versuch, welche Datei das Spielemenü öffnet.",
+    "This installation needs the update starter. Download the official Embercade AppImage from GitHub and try again.":
+        "Diese Installation benötigt den Update-Starter. Lade die offizielle Embercade-AppImage von GitHub herunter und versuche es erneut.",
+    "Check the selected folders, file permissions and free space. Files changed outside Embercade are protected.":
+        "Prüfe die gewählten Ordner, die Dateirechte und den freien Speicherplatz. Außerhalb von Embercade geänderte Dateien bleiben geschützt.",
+    "The installation result could not be confirmed. Check the installed version before trying again.":
+        "Das Ergebnis der Installation konnte nicht bestätigt werden. Prüfe die installierte Version vor einem erneuten Versuch.",
+    "Classic installation preserved": "Klassische Installation beibehalten",
+    "Replace the previous AppImage?": "Bisherige AppImage ersetzen?",
+    "Replace this file with Embercade {version}?\n{path}\n\nBefore replacing the file, Embercade will save a backup.":
+        "Diese Datei durch Embercade {version} ersetzen?\n{path}\n\nVor dem Austausch sichert Embercade die bisherige Datei.",
+    "Updated to Embercade {version}.": "Embercade wurde auf Version {version} aktualisiert.",
+    "Installed Embercade {version}.": "Embercade {version} wurde installiert.",
+    "Embercade {version} is already installed here.": "Embercade {version} ist hier bereits installiert.",
+    "The classic installation is protected. The AppImage was not installed.":
+        "Die klassische Installation ist geschützt. Die AppImage wurde nicht installiert.",
+    "Backup folder\n{path}": "Sicherungsordner\n{path}",
+    "Steam still points to a different file. Close Steam completely and update the shortcut in Desktop integration.":
+        "Steam verweist noch auf eine andere Datei. Beende Steam vollständig und aktualisiere die Verknüpfung unter „Desktop-Integration“.",
+    "The Embercade shortcut is unclear. Review the entries and their targets in Steam.":
+        "Die Embercade-Verknüpfung ist nicht eindeutig. Prüfe die Einträge und ihre Ziele in Steam.",
+    "Embercade could not read the Steam shortcuts. Check the target in Steam.":
+        "Embercade konnte die Steam-Verknüpfungen nicht lesen. Prüfe das Ziel in Steam.",
+})
+
+GERMAN.update({
     "Software Updates": "Software-Updates",
     "How should Embercade handle new stable releases from GitHub?":
         "Wie soll Embercade mit neuen stabilen Versionen auf GitHub umgehen?",

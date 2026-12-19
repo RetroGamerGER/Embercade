@@ -1,0 +1,475 @@
+Selective backports from batocera-linux/batocera.linux to Embercade's pinned generators:
+1019bc3a70aedeafeda0f1a4f8291275b8a402cb (consistent custom aspect ratio handling)
+79b2e1e7efdd6e46be13a9eb4d91fe7e9065e131 (native-size bezel without layout)
+d894d3e14a474a41f1bcaacf825a998b8239b69a (PCSX2 overscan and shader keys only)
+Embercade: keep desktop graphics defaults, validate the artwork, and use the same
+geometry for the generated image, viewport and normalized message positions.
+
+diff --git a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py
+@@ -2,6 +2,7 @@
+ 
+ import json
+ import logging
++import math
+ import os
+ import subprocess
+ from pathlib import Path
+@@ -29,7 +30,7 @@
+     from ...Emulator import Emulator
+     from ...generators.Generator import Generator
+     from ...gun import Gun, Guns
+-    from ...types import BezelInfo, DeviceInfoMapping, Resolution
++    from ...types import DeviceInfoMapping, Resolution
+ 
+ _logger = logging.getLogger(__name__)
+ 
+@@ -1097,6 +1098,62 @@
+     for setting in config:
+         retroconfig.save(setting, config[setting])
+ 
++def _bezel_layout(png: Path, info: Path) -> tuple[dict, bool]:
++    width, height = bezelsUtil.fast_image_size(png)
++    if min(width, height) <= 0 or max(width, height) > 16384 or width * height > 40_000_000:
++        raise ValueError('Invalid decoration dimensions')
++    data = json.loads(info.read_text(encoding='utf-8-sig')) if info.exists() else {}
++    if not isinstance(data, dict):
++        raise ValueError('Invalid decoration layout')
++    geometry = ('width', 'height', 'top', 'left', 'bottom', 'right')
++    has_layout = all(key in data for key in geometry)
++    if has_layout:
++        # Some official HD layouts describe higher-resolution copies.
++        if (any(type(data[k]) not in (int, float) or not math.isfinite(data[k]) or data[k] < 0
++                for k in geometry)
++                or data['width'] * height != data['height'] * width
++                or data['left'] + data['right'] >= data['width']
++                or data['top'] + data['bottom'] >= data['height']):
++            raise ValueError('Invalid decoration aperture')
++    else:
++        # Standard aperture for third-party images without a layout file.
++        x, y = round(width * 241 / 1920), round(height * 2 / 1080)
++        data.update(width=width, height=height, top=y, left=x, bottom=y, right=x)
++    for key, default in (('opacity', 1.0), ('messagex', 0.0), ('messagey', 0.0)):
++        value = data.setdefault(key, default)
++        if type(value) not in (int, float) or not 0 <= value <= 1:
++            raise ValueError(f'Invalid decoration {key}')
++    return data, has_layout
++
++
++def _bezel_viewport(layout: dict, size: tuple[int, int], stretch: bool) -> dict[str, object]:
++    width, height = size
++    # Match the single, centered operation used by ImageOps.fit or ImageOps.pad.
++    scale = (max if stretch else min)(width / layout['width'], height / layout['height'])
++    sw, sh = layout['width'] * scale, layout['height'] * scale
++    dx, dy = (width - sw) / 2, (height - sh) / 2
++    left, top = round(dx + layout['left'] * scale), round(dy + layout['top'] * scale)
++    # Round the aperture size independently of its position, as in the
++    # established 16:9 desktop layout.
++    vw = round((layout['width'] - layout['left'] - layout['right']) * scale)
++    vh = round((layout['height'] - layout['top'] - layout['bottom']) * scale)
++    if not (0 <= left < left + vw <= width and 0 <= top < top + vh <= height):
++        raise ValueError('Decoration would crop the game')
++
++    def fraction(position: float, size: int, margin: float) -> float:
++        if margin == 0:
++            return position
++        return min(1.0, max(0.0, (margin + position * (size - 2 * margin)) / size))
++
++    return {
++        'custom_viewport_x': left, 'custom_viewport_y': top,
++        'custom_viewport_width': vw, 'custom_viewport_height': vh,
++        # RetroArch uses fractions of the framebuffer for notification positions.
++        'video_message_pos_x': fraction(layout['messagex'], width, dx),
++        'video_message_pos_y': fraction(layout['messagey'], height, dy),
++    }
++
++
+ def writeBezelConfig(
+     generator: Generator,
+     bezel: str | None,
+@@ -1162,195 +1219,58 @@
+     overlay_png_file: Path  = cast("Path", bz_infos["png"])
+     bezel_game: bool  = cast("bool", bz_infos["specific_to_game"])
+ 
+-    # only the png file is mandatory
+-    if overlay_info_file.exists():
+-        try:
+-            with overlay_info_file.open() as f:
+-                infos = cast('BezelInfo', json.load(f))
+-        except Exception:
+-            infos = {}
+-    else:
+-        infos = {}
+-
+-    # if image is not at the correct size, find the correct size
+-    bezelNeedAdaptation = False
+-    viewPortUsed = True
+-    if "width" not in infos or "height" not in infos or "top" not in infos or "left" not in infos or "bottom" not in infos or "right" not in infos or shaderBezel:
+-        viewPortUsed = False
+-
+-    gameRatio = float(gameResolution["width"]) / float(gameResolution["height"])
+-
+-    if viewPortUsed:
+-        if gameResolution["width"] != infos["width"] or gameResolution["height"] != infos["height"]:
+-            if gameRatio < 1.6 and gunsBordersSize is None: # let's use bezels only for 16:10, 5:3, 16:9 and wider aspect ratios ; don't skip if gun borders are needed
+-                return
+-
+-            bezelNeedAdaptation = True
+-        retroarchConfig['aspect_ratio_index'] = str(ratioIndexes.index("custom")) # overwritten from the beginning of this file
+-        if defined('ratio', system.config) and system.config['ratio'] in ratioIndexes:
+-            retroarchConfig['aspect_ratio_index'] = ratioIndexes.index(system.config['ratio'])
+-            retroarchConfig['video_aspect_ratio_auto'] = 'false'
+-
+-    else:
+-        # when there is no information about width and height in the .info, assume that the tv is HD 16/9 and infos are core provided
+-        if gameRatio < 1.6 and gunsBordersSize is None: # let's use bezels only for 16:10, 5:3, 16:9 and wider aspect ratios ; don't skip if gun borders are needed
++    # Build the settings separately so failed artwork never leaves a custom
++    # viewport or points RetroArch to a previous game's overlay.
++    width, height = gameResolution['width'], gameResolution['height']
++    if min(width, height) <= 0 or max(width, height) > 16384 or width * height > 40_000_000:
++        return
++    try:
++        layout, has_layout = _bezel_layout(overlay_png_file, overlay_info_file)
++        adapt = (width, height) != (layout['width'], layout['height'])
++        if (adapt or not has_layout or shaderBezel) and width / height < 1.6 and gunsBordersSize is None:
+             return
+ 
+-        # No info on the bezel, let's get the bezel image width and height and apply the
+-        # ratios from usual 16:9 1920x1080 bezels (example: theBezelProject)
+-        try:
+-            infos["width"], infos["height"] = bezelsUtil.fast_image_size(overlay_png_file)
+-            infos["top"]    = int(infos["height"] * 2 / 1080)
+-            infos["left"]   = int(infos["width"] * 241 / 1920) # 241 = (1920 - (1920 / (4:3))) / 2 + 1 pixel = where viewport start
+-            infos["bottom"] = int(infos["height"] * 2 / 1080)
+-            infos["right"]  = int(infos["width"] * 241 / 1920)
+-            bezelNeedAdaptation = True
+-        except Exception:
+-            pass # outch, no ratio will be applied.
+-        if gameResolution["width"] == infos["width"] and gameResolution["height"] == infos["height"]:
+-            bezelNeedAdaptation = False
++        settings = {
++            'input_overlay_scale': '1.0',
++            'input_overlay': f'"{RETROARCH_OVERLAY_CONFIG}"',
++            'input_overlay_enable': 'false' if shaderBezel else 'true',
++            'input_overlay_hide_in_menu': 'true',
++            'input_overlay_opacity': layout['opacity'],
++            'video_message_pos_x': layout['messagex'],
++            'video_message_pos_y': layout['messagey'],
++        }
++        stretch = system.config.get_bool('bezel_stretch')
+         if not shaderBezel:
+-            retroarchConfig['aspect_ratio_index'] = str(ratioIndexes.index("custom"))
+-            if defined('ratio', system.config) and system.config['ratio'] in ratioIndexes:
+-                retroarchConfig['aspect_ratio_index'] = ratioIndexes.index(system.config['ratio'])
+-                retroarchConfig['video_aspect_ratio_auto'] = 'false'
+-
+-
+-    if not shaderBezel:
+-        retroarchConfig['input_overlay_enable']       = "true"
+-    retroarchConfig['input_overlay_scale']        = "1.0"
+-    retroarchConfig['input_overlay']              = f'"{RETROARCH_OVERLAY_CONFIG}"'
+-    retroarchConfig['input_overlay_hide_in_menu'] = "true"
+-
+-    if "opacity" not in infos:
+-        infos["opacity"] = 1.0
+-    if "messagex" not in infos:
+-        infos["messagex"] = 0.0
+-    if "messagey" not in infos:
+-        infos["messagey"] = 0.0
+-
+-    retroarchConfig['input_overlay_opacity'] = infos["opacity"]
+-
+-    bias = True
+-    if retroarchConfig["aspect_ratio_index"] == str(ratioIndexes.index("custom")):
+-        bias = False
+-
+-    if bias:
+-        retroarchConfig["video_viewport_bias_x"] = "0.500000"
+-        retroarchConfig["video_viewport_bias_y"] = "0.500000"
+-    else:
+-        retroarchConfig["video_viewport_bias_x"] = "0.000000"
+-        retroarchConfig["video_viewport_bias_y"] = "0.000000"
+-
+-    # stretch option
+-    bezel_stretch = system.config.get_bool('bezel_stretch')
+-
+-    tattoo_output_png = Path("/tmp/bezel_tattooed.png")
+-    qrcode_output_png = Path("/tmp/bezel_qrcode.png")
+-    if bezelNeedAdaptation:
+-        wratio = gameResolution["width"] / float(infos["width"])
+-        hratio = gameResolution["height"] / float(infos["height"])
+-
+-        # Stretch also takes care of cutting off the bezel and adapting viewport, if aspect ratio is < 16:9
+-        if gameResolution["width"] < infos["width"] or gameResolution["height"] < infos["height"]:
+-            _logger.debug("Screen resolution smaller than bezel: forcing stretch")
+-            bezel_stretch = True
+-        if bezel_game is True:
+-            adapted_dir = RETROARCH_OVERLAY_CONFIG.parent / "overlays"
+-            adapted_dir.mkdir(parents=True, exist_ok=True)
+-            output_png_file = adapted_dir / "bezel_per_game.png"
+-            create_new_bezel_file = True
+-        else:
+-            # The logic to cache system bezels is not always true anymore now that we have tattoos
+-            adapted_dir = RETROARCH_OVERLAY_CONFIG.parent / "overlays"
+-            adapted_dir.mkdir(parents=True, exist_ok=True)
+-            output_png_file = adapted_dir / f"{overlay_png_file.stem}_adapted.png"
+-            if system.config.get('bezel.tattoo', '0') != "0" or system.config.get('bezel.qrcode', '0') != "0":
+-                create_new_bezel_file = True
+-            else:
+-                if not tattoo_output_png.exists() and not qrcode_output_png.exists() and output_png_file.exists():
+-                    create_new_bezel_file = False
+-                    _logger.debug("Using cached bezel file %s", output_png_file)
+-                else:
+-                    try:
+-                        tattoo_output_png.unlink()
+-                        qrcode_output_png.unlink()
+-                    except Exception:
+-                        pass
+-                    create_new_bezel_file = True
+-            if create_new_bezel_file:
+-                fadapted = [ f for f in adapted_dir.iterdir() if f.name.endswith('_adapted.png') ]
+-                fadapted.sort(key=lambda x: x.stat().st_mtime)
+-                # Keep only the last 10 generated bezels in isolated config storage
+-                if len(fadapted) >= 10:
+-                    for _ in range(10):
+-                        fadapted.pop()
+-                    _logger.debug("Removing unused bezel file: %s", fadapted)
+-                    for fr in fadapted:
+-                        try:
+-                            fr.unlink()
+-                        except Exception:
+-                            pass
+-
+-        if bezel_stretch:
+-            borderx = 0
+-            viewportRatio = (float(infos["width"])/float(infos["height"]))
+-            if viewportRatio - gameRatio > 0.01:
+-                new_x = int(infos["width"]*gameRatio/viewportRatio)
+-                delta = int(infos["width"]-new_x)
+-                borderx = delta//2
+-            _logger.debug("Bezel_stretch: need to cut off %s pixels", borderx)
+-            retroarchConfig['custom_viewport_x']      = (infos["left"] - borderx/2) * wratio
+-            retroarchConfig['custom_viewport_y']      = infos["top"] * hratio
+-            retroarchConfig['custom_viewport_width']  = (infos["width"]  - infos["left"] - infos["right"] + borderx)  * wratio
+-            retroarchConfig['custom_viewport_height'] = (infos["height"] - infos["top"]  - infos["bottom"]) * hratio
+-            retroarchConfig['video_message_pos_x']    = infos["messagex"] * wratio
+-            retroarchConfig['video_message_pos_y']    = infos["messagey"] * hratio
+-        else:
+-            # ImageOps.pad scales the bezel while preserving its aspect ratio.
+-            # Apply that same scale and centering to the RetroArch viewport.
+-            scale = min(wratio, hratio)
+-            scaled_width = infos["width"] * scale
+-            scaled_height = infos["height"] * scale
+-            xoffset = (gameResolution["width"] - scaled_width) / 2
+-            yoffset = (gameResolution["height"] - scaled_height) / 2
+-            retroarchConfig['custom_viewport_x']      = round(infos["left"] * scale + xoffset)
+-            retroarchConfig['custom_viewport_y']      = round(infos["top"] * scale + yoffset)
+-            retroarchConfig['custom_viewport_width']  = round((infos["width"] - infos["left"] - infos["right"]) * scale)
+-            retroarchConfig['custom_viewport_height'] = round((infos["height"] - infos["top"] - infos["bottom"]) * scale)
+-            retroarchConfig['video_message_pos_x']    = infos["messagex"] + xoffset/2
+-            retroarchConfig['video_message_pos_y']    = infos["messagey"] + yoffset/2
+-
+-        if create_new_bezel_file is True:
+-            # Padding left and right borders for ultrawide screens (larger than 16:9 aspect ratio)
+-            # or up/down for 4K
+-            _logger.debug("Generating a new adapted bezel file %s", output_png_file)
+-            try:
+-                bezelsUtil.padImage(overlay_png_file, output_png_file, gameResolution["width"], gameResolution["height"], infos["width"], infos["height"], bezel_stretch)
+-            except Exception as e:
+-                _logger.debug("Failed to create the adapated image: %s", e)
+-                return
+-        overlay_png_file = output_png_file # replace by the new file (recreated or cached in /tmp)
+-        if system.config.get('bezel.tattoo', '0') != "0":
+-            bezelsUtil.tatooImage(overlay_png_file, tattoo_output_png, system)
+-            overlay_png_file = tattoo_output_png
+-        if system.config.get('bezel.qrcode', '0') != "0" and (cheevos_id := system.es_game_info.get("cheevosId", "0")) != "0":
+-            bezelsUtil.addQRCode(overlay_png_file, qrcode_output_png, cheevos_id, system)
+-            overlay_png_file = qrcode_output_png
+-    else:
+-        if viewPortUsed:
+-            retroarchConfig['custom_viewport_x']      = infos["left"]
+-            retroarchConfig['custom_viewport_y']      = infos["top"]
+-            retroarchConfig['custom_viewport_width']  = infos["width"]  - infos["left"] - infos["right"]
+-            retroarchConfig['custom_viewport_height'] = infos["height"] - infos["top"]  - infos["bottom"]
+-        retroarchConfig['video_message_pos_x']    = infos["messagex"]
+-        retroarchConfig['video_message_pos_y']    = infos["messagey"]
+-        if system.config.get('bezel.tattoo', '0') != "0":
+-            bezelsUtil.tatooImage(overlay_png_file, tattoo_output_png, system)
+-            overlay_png_file = tattoo_output_png
+-        if system.config.get('bezel.qrcode', '0') != "0" and (cheevos_id := system.es_game_info.get("cheevosId", "0")) != "0":
+-            bezelsUtil.addQRCode(overlay_png_file, qrcode_output_png, cheevos_id, system)
+-            overlay_png_file = qrcode_output_png
++            # Batocera 44: an unscaled, layout-free image has no custom
++            # viewport. Compare ratio indices consistently for explicit Custom.
++            ratio = 'custom' if has_layout or adapt else 'core'
++            choice = system.config.get('ratio')
++            if choice in ratioIndexes:
++                ratio = choice
++                settings['video_aspect_ratio_auto'] = 'false'
++            settings['aspect_ratio_index'] = str(ratioIndexes.index(ratio))
++            bias = '0.000000' if ratio == 'custom' else '0.500000'
++            settings['video_viewport_bias_x'] = settings['video_viewport_bias_y'] = bias
++            if has_layout or adapt:
++                settings.update(_bezel_viewport(layout, (width, height), stretch))
++
++        output = None
++        if adapt:
++            name = 'bezel_per_game.png' if bezel_game else f'{overlay_png_file.stem}_adapted.png'
++            output = RETROARCH_OVERLAY_CONFIG.parent / 'overlays' / name
++        overlay_png_file = bezelsUtil.prepare_bezel(overlay_png_file, output, (width, height), stretch, layout)
++    except Exception as error:
++        _logger.warning('Skipping unusable decoration: %s', error)
++        return
++
++    if system.config.get('bezel.tattoo', '0') != '0':
++        tattoo_output_png = Path('/tmp/bezel_tattooed.png')
++        bezelsUtil.tatooImage(overlay_png_file, tattoo_output_png, system)
++        overlay_png_file = tattoo_output_png
++    if system.config.get('bezel.qrcode', '0') != '0' and (cheevos_id := system.es_game_info.get('cheevosId', '0')) != '0':
++        qrcode_output_png = Path('/tmp/bezel_qrcode.png')
++        bezelsUtil.addQRCode(overlay_png_file, qrcode_output_png, cheevos_id, system)
++        overlay_png_file = qrcode_output_png
+ 
+     if gunsBordersSize is not None:
+         _logger.debug("Draw gun borders")
+@@ -1379,6 +1299,8 @@
+         shaderBezelFile.symlink_to(overlay_png_file)
+         _logger.debug("Symlinked bezel file %s to %s for selected shader", overlay_png_file, shaderBezelFile)
+ 
++    retroarchConfig.update(settings)
++
+ def isLowResolution(gameResolution: Resolution, /) -> bool:
+     return gameResolution["width"] < 480 or gameResolution["height"] < 480
+ 
+diff --git a/package/batocera/core/batocera-configgen/configgen/configgen/utils/bezels.py b/package/batocera/core/batocera-configgen/configgen/configgen/utils/bezels.py
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/utils/bezels.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/utils/bezels.py
+@@ -1,15 +1,18 @@
+ from __future__ import annotations
+ 
++import hashlib
+ import json
+ import logging
+ import os
+ import shutil
+ import struct
+ from pathlib import Path
++from tempfile import TemporaryDirectory
+ from typing import TYPE_CHECKING, NotRequired, TypedDict, cast
+ 
+ import qrcode
+ from PIL import Image, ImageDraw, ImageFont, ImageOps
++from PIL.PngImagePlugin import PngInfo
+ 
+ from ..batoceraPaths import BATOCERA_SHARE_DIR, ES_GUNS_ART_METADATA, SYSTEM_DECORATIONS, USER_DECORATIONS
+ from ..exceptions import BatoceraException
+@@ -167,18 +170,71 @@
+         imgout = imgin.resize((screen_width, screen_height), Image.Resampling.BICUBIC)
+         imgout.save(output_png, mode="RGBA", format="PNG")
+ 
+-def padImage(input_png: str | Path, output_png: str | Path, screen_width: int, screen_height: int, bezel_width: int, bezel_height: int, bezel_stretch: bool = False) -> None:
+-    imgin = Image.open(input_png)
+-    fillcolor = 'black'
+-    _logger.debug("Padding bezel: image mode %s", imgin.mode)
+-    if imgin.mode != "RGBA":
+-        alphaPaste(input_png, output_png, imgin, fillcolor, (screen_width, screen_height), bezel_stretch)
+-    else:
+-        if bezel_stretch:
+-            imgout = ImageOps.fit(imgin, (screen_width, screen_height))
+-        else:
+-            imgout = ImageOps.pad(imgin, (screen_width, screen_height), color=fillcolor, centering=(0.5,0.5))
+-        imgout.save(output_png, mode="RGBA", format="PNG")
++# The metadata lives in the generated PNG, so a failed update can never pair
++# an old image with a new cache key. Pre-1.0.5 images have no such marker.
++_CACHE_TAG = 'Embercade-Bezel-v1'
++
++
++def _reuse_bezel(path: Path, size: tuple[int, int], signature: str) -> bool:
++    if path.is_symlink() or not path.is_file():
++        return False
++    try:
++        with Image.open(path, formats=('PNG',)) as cached:
++            if cached.size != size or cached.info.get(_CACHE_TAG) != signature:
++                return False
++            cached.verify()
++            return True
++    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
++        return False
++
++
++def _trim_bezels(current: Path) -> None:
++    # Only remove files produced by this adapter. Never sweep user overlays.
++    try:
++        old = sorted((p for p in current.parent.glob('*_adapted.png')
++                      if p != current and not p.is_symlink() and p.is_file()),
++                     key=lambda p: p.stat().st_mtime_ns, reverse=True)
++        for entry in old[9:]:
++            with Image.open(entry, formats=('PNG',)) as image:
++                if _CACHE_TAG in image.info:
++                    entry.unlink()
++    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
++        _logger.debug('Could not prune the overlay cache', exc_info=True)
++
++
++def prepare_bezel(source: Path, destination: Path | None, size: tuple[int, int],
++                  stretch: bool, layout: dict) -> Path:
++    """Validate a direct overlay or atomically prepare its scaled copy."""
++    if destination is not None:
++        with source.open('rb') as stream:
++            digest = hashlib.file_digest(stream, 'sha256')
++        digest.update(json.dumps((size, stretch, layout), sort_keys=True).encode())
++        signature = digest.hexdigest()
++        if _reuse_bezel(destination, size, signature):
++            return destination
++
++    with Image.open(source, formats=('PNG',)) as image:
++        if max(image.size) > 16384 or image.width * image.height > 40_000_000:
++            raise ValueError('Invalid decoration size')
++        # Convert palette transparency before resizing. Cropping here and
++        # padding again would shift the aperture away from the viewport.
++        rgba = image.convert('RGBA')
++    if rgba.getchannel('A').getextrema()[0] == 255:
++        raise ValueError('Decoration has no transparent pixels')
++    if destination is None:
++        return source
++
++    output = ImageOps.fit(rgba, size) if stretch else ImageOps.pad(rgba, size, color='black')
++    metadata = PngInfo()
++    metadata.add_text(_CACHE_TAG, signature)
++    destination.parent.mkdir(parents=True, exist_ok=True)
++    with TemporaryDirectory(dir=destination.parent) as tmp:
++        pending = Path(tmp) / 'bezel.png'
++        output.save(pending, format='PNG', pnginfo=metadata)
++        os.replace(pending, destination)
++    _trim_bezels(destination)
++    return destination
++
+ 
+ def addQRCode(input_png: str | Path, output_png: str | Path, code: str, system: Emulator):
+     url = f"https://retroachievements.org/game/{code}"
+diff --git a/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py b/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
+--- a/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
++++ b/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
+@@ -542,7 +542,10 @@
+         pcsx2_ini_config.set('EmuCore/GS', 'OsdPerformancePos', self.config.get('pcsx2_osd_performance_position', '0'))
+ 
+         # Crop Overscan
+-        crop_overscan = '3' if self.config.get_bool('pcsx2_overscan') else '0'
++        # Prefer the menu's key even when explicitly disabled. Older profiles
++        # can still supply the former key until a new value is selected.
++        crop = self.config.get_bool('pcsx2_crop_overscan', self.config.get_bool('pcsx2_overscan'))
++        crop_overscan = '3' if crop else '0'
+ 
+         pcsx2_ini_config.set('EmuCore/GS', 'CropLeft', crop_overscan)
+         pcsx2_ini_config.set('EmuCore/GS', 'CropTop', crop_overscan)
+@@ -550,7 +553,8 @@
+         pcsx2_ini_config.set('EmuCore/GS', 'CropBottom', crop_overscan)
+ 
+         # TV Shader
+-        pcsx2_ini_config.set('EmuCore', 'TVShader', self.config.get('pcsx2_shaderset', '0'))
++        pcsx2_ini_config.remove_option('EmuCore', 'TVShader')
++        pcsx2_ini_config.set('EmuCore/GS', 'TVShader', self.config.get('pcsx2_shaderset', '0'))
+ 
+         pcsx2_ini_config.set(
+             'EmuCore',

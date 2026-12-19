@@ -1013,6 +1013,28 @@ class VisualRuntimeTests(unittest.TestCase):
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     generated = (paths.emulator_configs / "PCSX2/inis/PCSX2.ini").read_text()
                     self.assertIn(f"Renderer = {expected}", generated)
+
+            # The ES menu uses crop_overscan. Explicit Off must win over the
+            # legacy option, including when a 1.0.4 INI survives an upgrade.
+            ini = paths.emulator_configs / "PCSX2/inis/PCSX2.ini"
+            ini.write_text(generated.replace("[EmuCore]\n", "[EmuCore]\nTVShader = 2\n"))
+            for selection, expected_crop in (
+                ("ps2.pcsx2_crop_overscan=1", "3"),
+                ("ps2.pcsx2_overscan=1", "3"),
+                ("ps2.pcsx2_overscan=1\nps2.pcsx2_crop_overscan=0", "0"),
+            ):
+                with self.subTest(overscan=selection):
+                    paths.batocera_conf.write_text(original_config + f"\n{selection}\nps2.pcsx2_shaderset=3\n")
+                    injected = with_graphics_probe(plan, False)
+                    subprocess.run(injected.command, env=dict(injected.environment), check=True,
+                                   capture_output=True, text=True, timeout=30)
+                    options = configparser.ConfigParser(interpolation=None)
+                    options.read(ini, encoding="utf-8-sig")
+                    for edge in ("Left", "Top", "Right", "Bottom"):
+                        self.assertEqual(options["EmuCore/GS"]["Crop" + edge], expected_crop)
+                    self.assertEqual(options["EmuCore/GS"]["TVShader"], "3")
+                    self.assertNotIn("TVShader", options["EmuCore"])
+                    self.assertEqual(options["EmuCore/GS"]["FMVAspectRatioSwitch"], "Auto 4:3/3:2")
             paths.batocera_conf.write_text(original_config)
             injected = with_graphics_probe(plan, True)
             completed = subprocess.run(injected.command, check=False, capture_output=True, env=dict(injected.environment), text=True)

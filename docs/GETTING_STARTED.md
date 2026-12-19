@@ -32,7 +32,7 @@ You provide your own legally obtained games, BIOS/firmware files and compatible 
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.4, the filename is `Embercade-1.0.4-x86_64.AppImage`.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.5, the filename is `Embercade-1.0.5-x86_64.AppImage`.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -342,7 +342,7 @@ Other themes, console decorations and compatible shaders can also be selected th
 
 # System Check
 
-In version 1.0.4, open **Embercade Settings → System Check**. The first visit in a session checks the general installation and systems with games in your library. You can leave the page while Embercade checks. The scan runs locally. It leaves files and settings in place.
+From version 1.0.4 onward, open **Embercade Settings → System Check**. The first visit in a session checks the general installation and systems with games in your library. You can leave the page while Embercade checks. The scan runs locally. It leaves files and settings in place.
 
 Change **View** with left or right on your controller. **My Systems** puts problems first. **Issues Only** hides successful results. **All Supported** adds a separate group for systems without games. Those systems do not count towards issues in your library.
 
@@ -361,6 +361,8 @@ Use **Check This Item Again** after a fix, or **Check List Again** to repeat the
 
 If a game fails to launch, choose **System Check** in the message to inspect the selected game, including its launch file and individual emulator or core settings. This result is separate from the rest of the system.
 
+From 1.0.5 onward, System Check also flags damaged frontend settings and conflicting PS3 save folders. If saving is disabled, close Embercade and back up your settings file before repairing it. Keep both PS3 folders until you have checked which one contains your saves. [More on the 1.0.5 changes](RELEASE_1_0_5.md)
+
 ---
 
 # Updating Embercade
@@ -375,12 +377,17 @@ After a successful update, **Restore previous version** lets you return to the l
 
 Existing downloads through v1.0.2 require one manual upgrade to an official release with the new updater. Portable files and builds without the release verification key also use these steps.
 
+**For future in-app updates**, open the new official AppImage with the `wizard` argument. Starting in 1.0.5, choose **Set up update starter** when offered. Confirm the paths. Steam has a [separate confirmation](SOFTWARE_UPDATES.md#one-time-setup-for-older-installations) that you can complete later. Start Embercade from the updated shortcut. Your existing update schedule stays the same.
+
 To update manually, follow these steps.
 
 1. Close Embercade completely.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
-3. [Verify the 1.0.4 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
-4. If you selected **Keep a stable local AppImage copy**, open the new AppImage's [setup wizard](#optional-using-the-terminal) and keep that option selected under **Desktop integration**. If you run the download directly, put the new file where you want to keep it and update any shortcuts.
+3. [Verify the 1.0.5 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+4. Open the **new download** with the [setup wizard](#optional-using-the-terminal) using the `wizard` argument. To keep the current layout, choose **Update local AppImage** on the welcome page (1.0.5 or later). **Check existing setup** runs checks only. The full setup also offers **Keep a stable local AppImage copy** under **Desktop integration**.
+5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Embercade Settings → Software Updates**.
+
+The quick update keeps your Steam shortcuts and update preferences. If Steam points elsewhere, check its target before starting Embercade. [Older installations that open an AppImage directly](SOFTWARE_UPDATES.md#older-menu-entries) continue to use manual updates. If you prefer a portable file, keep it in your chosen location and update shortcuts yourself.
 
 Keep your previous working AppImage until you've confirmed the update runs correctly.
 
@@ -420,23 +427,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.4. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.5. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.4-x86_64.AppImage
-./Embercade-1.0.4-x86_64.AppImage
+chmod +x Embercade-1.0.5-x86_64.AppImage
+./Embercade-1.0.5-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.4-x86_64.AppImage wizard
+./Embercade-1.0.5-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.4-x86_64.AppImage doctor
+./Embercade-1.0.5-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

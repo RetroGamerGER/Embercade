@@ -65,10 +65,12 @@ def tree_archive(repository, revision, destination, prefix):
 
 def apply_patches(source, patches):
     reports = []
+    command = ["patch", "--batch", "--forward", "-p1", "-d", str(source)]
+    if patches.name == "batocera-catalog":
+        command.append("--fuzz=0")  # Match scripts/ui-prepare and scripts/system-catalog-prepare.
     for patch in sorted(patches.glob("*.patch")):
         with patch.open("rb") as stream:
-            result = subprocess.run(["patch", "--batch", "--forward", "-p1", "-d", str(source)],
-                                    stdin=stream, capture_output=True, text=True)
+            result = subprocess.run(command, stdin=stream, capture_output=True, text=True)
         if result.returncode:
             raise ValueError("Source patch failed: " + patch.name + "\n" + result.stdout + result.stderr)
         reports.append(patch.name + "\n" + result.stdout + result.stderr)
@@ -143,16 +145,23 @@ def prepare(cache, output, image, manifest_file, project=PROJECT):
                 container = modified / component
                 extract(archives / sources[component]["file"], container)
                 source = container / component
-                report = apply_patches(source, exact / "patches" / patch_dir)
+                patch_sets = [exact / "patches" / patch_dir]
+                # The UI and system catalog use the same pinned Batocera tree.
+                # Releases before 1.0.5 did not have a separate catalog patch.
+                catalog = exact / "patches/batocera-catalog"
+                if component == "batocera" and catalog.is_dir():
+                    patch_sets.append(catalog)
+                report = "\n".join(apply_patches(source, directory) for directory in patch_sets)
                 (container / "patch-application.log").write_text(report)
                 if component == "emulationstation":
                     for header in (exact / "patches/emulationstation").glob("*.h"):
                         subdir = "es-app" if header.name == "EmbercadeDecorationAvailability.h" else "es-core"
                         shutil.copyfile(header, source / subdir / "src" / header.name)
                     shutil.copyfile(exact / "resources/branding/icon/embercade-512.png", source / "resources/window_icon_256.png")
+                changes = ", ".join("patches/" + directory.name for directory in patch_sets)
                 (container / "EMBERCADE-CHANGES.txt").write_text(
                     "Source pin: " + sources[component]["version"] + "\n"
-                    "Embercade modifications: complete patches/" + patch_dir + " at " + source_commit + ".\n"
+                    "Embercade modifications: complete " + changes + " at " + source_commit + ".\n"
                     "Original notices/terms retained. All patches applied with the existing build recipe's patch semantics; see patch-application.log.\n"
                     "Generated provider credential headers are intentionally absent; use your own authorized build input.\n")
 

@@ -1,0 +1,149 @@
+diff --git a/es-core/src/animations/Animation.h b/es-core/src/animations/Animation.h
+--- a/es-core/src/animations/Animation.h
++++ b/es-core/src/animations/Animation.h
+@@ -6,4 +6,5 @@
+ {
+ public:
++	virtual ~Animation() = default;
+ 	virtual int getDuration() const = 0;
+ 	virtual void apply(float t) = 0;
+diff --git a/es-core/src/utils/FileSystemUtil.cpp b/es-core/src/utils/FileSystemUtil.cpp
+--- a/es-core/src/utils/FileSystemUtil.cpp
++++ b/es-core/src/utils/FileSystemUtil.cpp
+@@ -1771,5 +1771,5 @@
+ 			preloaded.insert(path);
+ 
+-			auto doWork = [&](std::string* dir)
++			auto doWork = [trySaveStates](std::string* dir)
+ 			{
+ 				if (trySaveStates)
+diff --git a/es-core/src/components/HelpComponent.cpp b/es-core/src/components/HelpComponent.cpp
+--- a/es-core/src/components/HelpComponent.cpp
++++ b/es-core/src/components/HelpComponent.cpp
+@@ -191,4 +191,6 @@
+ {
+ 	GuiComponent::setOpacity(opacity);
++	if (!mGrid)
++		return;
+ 
+ 	for (auto i = 0; i < mGrid->getChildCount(); i++)
+diff --git a/es-app/src/scrapers/Scraper.cpp b/es-app/src/scrapers/Scraper.cpp
+--- a/es-app/src/scrapers/Scraper.cpp
++++ b/es-app/src/scrapers/Scraper.cpp
+@@ -97,5 +97,5 @@
+ 
+ 	if (isMediaSupported(ScraperMediaSource::Wheel) || isMediaSupported(ScraperMediaSource::Marquee))
+-		if (Settings::getInstance()->getString("ScrapperLogoSrc").empty() && !file->getMetadata(MetaDataId::Marquee).empty() && Utils::FileSystem::exists(file->getMetadata(MetaDataId::Marquee)))
++		if (!Settings::getInstance()->getString("ScrapperLogoSrc").empty() && !file->getMetadata(MetaDataId::Marquee).empty() && Utils::FileSystem::exists(file->getMetadata(MetaDataId::Marquee)))
+ 			return true;
+ 
+diff --git a/es-app/src/SystemData.cpp b/es-app/src/SystemData.cpp
+--- a/es-app/src/SystemData.cpp
++++ b/es-app/src/SystemData.cpp
+@@ -1436,27 +1436,17 @@
+ SystemData* SystemData::getRandomSystem()
+ {
+-	//  this is a bit brute force. It might be more efficient to just to a while (!gameSystem) do random again...
+-	unsigned int total = sSystemVector.count([](auto sys) { return sys->isGameSystem(); });
+-
+-	// get random number in range
+-	int target = Randomizer::random(total);
+-	//int target = (int)Math::round((std::rand() / (float)RAND_MAX) * (total - 1));
+-	for (auto it = sSystemVector.cbegin(); it != sSystemVector.cend(); it++)
+-	{
+-		if ((*it)->isGameSystem())
+-		{
+-			if (target > 0)
+-			{
+-				target--;
+-			}
+-			else
+-			{
+-				return (*it);
+-			}
+-		}
+-	}
+-
+-	// if we end up here, there is no valid system
+-	return NULL;
++	// Only pick among systems actually shown in the system view. Hidden systems and systems
++	// merged into a group are present in sSystemVector but not in the carousel, and setting
++	// the cursor to one of them silently does nothing (IList::setCursor returns false).
++	std::vector<SystemData*> visibleSystems;
++
++	for (auto system : sSystemVector)
++		if (system->isGameSystem() && system->isVisible())
++			visibleSystems.push_back(system);
++
++	if (visibleSystems.empty())
++		return nullptr;
++
++	return visibleSystems[Randomizer::random((int)visibleSystems.size())];
+ }
+ 
+diff --git a/es-core/src/Settings.h b/es-core/src/Settings.h
+--- a/es-core/src/Settings.h
++++ b/es-core/src/Settings.h
+@@ -143,4 +143,5 @@
+ 
+ 	bool mWasChanged;
++	bool mSettingsReadOnly = false;
+ 
+ 	std::map<std::string, bool> mDefaultBoolMap;
+diff --git a/es-core/src/Settings.cpp b/es-core/src/Settings.cpp
+--- a/es-core/src/Settings.cpp
++++ b/es-core/src/Settings.cpp
+@@ -452,5 +452,5 @@
+ bool Settings::saveFile()
+ {
+-	if (!mWasChanged)
++	if (!mWasChanged || mSettingsReadOnly)
+ 		return false;
+ 
+@@ -565,6 +565,7 @@
+ 	if(!result)
+ 	{
++		// Keep the original file and recover any complete restricted UI mode below.
++		mSettingsReadOnly = true;
+ 		LOG(LogError) << "Could not parse Settings file!\n   " << result.description();
+-		return;
+ 	}
+ 
+@@ -573,5 +574,37 @@
+ 	pugi::xml_node config = doc.child("config");
+ 	if (config)
++	{
+ 		root = config;
++		if (config.previous_sibling() || config.next_sibling())
++			mSettingsReadOnly = true;
++	}
++
++	// Legacy files can contain sibling settings without a config wrapper.
++	// Never persist defaults over damaged data or load an incomplete value.
++	for (auto node = root.first_child(); node; )
++	{
++		auto next = node.next_sibling();
++		const std::string type = node.name();
++		const std::string name = node.attribute("name").as_string();
++		const auto value = node.attribute("value");
++		if ((type != "bool" && type != "int" && type != "float" && type != "string")
++			|| name.empty() || !value || node.first_child())
++		{
++			mSettingsReadOnly = true;
++			root.remove_child(node);
++		}
++		else if (!result)
++		{
++			const std::string mode = value.value();
++			const bool restricted = type == "string" && name == "UIMode" &&
++				(mode == "Kid" || mode == "Kiosk" || mode == "Basic");
++			const bool forced = type == "bool" && (name == "ForceKid" || name == "ForceKiosk") && value.as_bool();
++			if (!restricted && !forced && !(type == "string" && name == "UIMode_passkey" && !mode.empty()))
++				root.remove_child(node);
++		}
++		node = next;
++	}
++	if (mSettingsReadOnly)
++		LOG(LogError) << "Settings file is incomplete. Saving is disabled until repaired.";
+ 
+ 	for(pugi::xml_node node = root.child("bool"); node; node = node.next_sibling("bool"))

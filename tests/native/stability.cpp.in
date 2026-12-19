@@ -1,0 +1,95 @@
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+#define WINSTRINGW(x) (x)
+#define LOG(x) std::cerr
+namespace Paths { std::string getUserEmulationStationPath() { return "."; } }
+namespace Utils { namespace FileSystem {
+bool exists(const std::string &path) { return std::filesystem::exists(path); }
+} }
+
+struct Settings {
+    bool mSettingsReadOnly = false, mWasChanged = false;
+    std::map<std::string, bool> mBoolMap;
+    std::map<std::string, std::string> mStringMap;
+    static Settings* getInstance() { static Settings s; return &s; }
+    void setString(std::string k, std::string v) { mStringMap[k] = v; }
+    void setBool(std::string k, bool v) { mBoolMap[k] = v; }
+    void setInt(std::string, int) {}
+    void setFloat(std::string, float) {}
+    std::string getString(std::string k) { return mStringMap[k]; }
+    bool getBool(std::string k) { return mBoolMap[k]; }
+    void loadFile();
+    bool saveFile();
+};
+
+struct FileData {
+    std::string getMetadata(MetaDataId id) { return id == MetaDataId::Marquee ? "logo.png" : ""; }
+};
+struct Scraper {
+    bool hasAnyMedia(FileData*);
+    bool isMediaSupported(ScraperMediaSource) { return true; }
+};
+namespace Randomizer { int random(int n) { assert(n > 0); return 0; } }
+struct SystemData {
+    bool visible, game;
+    bool isVisible() { return visible; }
+    bool isGameSystem() { return game; }
+    static SystemData* getRandomSystem();
+};
+std::vector<SystemData*> sSystemVector;
+struct GuiComponent {
+    int value = -1;
+    void setOpacity(unsigned char opacity) { value = opacity; }
+    int getChildCount() { return 1; }
+    GuiComponent* getChild(int) { return this; }
+};
+struct HelpComponent : GuiComponent {
+    GuiComponent* mGrid = nullptr;
+    void setOpacity(unsigned char);
+};
+
+int main() {
+    static_assert(std::has_virtual_destructor_v<Animation>);
+    HelpComponent help;
+    help.setOpacity(7);
+    assert(help.value == 7);
+    GuiComponent grid;
+    help.mGrid = &grid;
+    help.setOpacity(123);
+    assert(grid.value == 123);
+    SystemData hidden{false, true}, visible{true, true}, utility{true, false};
+    sSystemVector = {&hidden, &utility};
+    assert(SystemData::getRandomSystem() == nullptr);
+    sSystemVector.push_back(&visible);
+    assert(SystemData::getRandomSystem() == &visible);
+    FileData file;
+    Scraper scraper;
+    std::ofstream("logo.png").put('x');
+    assert(!scraper.hasAnyMedia(&file));
+    Settings::getInstance()->setString("ScrapperLogoSrc", "wheel");
+    assert(scraper.hasAnyMedia(&file));
+
+    auto load = [](const std::string &xml, bool writable) {
+        std::ofstream("es_settings.cfg") << xml;
+        Settings s;
+        s.loadFile();
+        s.mWasChanged = true;
+        assert(s.saveFile() == writable);
+        return s;
+    };
+    load("<config/>", true);
+    load("<not-settings/>", false);
+    std::string kid = "<string name='UIMode' value='Kid'/>";
+    std::string kiosk = "<string name='UIMode' value='Kiosk'/>";
+    assert(load(kid + "<string name='Name' value=''/>", true).getString("UIMode") == "Kid");
+    assert(load("<config>" + kid + "<int name='Bad'/></config>", false).getString("UIMode") == "Kid");
+    assert(load("<config>" + kiosk + "<bool", false).getString("UIMode") == "Kiosk");
+    assert(load("<config><bool name='ForceKid' value='true'/><int", false).getBool("ForceKid"));
+}

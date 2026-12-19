@@ -56,6 +56,23 @@ def _probe_environment(
     return result
 
 
+def check_ps3_storage(paths: EmbercadePaths, runtime: ProjectRuntime,
+                      environment: Mapping[str, str]) -> str | None:
+    """Resolve competing save trees without loading a game or generating a profile."""
+    profile = paths.emulator_configs / "rpcs3"
+    current = paths.saves / "ps3/rpcs3/dev_hdd0"
+    try:
+        result = subprocess.run(
+            backend_command(runtime.python, "check-ps3-storage", str(profile), str(current)),
+            capture_output=True, text=True, timeout=10, check=True,
+            env=_probe_environment(paths, runtime, environment),
+        )
+        choice = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return choice if choice in ("current", "legacy", "conflict") else None
+
+
 def check_choices(
     requests: list[tuple[str, Path]], paths: EmbercadePaths,
     runtime: ProjectRuntime, environment: Mapping[str, str],

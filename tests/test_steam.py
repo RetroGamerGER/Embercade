@@ -3,6 +3,8 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+import fcntl
+import hashlib
 import os
 import json
 import shutil
@@ -184,6 +186,315 @@ class SteamIntegrationTests(unittest.TestCase):
         self.assertEqual(result.appid, 4059814080)
         self.assertEqual(steam._text(steam._fields(self.entries()[0].value), "appname"), FRONTEND_PRODUCT_LABEL)
         self.assertFalse(self.register().changed)
+
+    def test_target_status_only_reads_saved_shortcuts_even_with_steam_running(self):
+        target = self.paths.data_root / "application/embercade-start"
+        with patch.object(steam, "steam_running", return_value=True) as running, \
+                patch.object(steam, "_atomic_write", side_effect=AssertionError("unexpected write")):
+            self.assertEqual(steam.steam_target_status(self.env, target), "")
+            self.assertFalse(self.file.exists())
+            self.write_entries(self.existing(name="Other", exe='"/games/Other.AppImage"'))
+            self.assertEqual(steam.steam_target_status(self.env, target), "")
+            for exe, expected in (
+                (f'"{target}"', ""), (str(target), ""),
+                (f'"{self.paths.launcher}"', "different"),
+                (f'"{target.parent}/Embercade.AppImage"', "different"),
+                ('"~/Applications/Embercade/Embercade-1.0-x86_64.AppImage"', "different"),
+                ('"/unknown/wrapper"', "ambiguous"),
+            ):
+                with self.subTest(exe=exe):
+                    self.write_entries(self.existing(name="EMBERCADE 1.0", exe=exe))
+                    before = self.tree()
+                    self.assertEqual(steam.steam_target_status(self.env, target), expected)
+                    self.assertEqual(self.tree(), before)
+            running.assert_not_called()
+
+    def test_versioned_shortcuts_need_explicit_replacement_and_keep_steam_identity(self):
+        for title, image in (
+            ("EMBERCADE 1.0.4", "Embercade-1.0.4-x86_64.AppImage"),
+            ("Embercade-1.0-x86_64.AppImage", "Embercade-1.0-x86_64.AppImage"),
+            ("Embercade-1.0.3-x86_64", "Embercade.AppImage"),
+            ("Embercade.AppImage", "Embercade.AppImage"),
+        ):
+            with self.subTest(title=title):
+                old = self.home / "Applications/Embercade" / image
+                self.write_entries(self.existing(name=title, exe=f'"{old}"'))
+                before = self.tree()
+                self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "different")
+                with self.assertRaisesRegex(steam.SteamError, "replace-existing"):
+                    self.register()
+                self.assertEqual(self.tree(), before)
+                result = self.register(replace_existing=True)
+                self.assertFalse(result.created)
+                self.assertEqual(result.appid, 4059814080)
+                self.assertEqual(len(self.entries()), 1)
+                fields = steam._fields(self.entries()[0].value)
+                self.assertEqual(steam._text(fields, "exe"), f'"{self.paths.launcher}"')
+                self.assertEqual(steam._text(fields, "LaunchOptions"), "start --windowed")
+                self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "")
+
+    def test_custom_steam_title_survives_registration_for_the_same_launcher(self):
+        self.write_entries(self.existing(name="Wohnzimmer"))
+        self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "")
+        self.register(replace_existing=True)
+        self.assertEqual(len(self.entries()), 1)
+        self.assertEqual(steam._text(steam._fields(self.entries()[0].value), "appname"), "Wohnzimmer")
+
+    def test_unclear_title_or_executable_prevents_replacement_and_duplicates(self):
+        for title, exe in (
+            ("Wohnzimmer", '"/games/Embercade-1.0-x86_64.AppImage"'),
+            ("Embercade 1.0.4 Beta", '"/games/Embercade.AppImage"'),
+            ("Embercade 1.0.4", '"/games/Other.AppImage"'),
+            ("Embercade", '"/games/Embercade.AppImage.bak"'),
+            ("Embercade 1.0", '"/bin/bash" "/games/Embercade.AppImage"'),
+            ("Wohnzimmer", "/bin/sh /games/Embercade.AppImage"),
+        ):
+            with self.subTest(title=title, exe=exe):
+                self.write_entries(self.existing(name=title, exe=exe))
+                before = self.tree()
+                self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "ambiguous")
+                with self.assertRaises(steam.SteamError):
+                    self.register(replace_existing=True)
+                self.assertEqual(self.tree(), before)
+
+    def test_target_status_checks_all_profiles_and_does_not_choose_between_entries(self):
+        second = self.home / ".local/share/Steam/userdata/99/config"
+        second.mkdir(parents=True)
+        self.write_entries(self.existing())
+        (second / "shortcuts.vdf").write_bytes(self.file.read_bytes())
+        self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "ambiguous")
+        (second / "shortcuts.vdf").unlink()
+        self.write_entries(self.existing(), self.existing(
+            name="Embercade 1.0.3", exe='"/games/Embercade.AppImage"', key="1", appid=3000000000,
+        ))
+        before = self.tree()
+        self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "ambiguous")
+        with self.assertRaisesRegex(steam.SteamError, "Multiple Embercade"):
+            self.register(replace_existing=True)
+        self.assertEqual(self.tree(), before)
+
+    def test_target_status_reports_unreadable_data_without_blocking_installation(self):
+        self.file.write_bytes(b"partial Steam write")
+        before = self.tree()
+        self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "unreadable")
+        with patch.object(steam, "discover_profiles", side_effect=PermissionError()):
+            self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "unreadable")
+        self.assertEqual(self.tree(), before)
+        self.write_entries(self.existing())
+        with patch.object(steam, "_MAX_SHORTCUT_BYTES", 32):
+            self.assertEqual(steam.steam_target_status(self.env, self.paths.launcher), "unreadable")
+
+    def migration_fixture(self):
+        self.running = self.enterContext(patch.object(steam, "steam_running", return_value=False))
+        self.old = self.home / "Applications/Embercade/Embercade-1.0-x86_64.AppImage"
+        self.starter = self.paths.data_root / "application/embercade-start"
+        self.starter.parent.mkdir(parents=True)
+        self.starter.write_bytes(b"#!/bin/sh\n")
+        self.starter.chmod(0o755)
+        self.write_entries(self.existing(exe=f'"{self.old}"'))
+
+    def test_migration_only_rewrites_exe_and_startdir_and_is_idempotent(self):
+        self.migration_fixture()
+        foreign = self.existing(name="Other", exe='"/other"', key="7", appid=77)
+        custom = self.existing(name="Mein Wohnzimmer", exe=f'"{self.old}"')
+        self.write_entries(foreign, custom)
+        self.file.chmod(0o640)
+        grid = self.profile / "grid"
+        grid.mkdir()
+        artwork = grid / "4059814080p.jpg"
+        artwork.write_bytes(b"personal artwork")
+        original = self.file.read_bytes()
+        before = self.tree()
+        self.assertEqual(steam.steam_migration_status(self.env, self.old), "ready")
+        self.assertEqual(self.tree(), before)
+        backup = steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        digest = hashlib.sha256(original).hexdigest()
+        self.assertEqual(backup.with_suffix(".vdf.sha256").read_text(), f"{digest}  shortcuts.vdf\n")
+        record, = json.loads((backup.parent / "restore.json").read_text())
+        self.assertEqual(record["path"], str(self.file))
+        self.assertEqual(record["mode"], 0o640)
+        self.assertEqual(record["sha256"], digest)
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o640)
+        other, migrated = self.entries()
+        self.assertEqual(other.raw, foreign.raw)
+        fields = steam._fields(migrated.value)
+        self.assertEqual(steam._text(fields, "exe"), f'"{self.starter}"')
+        self.assertEqual(steam._text(fields, "startdir"), f'"{self.starter.parent}"')
+        for field in custom.value:
+            if field.key.casefold() not in ("exe", "startdir"):
+                self.assertEqual(fields[field.key.casefold()].raw, field.raw)
+        self.assertEqual(list(grid.iterdir()), [artwork])
+        self.assertEqual(artwork.read_bytes(), b"personal artwork")
+        after = self.tree()
+        self.running.return_value = True
+        self.assertEqual(steam.steam_migration_status(self.env, self.old), "")
+        self.assertIsNone(steam.migrate_shortcut(self.env, self.old))
+        self.assertEqual(self.tree(), after)
+
+    def test_migration_accepts_classic_and_managed_image_targets(self):
+        self.migration_fixture()
+        for old in (self.paths.launcher, self.starter.parent / "Embercade.AppImage"):
+            with self.subTest(old=old):
+                self.write_entries(self.existing(exe=str(old)))
+                backup = steam.migrate_shortcut(self.env, old)
+                self.assertTrue(backup.is_file())
+                self.assertEqual(steam.steam_target_status(self.env, self.starter), "")
+                self.assertEqual(len(self.entries()), 1)
+
+    def test_existing_embercade_registration_migrates_without_new_artwork(self):
+        self.migration_fixture()
+        self.file.unlink()
+        registered = self.register()
+        grid = self.profile / "grid"
+        files = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in grid.iterdir()}
+        self.assertEqual(steam.steam_migration_status(self.env, self.paths.launcher), "ready")
+        steam.migrate_shortcut(self.env, self.paths.launcher)
+        fields = steam._fields(self.entries()[0].value)
+        self.assertEqual(steam._appid(fields), registered.appid)
+        self.assertEqual(steam._text(fields, "exe"), f'"{self.starter}"')
+        self.assertEqual({path: (path.read_bytes(), path.stat().st_mtime_ns) for path in grid.iterdir()}, files)
+
+    def test_migration_never_adds_entries_or_artwork(self):
+        self.migration_fixture()
+        self.file.unlink()
+        for existing in (False, True):
+            if existing:
+                self.write_entries(self.existing(name="Other", exe="/games/Other"))
+            before = self.tree()
+            self.assertEqual(steam.steam_migration_status(self.env, self.old), "")
+            self.assertIsNone(steam.migrate_shortcut(self.env, self.old))
+            self.assertEqual(self.tree(), before)
+
+    def assert_migration_deferred(self, expected):
+        before = self.tree()
+        self.assertEqual(steam.steam_migration_status(self.env, self.old), expected)
+        with self.assertRaises(steam.SteamError):
+            steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(self.tree(), before)
+
+    def test_migration_rejects_modified_launch_semantics(self):
+        self.migration_fixture()
+        old = self.existing(exe=f'"{self.old}"')
+        for key, value in (("LaunchOptions", "%command% -unsafe"), ("ShortcutPath", "extra"),
+                           ("FlatpakAppID", "test"), ("Devkit", 1), ("StartDir", 2),
+                           ("UnknownCommand", "/other/launcher")):
+            with self.subTest(field=key):
+                fields = tuple(field for field in old.value if field.key != key)
+                self.write_entries(steam._node("0", (*fields, steam._node(key, value))))
+                self.assert_migration_deferred("ambiguous")
+
+    def test_migration_keeps_steam_originating_desktop_entry(self):
+        self.migration_fixture()
+        old = self.existing(exe=f'"{self.old}"')
+        fields = tuple(field for field in old.value if field.key.casefold() != "shortcutpath")
+        entry = steam._node("ShortcutPath", str(self.paths.desktop_entry))
+        self.write_entries(steam._node("0", (*fields, entry)))
+        self.assertEqual(steam.steam_migration_status(self.env, self.old), "ready")
+        self.assertIsNotNone(steam.migrate_shortcut(self.env, self.old))
+        self.assertIn(entry.raw, self.file.read_bytes())
+        self.assertIn(f'"{self.starter}"'.encode(), self.file.read_bytes())
+
+    def test_migration_requires_one_exact_native_match_across_accounts(self):
+        self.migration_fixture()
+        self.running.return_value = True
+        self.assert_migration_deferred("running")
+        self.running.return_value = False
+        self.write_entries(self.existing(exe="/other/Embercade.AppImage"))
+        self.assert_migration_deferred("different")
+        self.write_entries(self.existing(exe=str(self.old)), self.existing(
+            exe=str(self.starter), appid=7, key="1",
+        ))
+        self.assert_migration_deferred("ambiguous")
+        self.write_entries(self.existing(exe=str(self.old)))
+        second = self.home / ".local/share/Steam/userdata/99/config/shortcuts.vdf"
+        second.parent.mkdir(parents=True)
+        second.write_bytes(self.file.read_bytes())
+        self.assert_migration_deferred("ambiguous")
+        second.unlink()
+        flatpak = self.home / ".var/app/com.valvesoftware.Steam/data/Steam/userdata/42/config"
+        flatpak.mkdir(parents=True)
+        self.file.rename(flatpak / "shortcuts.vdf")
+        self.assert_migration_deferred("ambiguous")
+
+    def test_migration_fails_closed_for_partial_and_symlinked_vdf_files(self):
+        self.migration_fixture()
+        external = self.home / "foreign.vdf"
+        self.file.rename(external)
+        self.file.symlink_to(external)
+        self.assert_migration_deferred("unreadable")
+        self.file.unlink()
+        self.file.write_bytes(b"partial")
+        self.assert_migration_deferred("unreadable")
+
+    def test_migration_respects_registration_and_file_locks(self):
+        self.migration_fixture()
+        self.paths.state_root.mkdir(parents=True)
+        for path in (self.paths.state_root / "steam-integration.lock", self.file):
+            with self.subTest(path=path), path.open("a+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                before = self.tree()
+                with self.assertRaises(steam.SteamError):
+                    steam.migrate_shortcut(self.env, self.old)
+                self.assertEqual(self.tree(), before)
+
+    def test_migration_rechecks_steam_after_backup_before_publication(self):
+        self.migration_fixture()
+        original = self.file.read_bytes()
+        self.running.side_effect = (False, False, True)
+        with self.assertRaises(steam.SteamError):
+            steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(self.file.read_bytes(), original)
+        self.assertEqual(list(self.profile.iterdir()), [self.file])
+
+    def test_migration_does_not_overwrite_a_concurrent_save_or_failed_backup(self):
+        self.migration_fixture()
+        original = self.file.read_bytes()
+        with patch.object(steam, "_migration_backup", side_effect=OSError("disk full")):
+            with self.assertRaises(steam.SteamError):
+                steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(self.file.read_bytes(), original)
+        backup = steam._migration_backup
+
+        def concurrent_save(*args):
+            result = backup(*args)
+            self.file.write_bytes(b"changed by Steam")
+            return result
+
+        with patch.object(steam, "_migration_backup", side_effect=concurrent_save):
+            with self.assertRaises(steam.SteamError):
+                steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(self.file.read_bytes(), b"changed by Steam")
+
+    def test_migration_requires_the_installed_starter_before_publication(self):
+        self.migration_fixture()
+        original = self.file.read_bytes()
+        self.starter.unlink()
+        with self.assertRaises(steam.SteamError):
+            steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(self.file.read_bytes(), original)
+        self.starter.symlink_to(self.paths.launcher)
+        with self.assertRaises(steam.SteamError):
+            steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(self.file.read_bytes(), original)
+
+    def test_migration_preserves_external_changes_immediately_after_publication(self):
+        self.migration_fixture()
+        original = self.file.read_bytes()
+        write = steam._atomic_write
+
+        def external_save(path, *args, **kwargs):
+            write(path, *args, **kwargs)
+            if path == self.file:
+                path.write_bytes(b"saved again by Steam")
+
+        with patch.object(steam, "_atomic_write", side_effect=external_save):
+            with self.assertRaisesRegex(steam.SteamError, "original file"):
+                steam.migrate_shortcut(self.env, self.old)
+        self.assertEqual(self.file.read_bytes(), b"saved again by Steam")
+        backup, = (self.paths.state_root / "steam-backups").glob("migration-*/shortcuts.vdf")
+        self.assertEqual(backup.read_bytes(), original)
 
     def test_existing_steam_identity_options_tags_and_permissions_survive(self):
         self.write_entries(self.existing())

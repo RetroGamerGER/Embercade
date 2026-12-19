@@ -9,7 +9,6 @@ import hashlib
 from dataclasses import replace
 from html.parser import HTMLParser
 import fcntl
-import shutil
 import os
 from pathlib import Path
 import re
@@ -19,7 +18,7 @@ import tempfile
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from embercade.rpcs3 import firmware_version, open_firmware_installer, Rpcs3RuntimeError
+from embercade.rpcs3 import activate_firmware, firmware_conflict, firmware_version, open_firmware_installer
 
 OFFICIAL_PAGE = 'https://www.playstation.com/en-us/support/hardware/ps3/system-software/'
 MAX_PUP = 512 * 1024 * 1024
@@ -137,13 +136,11 @@ def install(executable, paths, config, environment, pup: Path):
     from embercade.xbox_eeprom import _running
     if _running(executable): raise FirmwareError('Close RPCS3 before installing firmware')
     lock = os.open(paths.state / 'installer/ps3.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    activated = []
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if firmware_version(isolated):
             raise FirmwareError('Isolated PS3 firmware is already installed; no replacement performed')
-        names = ('dev_flash', 'dev_flash2', 'dev_flash3')
-        if any((isolated/name).exists() or (isolated/name).is_symlink() for name in names):
+        if firmware_conflict(isolated):
             raise FirmwareError('Existing isolated firmware files require inspection; nothing overwritten')
         verify_pup(pup)
         with tempfile.TemporaryDirectory(prefix='ps3-install-', dir=paths.cache/'installer') as directory:
@@ -153,20 +150,8 @@ def install(executable, paths, config, environment, pup: Path):
             open_firmware_installer(executable, private, {}, environment, pup=pup)
             source = private.emulator_configs/'rpcs3'
             version = firmware_version(source)
-            if not version or not all((source/name).is_dir() for name in names):
+            if not version:
                 raise FirmwareError('Native RPCS3 firmware installation is incomplete or was cancelled')
-            # Stage beside targets, so activation never depends on cross-device rename.
-            with tempfile.TemporaryDirectory(prefix='.firmware-', dir=isolated) as staging:
-                for name in names:
-                    shutil.copytree(source/name, Path(staging)/name, symlinks=False)
-                for name in names:
-                    target = isolated/name
-                    if target.exists() or target.is_symlink():
-                        raise FirmwareError('Firmware target changed during installation')
-                    (Path(staging)/name).rename(target)
-                    activated.append(target)
+            activate_firmware(source, isolated, version, record_source=False)
             return version
-    except BaseException:
-        for target in reversed(activated): shutil.rmtree(target)
-        raise
     finally: os.close(lock)

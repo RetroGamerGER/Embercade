@@ -8,7 +8,7 @@ download size and release notes. The product label remains EMBERCADE 1.0.
 
 Use a trusted copy of the following SHA-256 fingerprint for the stable Ed25519
 public key (exact PEM file). Keep this fingerprint independently of the files
-being checked. It identifies the public key embedded in the official 1.0.4
+being checked. It identifies the public key embedded in the official 1.0.5
 AppImage.
 
 ```text
@@ -17,7 +17,7 @@ AppImage.
 
 Download the AppImage, `embercade-update-key.pem`, `BUILD_INFO.json` and
 `BUILD_INFO.json.sig` to an empty folder. Run these commands there and stop on
-any failure. For 1.0.4 the final check reads the expected hash from the signed
+any failure. For 1.0.5 the final check reads the expected hash from the signed
 metadata and compares it with the local AppImage.
 
 ```sh
@@ -28,11 +28,11 @@ metadata and compares it with the local AppImage.
   python -I - <<'PY'
 import hashlib, json, pathlib
 info = json.loads(pathlib.Path("BUILD_INFO.json").read_bytes())
-image = pathlib.Path("Embercade-1.0.4-x86_64.AppImage")
+image = pathlib.Path("Embercade-1.0.5-x86_64.AppImage")
 with image.open("rb") as stream:
     identity = dict(filename=image.name, size=image.stat().st_size,
                     sha256=hashlib.file_digest(stream, "sha256").hexdigest())
-if info["channel"] != "stable" or info["version"] != "1.0.4" or info["image"] != identity:
+if info["channel"] != "stable" or info["version"] != "1.0.5" or info["image"] != identity:
     raise SystemExit("Incorrect release or image")
 print("Verified", image)
 PY
@@ -40,6 +40,42 @@ PY
 ```
 
 ## Switching an existing installation
+
+### One-time setup for older installations
+
+Starting with 1.0.5, open the new, verified official AppImage with the
+`wizard` argument. If Embercade recognizes your existing installation, choose
+**Set up update starter** on the welcome page or under **Desktop integration**.
+
+1. Close Embercade and any running games. Review the old and new paths, then
+   confirm the switch. Embercade saves the old installation records and
+   shortcuts, installs a managed copy and points the Games menu and existing
+   managed desktop shortcuts at `embercade-start`. A separate old download
+   and classic program directory remain in place. Your schedule is preserved.
+2. Steam has a separate confirmation. Fully close Steam to switch its existing
+   shortcut. If you prefer to wait, reopen the wizard later and choose
+   **Switch Steam shortcut**. Only the exact matching executable and working
+   directory change. The AppID, title, controller settings, artwork, favorites
+   and play time stay with the entry. No new Steam entry is created.
+3. Use the menu or the updated shortcut to start Embercade. Choose your
+   preferred schedule under **Embercade Settings → Software Updates**.
+   The one-time setup option disappears once the switch is complete.
+
+The wizard checks the classic or earlier desktop installation receipt and
+the files it owns. A modified menu, a missing proof of ownership or an active
+game prevents the switch. Ambiguous Steam profiles, wrappers, custom launch
+commands and Flatpak Steam require separate review. If the Steam step fails,
+the managed menu still works and setup can retry the Steam step independently.
+An interrupted desktop transaction is recovered on the next setup attempt.
+
+The backup paths appear on the completion page. Under
+`${XDG_STATE_HOME:-$HOME/.local/state}/embercade/`, `starter-migrations/`
+contains the original files and a `restore.json` inventory of their paths,
+permissions and checksums. `steam-backups/` holds the previous Steam shortcut
+file. Restoring an old Steam file can replace other shortcuts added since the
+backup. Review changes and close Steam before any manual restoration.
+
+### Installing a managed copy or adding a new Steam entry
 
 1. Close Embercade. Downloads through v1.0.2 need one manual upgrade to an
    official build containing the verification key. [Verify the new AppImage](#verifying-the-first-download)
@@ -63,6 +99,39 @@ shortcut. Running the AppImage file directly bypasses the starter. Direct
 launches, builds without a verification key and classic installations can
 check for releases and save preferences. They require a [manual upgrade](GETTING_STARTED.md#updating-embercade).
 Classic installations retain their [existing installer](ADVANCED_USAGE.md#updates-and-removal).
+
+### What happens to shortcuts during an in-app update?
+
+Steam, the desktop and the Games menu keep pointing to `embercade-start`.
+Updates and rollbacks swap the AppImage behind that starter. They leave the
+shortcuts and Steam AppID alone. Steam can stay open during an in-app update.
+A separate shortcut to an older download will still launch that download.
+Only changing the Steam shortcut itself requires closing Steam.
+
+## Older menu entries
+
+To keep using a direct AppImage path, run the **newly downloaded** AppImage
+with the `wizard` argument and select **Update local AppImage** (1.0.5 or later).
+This also works for older classic installations whose verified Games menu entry
+opens a versioned file such as
+`~/Applications/Embercade/Embercade-1.0-x86_64.AppImage` directly.
+Check the proposed path before confirming. The wizard requires a matching
+checksum file or external image manifest for the old file. A mismatch, a
+modified menu entry or an active Embercade session stops the replacement.
+
+The wizard saves a verified copy of the previous image and its accompanying
+files under `$XDG_STATE_HOME/embercade/image-backups/` (by default
+`~/.local/state/embercade/image-backups/`). It updates the file at the
+confirmed path and refreshes the checksum. When a matching release manifest
+is present beside the download, the wizard adapts its filename to the local
+path. Otherwise the earlier manifest stays with the backup.
+
+The classic launcher and existing Steam entries remain in place. Direct
+AppImage launches continue to require manual upgrades. Verify the installed
+package version using **Software Updates** or run the displayed path with
+`--version`. A warning about another Steam target means the shortcut needs
+separate review. To change it, exit Steam and select Steam integration in the
+full wizard.
 
 ## Choosing a schedule
 
@@ -139,12 +208,12 @@ requires a planned manual migration.
 
 1. Set the release version in `src/embercade/version.py`. Use a clean,
    reviewed source revision and matching [production Stage and build inputs](APPIMAGE.md#local-public-preparation).
-   Keep the output directory separate from earlier releases. For 1.0.4 the
+   Keep the output directory separate from earlier releases. For 1.0.5 the
    local preparation commands are
 
 ```sh
 pub=/path/to/embercade-update-key.pem
-image=dist/Embercade-1.0.4-x86_64.AppImage
+image=dist/Embercade-1.0.5-x86_64.AppImage
 ./scripts/appimage-build --public-candidate --update-public-key "$pub"
 ./scripts/update-release "$image" --public-key "$pub"
 ```
@@ -170,8 +239,8 @@ openssl pkeyutl -sign -inkey /protected/embercade-signing-key.pem -rawin \
 ./scripts/update-release "$image" --public-key "$pub" --verify
 ```
 
-5. Prepare a stable release tagged `v1.0.4` for this example. Attach exactly
-   one `Embercade-1.0.4-x86_64.AppImage`, `BUILD_INFO.json` and
+5. Prepare a stable release tagged `v1.0.5` for this example. Attach exactly
+   one `Embercade-1.0.5-x86_64.AppImage`, `BUILD_INFO.json` and
    `BUILD_INFO.json.sig` using these exact names. Also supply the matching
    `embercade-update-key.pem` for first-time verification. Include the usual
    build manifest, checksums, [sources and notices](SOURCE_ACCESS.md). Put

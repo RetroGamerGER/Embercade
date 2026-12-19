@@ -33,6 +33,9 @@ class InstallerStatusTests(unittest.TestCase):
             paths=EmbercadePaths.from_environment({'HOME':directory})
             version=paths.emulator_configs/'rpcs3/dev_flash/vsh/etc/version.txt'
             version.parent.mkdir(parents=True);version.write_text('release:04.9300:fixture\n')
+            self.assertFalse(status_report(paths,{},self.assessment(),BootstrapPlan(self.assessment(),()))['rpcs3'])
+            (paths.emulator_configs/'rpcs3/dev_flash2').mkdir()
+            (paths.emulator_configs/'rpcs3/dev_flash3').mkdir()
             from embercade.xemu import isolated_xemu_files
             file=isolated_xemu_files(paths).eeprom;file.parent.mkdir(parents=True);file.write_bytes(b'invalid')
             report=status_report(paths,{},self.assessment(),BootstrapPlan(self.assessment(),()))

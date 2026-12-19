@@ -1,5 +1,18 @@
 # Embercade Project State
 
+## Stability changes for 1.0.5
+
+The pinned batocera-launch runtime retains its Configgen Libretro adapter.
+Launcher patches 0042–0045, frontend patch 0020 and the catalog corrections
+address controller assignment, profile preservation, display changes and
+incomplete settings. RPCS3 and System Check share the save folder decision
+through the isolated backend. The controller exit bridge and the external
+Xenia provider now share one input state machine. See the [1.0.5 notes](RELEASE_1_0_5.md).
+
+The wizard supports a [one-time transition to managed updates](SOFTWARE_UPDATES.md#one-time-setup-for-older-installations).
+The desktop transaction transfers ownership after creating a verified backup.
+The separately confirmed Steam migration can be retried after closing Steam.
+
 ## System Check for 1.0.4
 
 Patch 0019 adds a native settings page and per-game launch error handling.

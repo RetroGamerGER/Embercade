@@ -4,9 +4,9 @@
 
 Open the [latest release](https://github.com/RetroGamerGER/Embercade/releases/latest)
 or choose your AppImage version in the [release history](https://github.com/RetroGamerGER/Embercade/releases).
-For v1.0.4, use `Embercade-1.0.4-sources-and-notices.tar.gz` and the
-matching `Embercade-1.0.4-sources.manifest.json`. The Git bundle
-`Embercade-1.0.4-public-source.bundle` contains the public project history
+For v1.0.5, use `Embercade-1.0.5-sources-and-notices.tar.gz` and the
+matching `Embercade-1.0.5-sources.manifest.json`. The Git bundle
+`Embercade-1.0.5-public-source.bundle` contains the public project history
 through the build revision. See [Software updates](SOFTWARE_UPDATES.md#verifying-the-first-download)
 for the signed release metadata and the public key fingerprint.
 
@@ -65,7 +65,7 @@ Do not archive an unfiltered build workspace that contains credential headers.
 
 | Covered component | Exact source reference / build and notice record |
 | --- | --- |
-| Batocera runtime and UI builder | [9d2f7fc](https://github.com/batocera-linux/batocera.linux/tree/9d2f7fc7d2436ba3bdccf64c8009dd73fa291f48), `upstream.lock`, all `patches/batocera-launch` and `scripts/runtime-prepare`; retain individual terms and original COPYING |
+| Batocera runtime and UI builder | [9d2f7fc](https://github.com/batocera-linux/batocera.linux/tree/9d2f7fc7d2436ba3bdccf64c8009dd73fa291f48), `upstream.lock`, the patches in `patches/batocera-launch` and `patches/batocera-catalog`, the runtime and catalog preparation scripts and the [1.0.5 attributions](RELEASE_1_0_5.md); retain individual terms and original COPYING |
 | Batocera EmulationStation | [1750dde](https://github.com/batocera-linux/batocera-emulationstation/tree/1750dded8c0fdff70630026f756a69fcad0bb995), all `patches/emulationstation`, included public helper headers and `scripts/ui-build`; embedded libraries/fonts keep their original notices |
 | Backend | Complete `integration/batocera` source and MIT notice, already included beside the installed client |
 | FreeImage 3.18.0 | `runtime/frontend-libs.lock` source URL/SHA and `scripts/frontend-libs-prepare`; original GPL2/GPL3/FIPL texts and build notice already in the payload |

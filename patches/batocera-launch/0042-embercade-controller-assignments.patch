@@ -1,0 +1,54 @@
+Selected Batocera 44 backports for the pinned Embercade launchers.
+Upstream batocera-linux/batocera.linux commits
+be4bdadafce2804b044bb61d340e0ca516daa925 (PCSX2 player slots)
+5c8db78d1d7d729e8e4c5b259e3ff4691da248f7 (emulated Wii profile defaults)
+04d6d486d7f5c9598d07291322cd422ad162a83d (Classic Controller Pro mode only)
+
+--- a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/controllers.py
++++ b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/controllers.py
+@@ -194,5 +194,5 @@
+ 
+     # Side wiimote. l2 for shaking actions
+-    if ('.side.' in rom.name) or (controller_mode is not None and controller_mode not in ('disabled', 'cc')):
++    if ('.side.' in rom.name) or (controller_mode is not None and controller_mode not in ('disabled', 'cc', 'pro')):
+         extra_options['Options/Sideways Wiimote'] = '1'
+         wii_mapping['x'] = 'Buttons/B'
+@@ -207,5 +207,5 @@
+     # i
+     if ('.is.' in rom.name or '.it.' in rom.name or '.in.' in rom.name) or (
+-        controller_mode is not None and controller_mode not in ('disabled', 'in', 'cc')
++        controller_mode is not None and controller_mode not in ('disabled', 'in', 'cc', 'pro')
+     ):
+         wii_mapping['joystick1up'] = 'IR/Up'
+@@ -638,5 +638,5 @@
+ 
+             if emulator.config.get_bool('use_pad_profiles'):
+-                if not _generate_controller_config_any_from_profiles(f, pad, emulator):
++                if not _generate_controller_config_any_from_profiles(f, pad, emulator, extra_options or {}):
+                     _generate_controller_config_any_auto(
+                         f,
+@@ -825,5 +825,5 @@
+ 
+ def _generate_controller_config_any_from_profiles(
+-    f: SupportsWrite[str], pad: Controller, emulator: Emulator, /
++    f: SupportsWrite[str], pad: Controller, emulator: Emulator, extra_options: Mapping[str, str], /
+ ) -> bool:
+     glob_path: Path | None = None
+@@ -851,4 +851,8 @@
+             ):
+                 _logger.debug('Eligible profile device found')
++                # Profiles don't store Source, so without it Dolphin leaves Wiimotes 2-4 at None
++                for key, val in extra_options.items():
++                    if not profile_config.has_option('Profile', key):
++                        f.write(f'{key} = {val}\n')
+                 for key, val in profile_config.items('Profile'):
+                     if key != 'Device':
+--- a/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
++++ b/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
+@@ -821,5 +821,5 @@
+             if nplayer <= multi_tap:
+                 pad_index = nplayer
+-                if multi_tap == 4 and pad.index != 0:
++                if multi_tap == 4 and nplayer != 1:
+                     # Skip Pad2 in the ini file when MultitapPort1 only
+                     pad_index = nplayer + 1

@@ -1,0 +1,29 @@
+diff --git a/python-src/batocera-launch/batocera_launch/config/es_settings.py b/python-src/batocera-launch/batocera_launch/config/es_settings.py
+--- a/python-src/batocera-launch/batocera_launch/config/es_settings.py
++++ b/python-src/batocera-launch/batocera_launch/config/es_settings.py
+@@ -17,5 +17,5 @@
+             return None
+ 
+-        return node.attrib['value']
++        return node.attrib.get('value')
+ 
+     def get_bool(self, key: str, /, default: bool = False) -> bool:
+@@ -41,5 +41,8 @@
+             return default
+ 
+-        return int(value)
++        try:
++            return int(value)
++        except ValueError:
++            return default
+ 
+     @classmethod
+@@ -47,6 +50,6 @@
+         try:
+             document = ET.parse(ES_SETTINGS)
+-        except Exception:
+-            document = ET.ElementTree[ET.Element[str]](ET.Element('config'))
++        except (OSError, ET.ParseError, LookupError, ValueError):
++            document = ET.ElementTree(ET.Element('config'))
+ 
+         return cls(document=document)

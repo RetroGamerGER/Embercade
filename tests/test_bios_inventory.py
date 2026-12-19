@@ -6,9 +6,12 @@ import unittest
 import zipfile
 
 from embercade.bios_inventory import (
+    BiosInventoryError,
+    RequirementEvaluator,
     build_bios_inventory,
     load_batocera_bios_requirements,
     render_documentation,
+    scan_bios_root,
 )
 
 
@@ -17,6 +20,28 @@ def _digest(value: bytes) -> str:
 
 
 class BiosInventoryTests(unittest.TestCase):
+    def test_digest_lists_match_either_revision_in_files_and_zip_members(self):
+        hashes = [_digest(b"first").upper(), _digest(b"second")]
+        entries = [{"file": "bios/direct", "md5": hashes},
+                   {"file": "bios/test.zip", "md5": hashes, "zippedFile": "inside"}]
+        rules = load_batocera_bios_requirements("systems = " + repr({"psx": {"biosFiles": entries}}))
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for value, status in ((b"first", "HASH_MATCH"), (b"second", "HASH_MATCH"),
+                                  (b"other", "HASH_MISMATCH")):
+                (root / "direct").write_bytes(value)
+                with zipfile.ZipFile(root / "test.zip", "w") as archive:
+                    archive.writestr("inside", value)
+                evaluator = RequirementEvaluator(scan_bios_root(root))
+                for rule in rules:
+                    self.assertEqual(evaluator.evaluate(rule)["status"], status)
+
+    def test_broken_digest_list_never_becomes_a_path_only_match(self):
+        for value in ([], 0, [None], [_digest(b"ok"), "bad"]):
+            entries = [{"file": "bios/test", "md5": value}]
+            with self.subTest(value=value), self.assertRaises(BiosInventoryError):
+                load_batocera_bios_requirements("systems = " + repr({"psx": {"biosFiles": entries}}))
+
     def _source(self) -> str:
         return f'''systems = {{
             "ps3": {{"name": "PlayStation 3", "biosFiles": [

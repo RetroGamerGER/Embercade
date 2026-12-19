@@ -9,6 +9,7 @@ trap 'rm -r -- "$catalog_source"' EXIT
 batocera_pin="$(python -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["upstream"]["batocera.linux"])' "$project_root/upstream.lock")"
 readarray -t catalog_paths < <(git -C "$reference_root/Batocera" ls-tree -r --name-only "$batocera_pin" | rg '(\.emulator\.yml$|\.core\.yml$|/es_systems.yml$|^python-src/batocera-es-system/.*\.py$|/scripts/batocera-systems$)')
 git -C "$reference_root/Batocera" archive "$batocera_pin" "${catalog_paths[@]}" | tar -x -C "$catalog_source"
+patch --directory "$catalog_source" --strip=1 --forward --fuzz=0 < "$project_root/patches/batocera-catalog/0001-embercade-catalog-corrections.patch"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$project_root/src" \
   "$project_root/.work/runtime/venv/bin/python" - "$catalog_root" "$project_root/.work/runtime/share/batocera/launch/defaults" "$batocera_pin" "$catalog_source" <<'PY'
 from pathlib import Path

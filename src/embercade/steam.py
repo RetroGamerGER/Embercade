@@ -8,17 +8,22 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, TextIO
+from typing import Callable, Iterator, Mapping, TextIO
 import fcntl
+import hashlib
 import json
 import os
+import re
 import stat
 import struct
 import tempfile
 import zlib
 
-from embercade.installer import UserInstallPaths
+from embercade.installer import InstallationError, UserInstallPaths
+from embercade.update_starter import IMAGE, STARTER, _sync_directory
 from embercade.version import FRONTEND_PRODUCT_LABEL
+
+_MAX_SHORTCUT_BYTES = 16 * 1024 * 1024
 
 
 class SteamError(RuntimeError):
@@ -51,7 +56,7 @@ def _node(key: str, value: str | int | tuple[Node, ...]) -> Node:
 
 
 def parse_vdf(data: bytes) -> tuple[Node, ...]:
-    if len(data) > 16 * 1024 * 1024:
+    if len(data) > _MAX_SHORTCUT_BYTES:
         raise SteamError("Steam shortcut file exceeds the safety limit")
     position = 0
 
@@ -126,12 +131,21 @@ def shortcut_id(executable: str, name: str = "Embercade") -> int:
     return zlib.crc32((executable + name).encode("utf-8")) | 0x80000000
 
 
-def update_shortcut(
-    data: bytes | None, launcher: Path, icon: Path, *, replace_existing: bool = False,
-) -> tuple[bytes, int, bool]:
-    if any(character in str(launcher) for character in ('"', "\n", "\r", "\0")):
-        raise SteamError("Installed launcher path cannot be quoted safely for Steam")
-    executable = f'"{launcher}"'
+_VERSION = r"[0-9]+\.[0-9]+(?:\.[0-9]+)?"
+_APPIMAGE = rf"embercade(?:-{_VERSION}(?:-x86_64)?)?\.appimage"
+
+
+@dataclass(frozen=True)
+class _ShortcutMatch:
+    index: int
+    status: str
+    known_title: bool
+
+
+def _shortcut_matches(
+    data: bytes | None, launcher: Path,
+) -> tuple[Node, list[_ShortcutMatch], set[int]]:
+    """Use the same identity rules for the read-only preview and registration."""
     root = parse_vdf(data) if data is not None else (_node("shortcuts", ()),)
     if len(root) != 1 or root[0].key.casefold() != "shortcuts" or root[0].kind != 0:
         raise SteamError("Expected one Steam shortcuts root object")
@@ -147,23 +161,96 @@ def update_shortcut(
         if appid in ids:
             raise SteamError("Duplicate Steam appid; refusing artwork changes")
         ids.add(appid)
-        name, exe = _text(fields, "appname"), _text(fields, "exe")
-        if exe.strip('"') == str(launcher):
-            matches.append(index)
-        elif name.casefold() in {"embercade", "embercade 0.5", FRONTEND_PRODUCT_LABEL.casefold()}:
-            if replace_existing:
-                matches.append(index)
-            else:
-                raise SteamError("An Embercade shortcut targets another executable; use --replace-existing to switch it explicitly")
+        name = _text(fields, "appname").casefold()
+        exe = _text(fields, "exe").strip()
+        quoted = len(exe) >= 2 and exe[0] == exe[-1] == '"'
+        if quoted:
+            exe = exe[1:-1]
+        # Steam may use the filename (with or without the extension) as title.
+        known_title = name == FRONTEND_PRODUCT_LABEL.casefold() or bool(re.fullmatch(
+            rf"embercade(?: {_VERSION}|-{_VERSION}(?:-x86_64)?)?|{_APPIMAGE}", name,
+        ))
+        filename = Path(exe).name
+        known_filename = filename in {"embercade", STARTER} or bool(re.fullmatch(_APPIMAGE, filename.casefold()))
+        if exe == str(launcher):
+            matches.append(_ShortcutMatch(index, "", known_title))
+        elif known_title or known_filename:
+            # A filename in a wrapper command is not sufficient to retarget it.
+            direct = (
+                exe.startswith(("/", "~/")) and not any(c in exe for c in ('"', "\n", "\r"))
+                and (quoted or not any(c.isspace() for c in exe))
+            )
+            status = "different" if known_title and known_filename and direct else "ambiguous"
+            matches.append(_ShortcutMatch(index, status, known_title))
+    return root[0], matches, ids
+
+
+@dataclass(frozen=True)
+class _SavedShortcut:
+    path: Path
+    identity: tuple[int, int]
+    data: bytes
+    mode: int
+    root: Node
+    match: _ShortcutMatch
+
+
+def _saved_shortcuts(environment: Mapping[str, str], launcher: Path) -> Iterator[_SavedShortcut]:
+    for profile in discover_profiles(environment):
+        path = profile / "shortcuts.vdf"
+        _safe_path(path)
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                    raise SteamError("Steam shortcut file is not a user-owned regular file")
+                if info.st_size > _MAX_SHORTCUT_BYTES:
+                    raise SteamError("Steam shortcut file exceeds the safety limit")
+                data = stream.read(info.st_size + 1)
+                if len(data) != info.st_size:  # Steam may still be saving the file.
+                    raise SteamError("Steam shortcut file changed during inspection")
+        except FileNotFoundError:
+            continue
+        root, matches, _ = _shortcut_matches(data, launcher)
+        for match in matches:
+            yield _SavedShortcut(path, (info.st_dev, info.st_ino), data, stat.S_IMODE(info.st_mode), root, match)
+
+
+def steam_target_status(environment: Mapping[str, str], launcher: Path) -> str:
+    """Inspect saved Steam targets across accounts, even while Steam is open."""
+    try:
+        matches = _saved_shortcuts(environment, launcher)
+        first = next(matches, None)
+        if next(matches, None):
+            return "ambiguous"
+        return first.match.status if first else ""
+    except (OSError, SteamError, ValueError):
+        return "unreadable"
+
+
+def update_shortcut(
+    data: bytes | None, launcher: Path, icon: Path, *, replace_existing: bool = False,
+) -> tuple[bytes, int, bool]:
+    if any(character in str(launcher) for character in ('"', "\n", "\r", "\0")):
+        raise SteamError("Installed launcher path cannot be quoted safely for Steam")
+    executable = f'"{launcher}"'
+    root, matches, ids = _shortcut_matches(data, launcher)
+    entries = root.value
     if len(matches) > 1:
         raise SteamError("Multiple Embercade shortcuts; review duplicates in Steam")
     if matches:
-        index = matches[0]
+        match = matches[0]
+        if match.status == "ambiguous":
+            raise SteamError("A custom or ambiguous shortcut targets another executable; review it in Steam")
+        if match.status == "different" and not replace_existing:
+            raise SteamError("An Embercade shortcut targets another executable; use --replace-existing to switch it explicitly")
+        index = match.index
         entry = entries[index]
         fields = _fields(entry.value)
         appid = _appid(fields)  # Never rederive an existing Steam-assigned identity.
-        desired = {"appname": FRONTEND_PRODUCT_LABEL, "exe": executable,
-                   "startdir": f'"{launcher.parent}"', "icon": str(icon)}
+        desired = {"exe": executable, "startdir": f'"{launcher.parent}"', "icon": str(icon)}
+        if match.known_title:
+            desired["appname"] = FRONTEND_PRODUCT_LABEL
         replacement = []
         for field in entry.value:
             key = field.key.casefold()
@@ -192,7 +279,7 @@ def update_shortcut(
             "LastPlayTime": 0, "FlatpakAppID": "", "tags": (),
         }
         changed = [*entries, _node(str(index), tuple(_node(key, value) for key, value in values.items()))]
-    updated = _node(root[0].key, tuple(changed)).raw + b"\x08"
+    updated = _node(root.key, tuple(changed)).raw + b"\x08"
     parse_vdf(updated)
     return updated, appid, not matches
 
@@ -245,7 +332,9 @@ def _snapshot(path: Path) -> tuple[bytes | None, int]:
     return path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
 
 
-def _atomic_write(path: Path, content: bytes, mode: int) -> None:
+def _atomic_write(
+    path: Path, content: bytes, mode: int, *, before_replace: Callable[[], None] | None = None,
+) -> None:
     descriptor, name = tempfile.mkstemp(prefix=".embercade-steam-", dir=path.parent)
     temporary = Path(name)
     try:
@@ -254,9 +343,150 @@ def _atomic_write(path: Path, content: bytes, mode: int) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         temporary.chmod(mode)
+        if before_replace is not None:
+            before_replace()
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+# Migration changes a single path pair. A command wrapper, a Flatpak launch or
+# a future field with unknown semantics needs review in Steam instead.
+_MIGRATION_FIELDS = {
+    "appid", "appname", "exe", "startdir", "icon", "shortcutpath", "launchoptions",
+    "ishidden", "allowdesktopconfig", "allowoverlay", "openvr", "devkit", "devkitgameid",
+    "devkitoverrideappid", "lastplaytime", "flatpakappid", "sortas", "tags",
+}
+
+
+def _simple_launch(fields: Mapping[str, Node], desktop_entry: Path) -> bool:
+    if fields.keys() - _MIGRATION_FIELDS or "startdir" not in fields or fields["startdir"].kind != 1:
+        return False
+    # Steam can record the originating Games menu entry alongside a direct Exe.
+    # That exact entry is retained at the same path during migration.
+    if "shortcutpath" in fields and _text(fields, "shortcutpath") not in ("", str(desktop_entry)):
+        return False
+    for name in ("flatpakappid", "devkitgameid"):
+        if name in fields and _text(fields, name):
+            return False
+    for name in ("devkit", "devkitoverrideappid"):
+        if name in fields and (fields[name].kind != 2 or fields[name].value != bytes(4)):
+            return False
+    return "launchoptions" not in fields or _text(fields, "launchoptions") in {"", "start", "start --windowed"}
+
+
+def _migration_candidate(
+    environment: Mapping[str, str], old: Path,
+) -> tuple[str, _SavedShortcut | None]:
+    paths = UserInstallPaths.from_environment(environment)
+    starter = paths.data_root / "application" / STARTER
+    matches = _saved_shortcuts(environment, old)
+    candidate = next(matches, None)
+    if not candidate:
+        return "", None
+    if next(matches, None):
+        return "ambiguous", None
+    fields = _fields(candidate.root.value[candidate.match.index].value)
+    exe = _text(fields, "exe")
+    if exe in (str(starter), f'"{starter}"'):
+        return "", None
+    if candidate.match.status:
+        return candidate.match.status, None
+    if (candidate.path.is_relative_to(paths.home / ".var/app/com.valvesoftware.Steam")
+            or not old.is_absolute() or ".." in old.parts
+            or (old not in (paths.launcher, starter.parent / IMAGE)
+                and not re.fullmatch(_APPIMAGE, old.name.casefold()))
+            or exe not in (str(old), f'"{old}"')
+            or any(c in str(starter) for c in ('"', "\n", "\r", "\0"))
+            or not _simple_launch(fields, paths.desktop_entry)):
+        return "ambiguous", None
+    if steam_running():
+        return "running", None
+    return "ready", candidate
+
+
+def steam_migration_status(environment: Mapping[str, str], old: Path) -> str:
+    """Preview an exact legacy target across all accounts without taking write locks."""
+    try:
+        return _migration_candidate(environment, old)[0]
+    except (SteamError, InstallationError, OSError, ValueError):
+        return "unreadable"
+
+
+def _retarget(shortcut: _SavedShortcut, starter: Path) -> bytes:
+    entries = list(shortcut.root.value)
+    index = shortcut.match.index
+    entry = entries[index]
+    changes = {"exe": f'"{starter}"', "startdir": f'"{starter.parent}"'}
+    fields = tuple(
+        _node(field.key, changes[field.key.casefold()]) if field.key.casefold() in changes else field
+        for field in entry.value
+    )
+    entries[index] = _node(entry.key, fields)
+    data = _node(shortcut.root.key, tuple(entries)).raw + b"\x08"
+    parse_vdf(data)
+    return data
+
+
+def _migration_backup(state: Path, shortcut: _SavedShortcut) -> Path:
+    root = state / "steam-backups"
+    _safe_path(root / "probe")
+    root.mkdir(mode=0o700, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="migration-", dir=root))
+    backup = folder / "shortcuts.vdf"
+    digest = hashlib.sha256(shortcut.data).hexdigest()
+    _atomic_write(backup, shortcut.data, 0o600)
+    _atomic_write(folder / "shortcuts.vdf.sha256", f"{digest}  shortcuts.vdf\n".encode(), 0o600)
+    record = dict(path=str(shortcut.path), original=backup.name, mode=shortcut.mode, sha256=digest)
+    _atomic_write(folder / "restore.json", (json.dumps([record]) + "\n").encode(), 0o600)
+    if _snapshot(backup)[0] != shortcut.data:
+        raise SteamError("Steam shortcut backup verification failed")
+    for directory in (folder, root, state):
+        _sync_directory(directory)
+    return backup
+
+
+def migrate_shortcut(environment: Mapping[str, str], old: Path) -> Path | None:
+    """Retarget an approved existing entry. Never add a shortcut or touch its artwork."""
+    try:
+        status, original = _migration_candidate(environment, old)
+        if not status:
+            return None
+        if original is None:
+            raise SteamError(f"Cannot migrate Steam shortcut: {status}")
+        paths = UserInstallPaths.from_environment(environment)
+        starter = paths.data_root / "application" / STARTER
+        changed = _retarget(original, starter)
+
+        def recheck() -> None:
+            _safe_path(starter)
+            if not starter.is_file() or not os.access(starter, os.X_OK):
+                raise SteamError("The installed update starter is unavailable")
+            if _migration_candidate(environment, old) != ("ready", original):
+                raise SteamError("Steam started or its shortcuts changed during migration")
+
+        state = paths.state_root
+        lock_path = state / "steam-integration.lock"
+        _safe_path(lock_path)
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+        with (os.fdopen(os.open(lock_path, flags | os.O_RDWR | os.O_CREAT, 0o600), "r+b") as lock,
+              os.fdopen(os.open(original.path, flags | os.O_RDONLY), "rb") as source):
+            for stream in (lock, source):
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = os.fstat(source.fileno())
+            if (locked.st_dev, locked.st_ino) != original.identity:
+                raise SteamError("Steam shortcut file changed before it could be locked")
+            recheck()
+            backup = _migration_backup(state, original)
+            _atomic_write(original.path, changed, original.mode, before_replace=recheck)
+            _sync_directory(original.path.parent)
+            if _snapshot(original.path) != (changed, original.mode) or steam_running():
+                # Steam may already own the file. Never overwrite a concurrent save.
+                raise SteamError(f"Steam changed during migration. The original file is in {backup}")
+            return backup
+    except (InstallationError, OSError, ValueError) as error:
+        raise SteamError(f"Could not migrate Steam shortcut: {error}") from error
 
 
 @dataclass(frozen=True)

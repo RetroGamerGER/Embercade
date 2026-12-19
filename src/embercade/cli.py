@@ -205,6 +205,12 @@ def _parser() -> argparse.ArgumentParser:
     installer.add_argument("--no-menu", action="store_true")
     installer.add_argument("--shortcut", action="store_true")
     installer.add_argument("--original-image", action="store_true")
+    installer.add_argument("--replace-legacy", type=Path, metavar="PATH",
+                           help="confirm replacing the verified AppImage referenced by the classic menu")
+    installer.add_argument("--migrate-to-starter", type=Path, metavar="PATH",
+                           help="move verified menu and desktop entries from PATH to the update starter")
+    installer.add_argument("--migrate-steam", action="store_true",
+                           help="also move the matching existing Steam shortcut when Steam is closed")
     host_install = subparsers.add_parser("host-install", help="private graphical installer terminal worker")
     host_install.add_argument("--result", type=Path, required=True)
     host_install.add_argument("--language", choices=("de", "en"), required=True)
@@ -839,7 +845,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.action == "desktop":
                 from embercade.desktop_integration import integrate
                 print(json.dumps(integrate(os.environ, menu=not args.no_menu,
-                    shortcut=args.shortcut, local_image=not args.original_image)))
+                    shortcut=args.shortcut, local_image=not args.original_image,
+                    replace_legacy=args.replace_legacy, migrate_to_starter=args.migrate_to_starter,
+                    migrate_steam=args.migrate_steam)))
                 return 0
             resolver = ExecutableResolver(executable_config(config), providers=emulator_provider_config(config),
                                           environment=os.environ)

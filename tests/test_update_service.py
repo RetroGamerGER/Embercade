@@ -307,6 +307,29 @@ class UpdateServiceTests(unittest.TestCase):
         self.assertEqual(self.install.image.read_bytes(), self.old)
         self.assertFalse(self.install.plan.exists())
 
+    def test_rollback_waits_for_durable_plan_before_confirming(self):
+        from embercade import update_client
+
+        receipt = self.install.registered()
+        receipt["updates"]["previous"] = "1.0.4"
+        self.install.previous.write_bytes(self.old)
+        starter._write_json(self.install.receipt, receipt)
+        sync = starter._sync_directory
+
+        def delayed_sync(path):
+            if path == self.install.state_root:
+                time.sleep(2.2)  # Longer than the status query timeout.
+            sync(path)
+
+        with update_service(self.env) as directory, \
+                patch.dict(os.environ, {"EMBERCADE_UPDATE_SOCKET": str(directory / "command")}), \
+                patch.object(starter, "_sync_directory", side_effect=delayed_sync), \
+                patch.object(starter, "schedule", wraps=starter.schedule) as schedule:
+            self.assertEqual(update_client.request(["rollback"]), 0)
+            schedule.assert_called_once()
+            self.assertEqual(starter.planned_action(self.env), "rollback")
+            self.assertEqual(self.install.image.read_bytes(), self.old)
+
     def test_real_cli_socket_approval_and_clean_shutdown(self):
         prefs.save_preferences(prefs.preset("manual"), self.env)
         with update_service(self.env) as directory:
