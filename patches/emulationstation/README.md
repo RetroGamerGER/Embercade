@@ -65,3 +65,9 @@ failure per system and system information. Display values never become
 commands. The host validates section names again after a normal frontend
 exit. Removing one entry or the complete history needs a separate confirmed
 action. Independent readers leave the library check and its results intact.
+
+`0022-embercade-emulator-updates.patch` adds a controller-operated submenu
+to Software Updates. The overview, per-emulator status and notifications
+share a single asynchronous poll. The host accepts fixed action and provider
+names. Online release text is only displayed. File selection hands control
+to the existing section editor after the frontend closes.

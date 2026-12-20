@@ -1097,6 +1097,14 @@ GERMAN.update({
     "RetroArch cores": "RetroArch-Kerne",
     "RetroArch cores folder": "Ordner mit RetroArch-Kernen",
     "Xbox 360 · Xenia Edge": "Xbox 360 · Xenia Edge",
+    "Use this emulator file?": "Diese Emulator-Datei verwenden?",
+    "Only continue if you trust this file. If it replaces a managed copy, you can restore the old version in Emulator Updates.":
+        "Fahre nur fort, wenn du der Datei vertraust. Eine ersetzte Kopie kannst du unter „Emulator-Updates“ wiederherstellen.",
+    "Select a trusted AppImage. Embercade keeps a backup when you replace the installed copy.":
+        "Wähle eine vertrauenswürdige AppImage. Beim Austausch sichert Embercade die bisherige Version.",
+    "You can also select the official Linux SDL ZIP file.": "Du kannst auch die offizielle Linux-SDL-ZIP-Datei auswählen.",
+    "Close the game, library and emulator settings before updating.":
+        "Schließe vor dem Update das Spiel, die Bibliothek und die Emulator-Einstellungen.",
     "Xenia Edge AppImage": "Xenia-Edge-AppImage",
     "shadPS4 AppImage": "shadPS4-AppImage",
     "PSP system files": "PSP-Systemdateien",

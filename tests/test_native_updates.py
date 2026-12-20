@@ -24,7 +24,8 @@ class NativeUpdateTests(unittest.TestCase):
         cls.work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.work.cleanup)
         root = Path(cls.work.name)
-        for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0018", "EmbercadeUpdates")):
+        for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0018", "EmbercadeUpdates"),
+                             ("0022", "EmbercadeUpdates")):
             source, = (PROJECT / "patches/emulationstation").glob(number + "-*.patch")
             subprocess.run(["git", "apply", "--no-index", "--include=es-app/src/" + name + ".h",
                             source], cwd=root, check=True,
@@ -36,11 +37,25 @@ class NativeUpdateTests(unittest.TestCase):
 
 int main(int argc, char** argv)
 {
-    if (argc > 2)
+    if (argc > 2 && std::string(argv[2]) != "inspect-emulators")
         return EmbercadeUpdates::command(argv[2], argc > 3 ? argv[3] : "", argv[1]) ? 0 : 1;
     auto status = EmbercadeUpdates::readStatus(argv[1]);
     if (status.empty())
         return 2;
+    if (argc > 2)
+    {
+        EmbercadeUpdates::Monitor monitor;
+        monitor.data = status;
+        std::cout << monitor.automatic() << " " << monitor.busy() << "\n";
+        for (auto id : { "edge", "ps" })
+        {
+            auto row = EmbercadeUpdates::emulator(status, id);
+            std::cout << id << " " << row["version"] << " "
+                      << EmbercadeUpdates::canCheck(row["state"]) << " "
+                      << EmbercadeUpdates::batchDownload(row) << "\n";
+        }
+        return 0;
+    }
     std::cout << EmbercadeUpdates::preset(status) << "\n"
               << status["state"] << "\n" << status["notes"] << "\n";
 }
@@ -110,6 +125,34 @@ int main(int argc, char** argv)
             self.script("printf '%s' '" + text + "'\nexit " + str(code))
             result = self.run_client()
             self.assertEqual((result.returncode, result.stdout), (2, ""))
+
+    def test_independent_emulator_activity_and_batch_eligibility(self):
+        base = ("state\tcurrent\nversion\t1.0.8\ninterval\tmanual\ndownload\task\ninstall\task\n"
+                "edge_version\t77f2cca\nps_version\t0.19.0\nps_confirm\t0\n")
+        for extra, expected in (
+            ("emulator_auto\t1\nedge_state\tchecking\nps_state\tavailable\n",
+             ["1 1", "edge 77f2cca 0 0", "ps 0.19.0 1 1"]),
+            ("emulator_auto\t0\nedge_state\tpaused\nedge_confirm\t0\nps_state\tdownloading\n",
+             ["0 1", "edge 77f2cca 0 1", "ps 0.19.0 0 0"]),
+            ("emulator_auto\t0\nedge_state\tavailable\nedge_confirm\t1\nps_state\tskipped\n",
+             ["0 0", "edge 77f2cca 1 0", "ps 0.19.0 1 0"]),
+            ("emulator_auto\t1\nedge_state\tavailable\nps_state\texternal\n",
+             ["1 0", "edge 77f2cca 1 0", "ps 0.19.0 0 0"]),
+        ):
+            with self.subTest(extra=extra):
+                self.script("printf '%s' '" + base + extra + "'")
+                result = self.run_client("inspect-emulators")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), expected)
+
+    def test_emulator_commands_select_the_requested_target(self):
+        self.script('test "$1" = updates && test "$#" -eq 3 || exit 9\nprintf "%s %s" "$2" "$3"')
+        for command, value in (("check", "all"), ("fetch", "edge"), ("pause", "ps"),
+                               ("restart", "edge"), ("exit", "ps"), ("restore", "ps"),
+                               ("mode", "ps-manual"), ("mode", "edge-automatic")):
+            with self.subTest(command=command, value=value):
+                result = self.run_client("emu-" + command, value)
+                self.assertEqual((result.returncode, result.stdout), (0, f"emu-{command} {value}"))
 
     def test_no_helper_is_spawned_if_the_service_is_not_present(self):
         self.env.pop("EMBERCADE_UPDATE_SOCKET")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -608,25 +609,40 @@ def run_production(
     config_path: Path | None = None,
     open_setup: Callable[..., int] | None = None,
 ) -> int:
-    from embercade.update_starter import shared_session
+    from embercade.update_starter import _lock, shared_session
+    from embercade.emulator_updates import LibraryExit
     from embercade.updates import update_service
 
     env = os.environ if environment is None else environment
-    gamelists: dict[str, Path] = {}
-    marker = paths.runtime / "session" / ("setup-" + secrets.token_hex(16))
-    with shared_session(env), update_service(env) as updates:
-        with gamelist_commit_queue(gamelists, paths.rom_root, paths.state / "gamelist-backups") as endpoint:
-            command = production_command(
-                layout, paths, config, environment=environment, frontend_arguments=frontend_arguments,
-                gamelist_endpoint=endpoint, gamelists=gamelists, config_path=config_path,
-                update_endpoint=updates,
-                setup_request=marker.name if open_setup else None,
-            )
-            try:
-                status = subprocess.run(command, check=False).returncode
-                target = _setup_target(marker) if status == 0 and open_setup else None
-            finally:
-                marker.unlink(missing_ok=True)
+    with shared_session(env):
+        while True:
+            lifecycle = LibraryExit()
+            gamelists: dict[str, Path] = {}
+            marker = paths.runtime / "session" / ("setup-" + secrets.token_hex(16))
+            with update_service(env, paths=paths, config=config, config_path=config_path,
+                                lifecycle=lifecycle) as updates:
+                # A second frontend without a service also holds this lock.
+                # Drop the old file mounts before activating a verified image.
+                guard = nullcontext()
+                if config.get("emulators") or config.get("executables"):
+                    paths.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    guard = _lock(paths.state / "emulator-library.lock", shared=True)
+                with guard, gamelist_commit_queue(
+                    gamelists, paths.rom_root, paths.state / "gamelist-backups"
+                ) as endpoint:
+                    command = production_command(
+                        layout, paths, config, environment=environment, frontend_arguments=frontend_arguments,
+                        gamelist_endpoint=endpoint, gamelists=gamelists, config_path=config_path,
+                        update_endpoint=updates, setup_request=marker.name if open_setup else None,
+                    )
+                    try:
+                        status = subprocess.run(command, check=False).returncode
+                        target = _setup_target(marker) if status == 0 and open_setup else None
+                        lifecycle.closed = status == 0 and target is None
+                    finally:
+                        marker.unlink(missing_ok=True)
+            if not lifecycle.reopen:
+                break
     # The wizard can save preferences and relaunch Embercade. Release the
     # session locks and finish the gamelist queue before handing off to it.
     if target is not None and open_setup:

@@ -1,0 +1,677 @@
+diff --git a/es-app/src/EmbercadeUpdates.h b/es-app/src/EmbercadeUpdates.h
+--- a/es-app/src/EmbercadeUpdates.h
++++ b/es-app/src/EmbercadeUpdates.h
+@@ -70,6 +70,37 @@
+ 	return data;
+ }
+ 
++// Only fixed keys cross the command socket. Extract each emulator's values
++// from the existing snapshot so one poll refreshes the whole update menu.
++inline Status emulator(const Status& data, const std::string& id)
++{
++	Status row;
++	const auto prefix = id + "_";
++	for (const auto& pair : data)
++		if (pair.first.compare(0, prefix.size(), prefix) == 0)
++			row[pair.first.substr(prefix.size())] = pair.second;
++	return row;
++}
++
++inline bool busyState(const std::string& state)
++{
++	return state == "checking" || state == "downloading";
++}
++
++inline bool canCheck(const std::string& state)
++{
++	return state == "idle" || state == "current" || state == "available" ||
++		state == "skipped" || state == "failed";
++}
++
++inline bool batchDownload(const Status& row)
++{
++	auto state = row.find("state");
++	auto confirm = row.find("confirm");
++	return state != row.end() && confirm != row.end() && confirm->second == "0" &&
++		(state->second == "available" || state->second == "paused");
++}
++
+ // Keep one outstanding status query, even when the user closes the page.
+ // The worker has no GUI references. Results are consumed on the render thread.
+ struct Monitor
+@@ -81,6 +112,19 @@
+ 	bool refresh = true;
+ 	bool viewing = false;
+ 	bool explicitQuit = false;
++
++	bool busy() const
++	{
++		for (auto key : { "state", "edge_state", "ps_state" })
++			if (data.count(key) && busyState(data.at(key))) return true;
++		return false;
++	}
++
++	bool automatic() const
++	{
++		return !data.count("interval") || data.at("interval") != "manual" ||
++			(data.count("emulator_auto") && data.at("emulator_auto") == "1");
++	}
+ 
+ 	bool poll(unsigned int now)
+ 	{
+@@ -98,9 +142,9 @@
+ 			}
+ 		}
+ 
+-		const bool busy = data.count("state") && (data.at("state") == "checking" || data.at("state") == "downloading");
+-		const unsigned int interval = viewing && busy ? 1500 : (busy || viewing ? 5000 : 60000);
+-		if (!refresh && ((!viewing && !busy && data.count("interval") && data.at("interval") == "manual") || now - last < interval))
++		const bool working = busy();
++		const unsigned int interval = viewing && working ? 1500 : (working || viewing ? 5000 : 60000);
++		if (!refresh && ((!viewing && !working && !automatic()) || now - last < interval))
+ 			return false;
+ 		last = now;
+ 		refresh = false;
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -476,6 +476,11 @@
+ };
+ }
+ 
++void chooseEmulatorFile(Window* window, bool playstation)
++{
++	requestSetup(window, playstation ? "shadps4" : "xenia");
++}
++
+ void openSettings(Window* window)
+ {
+ 	auto menu = new GuiSettings(window, tr("CHANGE SETUP"));
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.h b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -8,6 +8,7 @@
+ {
+ 	void open(Window* window);
+ 	void openSettings(Window* window);
++	void chooseEmulatorFile(Window* window, bool playstation);
+ 	void openHistory(Window* window);
+ 	void openInformation(Window* window);
+ 	void openEmulators(Window* window, const std::string& system);
+diff --git a/es-app/src/guis/GuiEmbercadeUpdates.h b/es-app/src/guis/GuiEmbercadeUpdates.h
+--- a/es-app/src/guis/GuiEmbercadeUpdates.h
++++ b/es-app/src/guis/GuiEmbercadeUpdates.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "EmbercadeUpdates.h"
++#include "guis/GuiEmbercadeSystemCheck.h"
+ #include "components/OptionListComponent.h"
+ #include "guis/GuiMsgBox.h"
+ #include "guis/GuiSettings.h"
+@@ -10,6 +11,7 @@
+ class GuiEmbercadeUpdates : public GuiSettings
+ {
+ 	using Options = std::vector<std::pair<std::string, std::string>>;
++	const std::string page;
+ 	unsigned int seen = 0;
+ 	EmbercadeUpdates::Status snapshot;
+ 
+@@ -22,7 +24,11 @@
+ 			window->pushGui(new GuiMsgBox(window, _("This update action is unavailable. Check the update status and try again.")));
+ 			return;
+ 		}
+-		if (action == "restart" || action == "rollback")
++		// The host reopens the library with fresh provider mounts. This
++		// restart must not activate a separately scheduled Embercade update.
++		if (action == "emu-restart" || action == "emu-restore")
++			Utils::Platform::quitES(Utils::Platform::QuitMode::QUIT);
++		else if (action == "restart" || action == "rollback")
+ 		{
+ 			monitor.explicitQuit = true;
+ 			Utils::Platform::quitES(Utils::Platform::QuitMode::QUIT);
+@@ -58,14 +64,191 @@
+ 		addWithLabel(label, std::make_shared<TextComponent>(mWindow, value, theme->Text.font, theme->Text.color));
+ 	}
+ 
++	void showChanges(const std::string& notes)
++	{
++		if (!notes.empty())
++			addEntry(_("VIEW CHANGES"), true, [window = mWindow, notes] {
++				auto page = new GuiSettings(window, _("VIEW CHANGES"));
++				auto font = ThemeData::getMenuTheme()->Text.font;
++				std::istringstream lines(font->wrapText(notes, page->getMenu().getSize().x() * 0.8f));
++				std::string line;
++				while (std::getline(lines, line))
++					if (!line.empty()) page->addEntry(line);
++				window->pushGui(page);
++			});
++	}
++
++	static std::string tr(const char* label)
++	{
++		return pgettext("embercade-emulators", label);
++	}
++
++	static std::string nameOf(const std::string& id)
++	{
++		return id == "edge" ? "Xenia Edge" : "shadPS4";
++	}
++
++	static std::string statusText(EmbercadeUpdates::Status& row)
++	{
++		const auto& state = row["state"];
++		if (state == "missing") return tr("NOT CONFIGURED");
++		if (state == "external") return tr("EXTERNAL INSTALLATION");
++		if (state == "checking") return _("CHECKING FOR UPDATES");
++		if (state == "downloading" || state == "paused")
++			return (state == "paused" ? _("DOWNLOAD PAUSED") : pgettext("embercade-updates", "DOWNLOADING")) +
++				std::string("  ") + row["progress"] + "%";
++		if (!row["error"].empty() || state == "failed") return tr("ACTION NEEDED");
++		if (state == "current") return tr("UP TO DATE");
++		if (state == "available") return tr("UPDATE AVAILABLE");
++		if (state == "skipped") return tr("VERSION SKIPPED");
++		if (row["planned"] == "exit") return _("INSTALLATION SCHEDULED ON EXIT");
++		if (state == "ready") return _("UPDATE READY TO INSTALL");
++		return tr("NOT CHECKED YET");
++	}
++
++	void emulatorAction(const std::string& label, const std::string& key, const std::string& question = {})
++	{
++		mMenu.addEntry(label, false, [window = mWindow, id = page, key, question] {
++			if (question.empty())
++				send(window, key, id);
++			else
++				window->pushGui(new GuiMsgBox(window, question, _("NO"), nullptr,
++					_("YES"), [window, key, id] { send(window, key, id); }));
++		}, "", false, false, key);
++	}
++
++	void overview(const EmbercadeUpdates::Status& data)
++	{
++		bool check = false, fetch = false;
++		for (const std::string id : { "edge", "ps" })
++		{
++			auto row = EmbercadeUpdates::emulator(data, id);
++			if (row["state"].empty()) continue;
++			check |= EmbercadeUpdates::canCheck(row["state"]);
++			fetch |= EmbercadeUpdates::batchDownload(row);
++			mMenu.addWithDescription(nameOf(id), statusText(row), makeArrow(mWindow), [window = mWindow, id] {
++				window->pushGui(new GuiEmbercadeUpdates(window, id));
++			}, "", false, true, id);
++		}
++		if (!mMenu.size()) addEntry(_("UPDATE SERVICE UNAVAILABLE"));
++		if (check) emulatorAction(tr("CHECK ALL EMULATORS"), "emu-check");
++		if (fetch) emulatorAction(tr("DOWNLOAD ALL UPDATES"), "emu-fetch",
++			tr("Download all eligible emulator updates? Skipped versions and unrecognized installations stay unchanged."));
++	}
++
++	static std::string modeLabel(const std::string& mode)
++	{
++		if (mode == "automatic") return _("INSTALL AUTOMATICALLY ON EXIT");
++		if (mode == "download") return _("DOWNLOAD AUTOMATICALLY");
++		if (mode == "manual") return pgettext("embercade-updates", "MANUAL");
++		return _("NOTIFY ME ONLY");
++	}
++
++	void modeChooser(const std::string& current)
++	{
++		auto menu = new GuiSettings(mWindow, nameOf(page) + "   " + _("UPDATE MODE"));
++		Options modes = {
++			{ "notify", tr("Check daily and ask before downloading.") },
++			{ "download", tr("Download in the background. Choose when to install.") },
++			{ "automatic", tr("Download daily updates and install when you quit Embercade.") },
++			{ "manual", tr("Only check when I ask.") }
++		};
++		for (const auto& option : modes)
++		{
++			auto mode = option.first;
++			menu->addWithDescription(modeLabel(mode), option.second, nullptr,
++				[window = mWindow, menu, id = page, mode, current] {
++					auto value = id + "-" + mode;
++					bool changed = current != mode;
++					Window* owner = window;
++					menu->close();
++					if (changed) send(owner, "emu-mode", value);
++				}, "", current == mode, true);
++		}
++		mWindow->pushGui(menu);
++	}
++
++	void emulatorDetails(EmbercadeUpdates::Status row)
++	{
++		const auto& state = row["state"];
++		if (state.empty()) { addEntry(_("UPDATE SERVICE UNAVAILABLE")); return; }
++		std::string message = statusText(row);
++		if (row["error"] == "network") message = _("Could not reach GitHub. Try again later.");
++		else if (row["error"] == "storage") message = _("Check free space and write permissions.");
++		else if (row["error"] == "busy") message = tr("Close the game or emulator settings and try again.");
++		else if (row["error"] == "changed") message = tr("The file changed. Check for updates again.");
++		else if (row["error"] == "verification" || row["error"] == "invalid")
++			message = _("Update verification failed. The installed version was kept.");
++		else if (state == "external") message = tr("Only copies saved by Embercade can be updated.");
++		mMenu.addWithDescription(_("STATUS"), message, nullptr, nullptr, "", false, true, "status");
++
++		if (state != "missing" && state != "external")
++		{
++			details(_("INSTALLED VERSION"), row["version"].empty() ? tr("UNKNOWN") : row["version"]);
++			auto available = row["available"];
++			if (!available.empty())
++			{
++				if (!row["size"].empty()) available += "  (" + row["size"] + " MB)";
++				details(_("AVAILABLE VERSION"), available);
++			}
++			if (row["confirm"] == "1" && !available.empty())
++				mMenu.addWithDescription(tr("CONFIRM VERSION"), tr("The installed build could not be matched. Check the version before replacing it."),
++					nullptr, nullptr, "", false, true, "warning");
++
++			if (state == "available" || state == "skipped" || state == "paused")
++				emulatorAction(state == "paused" ? _("RESUME DOWNLOAD") : _("DOWNLOAD UPDATE"), "emu-fetch",
++					row["confirm"] == "1" || state == "skipped" ? tr("Download this version for manual review?") : "");
++			if (state == "downloading") emulatorAction(_("PAUSE DOWNLOAD"), "emu-pause");
++			if (state == "downloading" || state == "paused")
++				emulatorAction(_("CANCEL DOWNLOAD"), "emu-cancel", _("Discard the partial download?"));
++			if (state == "ready")
++			{
++				emulatorAction(tr("INSTALL AND REOPEN LIBRARY"), "emu-restart",
++					tr("Keep a backup, install the update and reopen the library now?"));
++				if (row["planned"] != "exit")
++					emulatorAction(_("INSTALL ON EXIT"), "emu-exit",
++						tr("Keep a backup and install the update when you quit Embercade?"));
++				emulatorAction(_("POSTPONE INSTALLATION"), "emu-later");
++				emulatorAction(_("DISCARD UPDATE"), "emu-cancel", _("Remove the downloaded update and keep the installed version?"));
++			}
++			if (EmbercadeUpdates::canCheck(state)) emulatorAction(_("CHECK NOW"), "emu-check");
++			showChanges(row["notes"]);
++
++			mMenu.addWithDescription(_("UPDATE MODE"), modeLabel(row["mode"]), makeArrow(mWindow),
++				[this, current = row["mode"]] { modeChooser(current); }, "", false, true, "mode");
++			if (state == "available") emulatorAction(_("REMIND ME LATER"), "emu-later");
++			if (state == "available" || state == "ready")
++				emulatorAction(_("SKIP THIS VERSION"), "emu-skip",
++					state == "ready" ? tr("Discard the download and skip this version?") : "");
++			if (!row["previous"].empty() && !EmbercadeUpdates::busyState(state))
++			{
++				const auto previous = row["previous"] == "unknown" ? "" : "  " + row["previous"];
++				emulatorAction(_("RESTORE PREVIOUS VERSION") + previous, "emu-restore",
++					tr("Restore the previous emulator and reopen the library?"));
++			}
++			details(_("LAST CHECK"), row["last_check"].empty() ? _("NEVER") : row["last_check"]);
++			details(tr("SOURCE"), page == "edge" ? "GitHub   has207/xenia-edge" : "GitHub   shadps4-emu/shadPS4");
++		}
++		if (!EmbercadeUpdates::busyState(state) && state != "external")
++			mMenu.addEntry(tr("CHOOSE LOCAL FILE"), true, [window = mWindow, ps = page == "ps"] {
++				EmbercadeChecks::chooseEmulatorFile(window, ps);
++			}, "", false, false, "local");
++	}
++
+ 	void populate(EmbercadeUpdates::Status data)
+ 	{
+ 		if (data.empty())
+ 		{
+ 			addEntry(_("UPDATE SERVICE UNAVAILABLE"));
+-			action(_("TRY AGAIN"), "check");
++			addEntry(_("TRY AGAIN"), false, [] { EmbercadeUpdates::monitor().refresh = true; });
+ 			return;
+ 		}
++		if (page == "all") return overview(data);
++		if (!page.empty()) return emulatorDetails(EmbercadeUpdates::emulator(data, page));
++
++		addEntry(tr("EMULATOR UPDATES"), true, [window = mWindow] {
++			window->pushGui(new GuiEmbercadeUpdates(window, "all"));
++		});
+ 		auto state = data["state"];
+ 		std::string message;
+ 		if (data["error"] == "network") message = _("Could not reach GitHub. Try again later.");
+@@ -113,16 +296,7 @@
+ 
+ 		if (state != "checking" && state != "downloading" && state != "paused" && state != "ready")
+ 			action(_("CHECK NOW"), "check");
+-		if (!data["notes"].empty())
+-			addEntry(_("VIEW CHANGES"), true, [window = mWindow, notes = data["notes"]] {
+-				auto page = new GuiSettings(window, _("VIEW CHANGES"));
+-				auto font = ThemeData::getMenuTheme()->Text.font;
+-				std::istringstream lines(font->wrapText(notes, page->getMenu().getSize().x() * 0.8f));
+-				std::string line;
+-				while (std::getline(lines, line))
+-					if (!line.empty()) page->addEntry(line);
+-				window->pushGui(page);
+-			});
++		showChanges(data["notes"]);
+ 		if (data["managed"] == "1")
+ 		{
+ 			if (state == "available" || (state == "failed" && !data["available"].empty()))
+@@ -153,7 +327,9 @@
+ 	}
+ 
+ public:
+-	explicit GuiEmbercadeUpdates(Window* window) : GuiSettings(window, _("SOFTWARE UPDATES"))
++	explicit GuiEmbercadeUpdates(Window* window, const std::string& id = {}) :
++		GuiSettings(window, id.empty() ? _("SOFTWARE UPDATES") :
++			id == "all" ? tr("EMULATOR UPDATES") : nameOf(id)), page(id)
+ 	{
+ 		auto& monitor = EmbercadeUpdates::monitor();
+ 		monitor.viewing = true;
+@@ -163,7 +339,7 @@
+ 
+ 	~GuiEmbercadeUpdates() override
+ 	{
+-		EmbercadeUpdates::monitor().viewing = false;
++		if (page.empty()) EmbercadeUpdates::monitor().viewing = false;
+ 	}
+ 
+ 	void update(int deltaTime) override
+@@ -177,11 +353,20 @@
+ 			seen = monitor.revision;
+ 			return;
+ 		}
++		auto selection = mMenu.getList()->getSelectedUserData();
+ 		int cursor = mMenu.getCursorIndex();
+ 		seen = monitor.revision;
+ 		snapshot = monitor.data;
+ 		clear();
+ 		populate(snapshot);
+-		mMenu.getList()->setCursorIndex(std::min(cursor, mMenu.size() - 1), true);
++		if (!selection.empty())
++		{
++			// Progress can replace a download with an install action. Keep
++			// the same command selected or return to the safe status row.
++			if (!mMenu.getList()->setCursor(selection))
++				mMenu.getList()->setCursorIndex(0, true);
++		}
++		else
++			mMenu.getList()->setCursorIndex(std::min(cursor, mMenu.size() - 1), true);
+ 	}
+ };
+diff --git a/es-app/src/main.cpp b/es-app/src/main.cpp
+--- a/es-app/src/main.cpp
++++ b/es-app/src/main.cpp
+@@ -910,6 +910,26 @@
+ 			if (!ready.valid() && !screensaver.isScreenSaverActive() && monitor.poll(SDL_GetTicks()))
+ 			{
+ 				auto& status = monitor.data;
++				for (const std::string id : { "edge", "ps" })
++				{
++					auto row = EmbercadeUpdates::emulator(status, id);
++					if (row["notify"] != "1") continue;
++					const auto& notice = row["notice"];
++					std::string text;
++					if (notice == "installed") text = pgettext("embercade-emulators", "UPDATE INSTALLED");
++					else if (notice == "rollback") text = _("PREVIOUS VERSION RESTORED");
++					else if (notice == "deferred") text = pgettext("embercade-emulators", "INSTALLATION POSTPONED");
++					else if (notice == "failed") text = _("UPDATE FAILED. VERSION UNCHANGED.");
++					else if (!monitor.viewing && !row["available"].empty())
++					{
++						if (row["state"] == "ready") text = _("UPDATE READY TO INSTALL");
++						else if (row["state"] == "available") text = pgettext("embercade-emulators", "UPDATE AVAILABLE");
++						if (!text.empty()) text += "  " + row["available"];
++					}
++					if (text.empty()) continue;
++					window.displayNotificationMessage((id == "edge" ? "Xenia Edge   " : "shadPS4   ") + text, 6000);
++					EmbercadeUpdates::command("emu-ack", id);
++				}
+ 				if (status.count("notify") && status.at("notify") == "1")
+ 				{
+ 					const auto notice = status["notice"];
+diff --git a/locale/lang/de/LC_MESSAGES/emulationstation2.po b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4628,3 +4628,127 @@
+ msgctxt "embercade-check"
+ msgid "REFRESH"
+ msgstr "AKTUALISIEREN"
++
++msgctxt "embercade-emulators"
++msgid "ACTION NEEDED"
++msgstr "BITTE ÜBERPRÜFEN"
++
++msgctxt "embercade-emulators"
++msgid "CHECK ALL EMULATORS"
++msgstr "ALLE EMULATOREN PRÜFEN"
++
++msgctxt "embercade-emulators"
++msgid "CHOOSE LOCAL FILE"
++msgstr "LOKALE DATEI AUSWÄHLEN"
++
++msgctxt "embercade-emulators"
++msgid "CONFIRM VERSION"
++msgstr "VERSION PRÜFEN"
++
++msgctxt "embercade-emulators"
++msgid "Check daily and ask before downloading."
++msgstr "Täglich prüfen und vor dem Download fragen."
++
++msgctxt "embercade-emulators"
++msgid "Close the game or emulator settings and try again."
++msgstr "Schließe das Spiel oder die Emulator-Einstellungen und versuche es erneut."
++
++msgctxt "embercade-emulators"
++msgid "DOWNLOAD ALL UPDATES"
++msgstr "ALLE UPDATES HERUNTERLADEN"
++
++msgctxt "embercade-emulators"
++msgid "Discard the download and skip this version?"
++msgstr "Download verwerfen und diese Version überspringen?"
++
++msgctxt "embercade-emulators"
++msgid "Download all eligible emulator updates? Skipped versions and unrecognized installations stay unchanged."
++msgstr "Alle verfügbaren Emulator-Updates herunterladen? Übersprungene Versionen und unbekannte Installationen bleiben unverändert."
++
++msgctxt "embercade-emulators"
++msgid "Download daily updates and install when you quit Embercade."
++msgstr "Täglich Updates laden und beim Beenden von Embercade installieren."
++
++msgctxt "embercade-emulators"
++msgid "Download in the background. Choose when to install."
++msgstr "Im Hintergrund laden. Du entscheidest, wann du installierst."
++
++msgctxt "embercade-emulators"
++msgid "Download this version for manual review?"
++msgstr "Diese Version zur manuellen Prüfung herunterladen?"
++
++msgctxt "embercade-emulators"
++msgid "EMULATOR UPDATES"
++msgstr "EMULATOR-UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "EXTERNAL INSTALLATION"
++msgstr "EXTERNE INSTALLATION"
++
++msgctxt "embercade-emulators"
++msgid "INSTALL AND REOPEN LIBRARY"
++msgstr "INSTALLIEREN UND BIBLIOTHEK NEU ÖFFNEN"
++
++msgctxt "embercade-emulators"
++msgid "INSTALLATION POSTPONED"
++msgstr "INSTALLATION VERSCHOBEN"
++
++msgctxt "embercade-emulators"
++msgid "Keep a backup and install the update when you quit Embercade?"
++msgstr "Beim Beenden von Embercade eine Sicherung anlegen und das Update installieren?"
++
++msgctxt "embercade-emulators"
++msgid "Keep a backup, install the update and reopen the library now?"
++msgstr "Sicherung anlegen, Update jetzt installieren und die Bibliothek neu öffnen?"
++
++msgctxt "embercade-emulators"
++msgid "NOT CHECKED YET"
++msgstr "NOCH NICHT GEPRÜFT"
++
++msgctxt "embercade-emulators"
++msgid "NOT CONFIGURED"
++msgstr "NICHT EINGERICHTET"
++
++msgctxt "embercade-emulators"
++msgid "Only check when I ask."
++msgstr "Nur auf Wunsch prüfen."
++
++msgctxt "embercade-emulators"
++msgid "Only copies saved by Embercade can be updated."
++msgstr "Nur von Embercade verwaltete Kopien lassen sich aktualisieren."
++
++msgctxt "embercade-emulators"
++msgid "Restore the previous emulator and reopen the library?"
++msgstr "Vorherige Emulator-Version wiederherstellen und die Bibliothek neu öffnen?"
++
++msgctxt "embercade-emulators"
++msgid "SOURCE"
++msgstr "QUELLE"
++
++msgctxt "embercade-emulators"
++msgid "The file changed. Check for updates again."
++msgstr "Die Datei hat sich geändert. Suche erneut nach Updates."
++
++msgctxt "embercade-emulators"
++msgid "The installed build could not be matched. Check the version before replacing it."
++msgstr "Die installierte Version ist nicht eindeutig. Prüfe sie vor dem Ersetzen."
++
++msgctxt "embercade-emulators"
++msgid "UNKNOWN"
++msgstr "UNBEKANNT"
++
++msgctxt "embercade-emulators"
++msgid "UP TO DATE"
++msgstr "AKTUELL"
++
++msgctxt "embercade-emulators"
++msgid "UPDATE AVAILABLE"
++msgstr "UPDATE VERFÜGBAR"
++
++msgctxt "embercade-emulators"
++msgid "UPDATE INSTALLED"
++msgstr "UPDATE INSTALLIERT"
++
++msgctxt "embercade-emulators"
++msgid "VERSION SKIPPED"
++msgstr "VERSION ÜBERSPRUNGEN"
+diff --git a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4594,3 +4594,127 @@
+ msgctxt "embercade-check"
+ msgid "REFRESH"
+ msgstr "REFRESH"
++
++msgctxt "embercade-emulators"
++msgid "ACTION NEEDED"
++msgstr "ACTION NEEDED"
++
++msgctxt "embercade-emulators"
++msgid "CHECK ALL EMULATORS"
++msgstr "CHECK ALL EMULATORS"
++
++msgctxt "embercade-emulators"
++msgid "CHOOSE LOCAL FILE"
++msgstr "CHOOSE LOCAL FILE"
++
++msgctxt "embercade-emulators"
++msgid "CONFIRM VERSION"
++msgstr "CONFIRM VERSION"
++
++msgctxt "embercade-emulators"
++msgid "Check daily and ask before downloading."
++msgstr "Check daily and ask before downloading."
++
++msgctxt "embercade-emulators"
++msgid "Close the game or emulator settings and try again."
++msgstr "Close the game or emulator settings and try again."
++
++msgctxt "embercade-emulators"
++msgid "DOWNLOAD ALL UPDATES"
++msgstr "DOWNLOAD ALL UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "Discard the download and skip this version?"
++msgstr "Discard the download and skip this version?"
++
++msgctxt "embercade-emulators"
++msgid "Download all eligible emulator updates? Skipped versions and unrecognized installations stay unchanged."
++msgstr "Download all eligible emulator updates? Skipped versions and unrecognized installations stay unchanged."
++
++msgctxt "embercade-emulators"
++msgid "Download daily updates and install when you quit Embercade."
++msgstr "Download daily updates and install when you quit Embercade."
++
++msgctxt "embercade-emulators"
++msgid "Download in the background. Choose when to install."
++msgstr "Download in the background. Choose when to install."
++
++msgctxt "embercade-emulators"
++msgid "Download this version for manual review?"
++msgstr "Download this version for manual review?"
++
++msgctxt "embercade-emulators"
++msgid "EMULATOR UPDATES"
++msgstr "EMULATOR UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "EXTERNAL INSTALLATION"
++msgstr "EXTERNAL INSTALLATION"
++
++msgctxt "embercade-emulators"
++msgid "INSTALL AND REOPEN LIBRARY"
++msgstr "INSTALL AND REOPEN LIBRARY"
++
++msgctxt "embercade-emulators"
++msgid "INSTALLATION POSTPONED"
++msgstr "INSTALLATION POSTPONED"
++
++msgctxt "embercade-emulators"
++msgid "Keep a backup and install the update when you quit Embercade?"
++msgstr "Keep a backup and install the update when you quit Embercade?"
++
++msgctxt "embercade-emulators"
++msgid "Keep a backup, install the update and reopen the library now?"
++msgstr "Keep a backup, install the update and reopen the library now?"
++
++msgctxt "embercade-emulators"
++msgid "NOT CHECKED YET"
++msgstr "NOT CHECKED YET"
++
++msgctxt "embercade-emulators"
++msgid "NOT CONFIGURED"
++msgstr "NOT CONFIGURED"
++
++msgctxt "embercade-emulators"
++msgid "Only check when I ask."
++msgstr "Only check when I ask."
++
++msgctxt "embercade-emulators"
++msgid "Only copies saved by Embercade can be updated."
++msgstr "Only copies saved by Embercade can be updated."
++
++msgctxt "embercade-emulators"
++msgid "Restore the previous emulator and reopen the library?"
++msgstr "Restore the previous emulator and reopen the library?"
++
++msgctxt "embercade-emulators"
++msgid "SOURCE"
++msgstr "SOURCE"
++
++msgctxt "embercade-emulators"
++msgid "The file changed. Check for updates again."
++msgstr "The file changed. Check for updates again."
++
++msgctxt "embercade-emulators"
++msgid "The installed build could not be matched. Check the version before replacing it."
++msgstr "The installed build could not be matched. Check the version before replacing it."
++
++msgctxt "embercade-emulators"
++msgid "UNKNOWN"
++msgstr "UNKNOWN"
++
++msgctxt "embercade-emulators"
++msgid "UP TO DATE"
++msgstr "UP TO DATE"
++
++msgctxt "embercade-emulators"
++msgid "UPDATE AVAILABLE"
++msgstr "UPDATE AVAILABLE"
++
++msgctxt "embercade-emulators"
++msgid "UPDATE INSTALLED"
++msgstr "UPDATE INSTALLED"
++
++msgctxt "embercade-emulators"
++msgid "VERSION SKIPPED"
++msgstr "VERSION SKIPPED"

@@ -1,5 +1,18 @@
 # Embercade Project State
 
+## Managed emulator updates in 1.0.8
+
+The owner now permits direct GitHub updates for already configured,
+Embercade-managed Xenia Edge and shadPS4 copies. This supersedes the
+historical download restriction for those updates. First import remains
+user-supplied. Legacy explicit paths and ambiguous folders are protected.
+Native patch 0022 uses the existing session socket and controller menu.
+Downloads and file switches stay on the desktop side. Each emulator has a
+separate policy and a single previous file. A local replacement requires
+confirmation. See [external emulator updates](SOFTWARE_UPDATES.md#external-emulator-updates).
+Xenia Canary has a metadata selector only. Xbox 360 still uses Edge.
+Existing gameplay and distribution support classifications are unchanged.
+
 ## Controller settings and diagnostics in 1.0.7
 
 Frontend patch 0021 adds **Change Setup**, **Recent Launch Errors** and

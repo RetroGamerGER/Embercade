@@ -773,10 +773,12 @@ Embercade does not distribute emulator binaries; it integrates compatible
 emulators installed separately by the user.
 
 PS4 is an explicitly approved older-platform 1.0 addition, not permission to
-add PS5/current platforms. shadPS4 is user-supplied AppImage only: use the
-existing managed importer, embedded identity, SHA-256 reuse/conflict policy,
-resolver and scoped host runner. Never download/link/bundle it or fall back to
-PATH. Direct games use `-g <eboot.bin>`; `-b` opens only its Big Picture UI.
+add PS5/current platforms. Users supply the first shadPS4 AppImage. Preserve
+the managed importer, embedded identity checks, resolver and scoped runner.
+For 1.0.8 the owner approved direct GitHub updates of already managed Xenia
+Edge and shadPS4 AppImages. Respect each emulator's independent update mode.
+Keep manual replacement explicit, retain a verified backup and never update
+external paths. Do not bundle emulator binaries or fall back to PATH for shadPS4. Direct games use `-g <eboot.bin>`; `-b` opens only its Big Picture UI.
 Keep configuration/saves outside the AppImage and normal host profiles.
 Garuda gameplay evidence does not establish second-host PS4 gameplay.
 

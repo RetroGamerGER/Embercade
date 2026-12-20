@@ -775,7 +775,9 @@ class Wizard:
                 self._label(self._t("RetroArch cores already imported: {count}", count=self.state.managed_cores), muted=True)
                 self._label("Select the folder containing your trusted *_libretro.so files. Existing cores are kept.")
             elif self.page in PROVIDERS:
-                self._label("Select a trusted AppImage. Embercade verifies the file format and saves its own copy. Existing copies are kept.")
+                self._label("Select a trusted AppImage. Embercade keeps a backup when you replace the installed copy.")
+                if self.page == "shadps4":
+                    self._label("You can also select the official Linux SDL ZIP file.", muted=True)
             elif self.page == "psp":
                 self._label("PSP games require the complete official PPSSPP assets folder with ppge_atlas.zim, lang/ and flash0/. PSP games cannot start reliably without it.")
             elif self.page == "xemu":
@@ -795,13 +797,18 @@ class Wizard:
         if values == section_values(page, self.state, self._original) and (page != "folders" or self.state.configured):
             self._back()
             return
-        if page in {"programs", "cores", "xenia", "shadps4", "xemu"}:
+        if page in PROVIDERS:
+            if not self._question("Use this emulator file?",
+                                  "Only continue if you trust this file. If it replaces a managed copy, you can restore the old version in Emulator Updates."):
+                return
+        elif page in {"programs", "cores", "xemu"}:
             prompt = ("Embercade will use the selected programs to start games. Only continue if you trust these files."
                       if page != "xemu" else
                       "Copy missing Xbox files into Embercade? Existing working files and your sources will be kept.")
             if not self._question("Apply these settings?", self._t(prompt)):
                 return
-        self._run_job(lambda: save_fields(self.state.config_path, self._original, page, values), self._fields_saved)
+        self._run_job(lambda: save_fields(self.state.config_path, self._original, page, values,
+                                          replace_managed=page in PROVIDERS), self._fields_saved)
 
     def _fields_saved(self, result) -> None:
         if isinstance(result, SectionError):

@@ -32,7 +32,7 @@ You provide your own legally obtained games, BIOS/firmware files and compatible 
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.7, the filename is `Embercade-1.0.7-x86_64.AppImage`.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.8, the filename is `Embercade-1.0.8-x86_64.AppImage`.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -350,7 +350,7 @@ Open **Embercade Settings → Change Setup**. Choose a setting and confirm. Embe
 | Exit combination | **Controller and Hotkeys**. Choose a combination and try **Test Exit Combination** before saving. |
 | A program that is already installed | **Emulator Programs**. Choose **Automatic** to clear a manual selection. |
 | Missing host software | **Install Missing Software**. Review the proposed packages before confirming. |
-| A user-supplied Xenia Edge or shadPS4 AppImage | Its own emulator entry. An existing different managed copy is protected from replacement. |
+| A user-supplied Xenia Edge or shadPS4 AppImage | Its own emulator entry. Confirm a replacement to keep the previous managed version as a backup. |
 | BIOS only, RetroArch cores, PSP assets, PS3 firmware or Xbox files and EEPROM | **System Files and Cores** |
 
 Use **↑/↓** to move, **A** to select and **B** to go back. In the controller file chooser, open a folder with **A**, go up one level with **←**, select with **X** and show or hide hidden files with **Y**. If an external games drive is missing at startup, reconnect it and save the current folder choices or select a different location.
@@ -394,6 +394,22 @@ Use **Check now** to look for a release and **View changes** to see its notes. Y
 
 After a successful update, **Restore previous version** lets you return to the last installed AppImage. Embercade also attempts to restore that copy if a new version fails before the frontend is ready.
 
+## Updating emulators
+
+Open **Embercade Settings → Software Updates → Emulator Updates**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
+
+1. Choose **Xenia Edge** or **shadPS4**. Start with **Choose local file** if you have yet to import your copy. Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
+2. Select **Check now** or **Check all emulators**. Open **View changes** to see release notes. An unknown installed version needs manual review. Check the version and source before continuing.
+3. Choose **Download update**. You can pause, resume or cancel. **Download all updates** leaves skipped versions and installations needing review alone.
+4. Choose **Install and reopen library** or **Install on exit**. For the latter, select **Quit Embercade** when finished. No Steam restart is needed. A running game or open emulator settings can postpone a switch.
+5. If a new build causes problems, choose **Restore previous version**. Confirm to reopen your library with the previous program. This skips the returned build. A program backup cannot undo changes an emulator makes to its settings or saves. Back up important saves before accepting a migration inside the emulator.
+
+**Update mode** can be changed at any time for each emulator. **Notify me only** checks daily and asks before downloading. **Download automatically** lets you choose when to install. **Install automatically on exit** downloads eligible builds in the background and activates them on a normal exit. **Manual** checks only when asked. Embercade's own update policy is separate.
+
+For an offline replacement, use **Choose local file**. Supply a trusted Linux AppImage or the official shadPS4 Linux SDL ZIP. The same action is available under **Change Setup**. Your source stays in place. If download verification fails, retry the check. If another session is open, close it before trying the installation again.
+
+Updates come directly from the official GitHub projects. [How verification and backups work](SOFTWARE_UPDATES.md#external-emulator-updates)
+
 ## First upgrade from v1.0.2 or earlier and manual updates
 
 Existing downloads through v1.0.2 require one manual upgrade to an official release with the new updater. Portable files and builds without the release verification key also use these steps.
@@ -404,7 +420,7 @@ To update manually, follow these steps.
 
 1. Close Embercade completely.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
-3. [Verify the 1.0.7 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+3. [Verify the 1.0.8 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
 4. Open the **new download** with the [setup wizard](#optional-using-the-terminal) using the `wizard` argument. To keep the current layout, choose **Update local AppImage** on the welcome page (1.0.5 or later). **Check existing setup** runs checks only. The full setup also offers **Keep a stable local AppImage copy** under **Desktop integration**.
 5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Embercade Settings → Software Updates**.
 
@@ -448,23 +464,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.7. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.8. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.7-x86_64.AppImage
-./Embercade-1.0.7-x86_64.AppImage
+chmod +x Embercade-1.0.8-x86_64.AppImage
+./Embercade-1.0.8-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.7-x86_64.AppImage wizard
+./Embercade-1.0.8-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.7-x86_64.AppImage doctor
+./Embercade-1.0.8-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

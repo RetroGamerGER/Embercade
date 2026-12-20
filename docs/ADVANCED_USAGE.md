@@ -33,16 +33,16 @@ session. For a persistent SDL mapping, use **Configuration → HID/SDL**.
 
 ## Verify a download
 
-For the first installation of 1.0.7, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
+For the first installation of 1.0.8, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
 The following checksum is also available for checking a download for corruption.
 
 Download the AppImage and its matching `.AppImage.sha256` file from the
 [same release](https://github.com/RetroGamerGER/Embercade/releases/latest).
 Keep both original filenames. In the download folder, run the command below
-using your checksum filename. This example uses version 1.0.7.
+using your checksum filename. This example uses version 1.0.8.
 
 ```sh
-sha256sum -c Embercade-1.0.7-x86_64.AppImage.sha256
+sha256sum -c Embercade-1.0.8-x86_64.AppImage.sha256
 ```
 
 Wait for `OK` before launching the AppImage. If verification fails, check

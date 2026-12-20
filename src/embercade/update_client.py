@@ -6,7 +6,7 @@ import sys
 
 # Scheduling waits for the plan and its directory to reach disk. A slow sync
 # must not be mistaken for a rejected action after the plan was written.
-_PLAN_ACTIONS = {"on-exit", "on-startup", "restart", "rollback"}
+_PLAN_ACTIONS = {"on-exit", "on-startup", "restart", "rollback", "emu-exit", "emu-restart", "emu-restore"}
 
 
 def request(arguments: list[str]) -> int:
@@ -24,7 +24,9 @@ def request(arguments: list[str]) -> int:
                 # Only extend the acknowledgement wait. Never resend a command.
                 client.settimeout(10)
             with client.makefile("rb") as stream:
-                result = stream.read(16384)
+                result = stream.read(65537)
+                if len(result) > 65536:
+                    return 1
         if not result.startswith(b"OK\n"):
             return 1
         sys.stdout.write(result[3:].decode())

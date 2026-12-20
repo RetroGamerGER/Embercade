@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tomllib
+import tempfile
 from typing import Mapping
 import xml.etree.ElementTree as ET
 
@@ -76,8 +77,37 @@ def section_values(section, state, original):
     return {key: values.get(key, "") for key in FIELD_SECTIONS[section]}
 
 
+def _select_image(paths, config, key, source, replace_managed):
+    from embercade import emulator_install as files, emulator_release as releases
+    from embercade.emulator_updates import configured
+    from embercade.imports import ImportError as InvalidImage
+
+    with tempfile.TemporaryDirectory(prefix="embercade-import-") as work:
+        try:
+            if key == "shadps4" and source.suffix.lower() == ".zip":
+                source = releases.extract_local(source, Path(work))
+            result = import_providers(source, paths.data, provider=key)
+            if result.conflicts:
+                target = configured(config, key)
+                if not replace_managed or not target or not files.managed(paths, key, target):
+                    raise SectionError("Another AppImage is already stored. Embercade kept it and did not replace any files.")
+                files.install(paths, key, target, source.absolute(), files.sha256(target), files.sha256(source.absolute()))
+                return target
+            if result.imported_paths:
+                selected, = result.imported_paths
+                return selected
+        except files.Busy as error:
+            raise SectionError("Close the game, library and emulator settings before updating.") from error
+        except SectionError:
+            raise
+        except (OSError, InvalidImage, ValueError, files.InstallError) as error:
+            raise SectionError("Embercade could not verify this AppImage. Select the matching emulator file.") from error
+    raise SectionError("Embercade could not verify this AppImage. Select the matching emulator file.")
+
+
 def save_fields(path: Path, original: str | None, section: str, values: Mapping[str, str],
-                environment: Mapping[str, str] | None = None) -> str | tuple[str, int, int, int] | None:
+                environment: Mapping[str, str] | None = None, *,
+                replace_managed: bool = False) -> str | tuple[str, int, int, int] | None:
     """Apply exactly one validated edit. Importers keep their existing no-overwrite rules."""
     env = os.environ if environment is None else environment
     if section not in FIELD_SECTIONS or set(values) != set(FIELD_SECTIONS[section]):
@@ -131,12 +161,7 @@ def save_fields(path: Path, original: str | None, section: str, values: Mapping[
         source = Path(values[section]).expanduser()
         if not source.is_file():
             raise SectionError("Select the emulator's AppImage file.")
-        result = import_providers(source, paths.data, provider=key)
-        if result.conflicts:
-            raise SectionError("Another AppImage is already stored. Embercade kept it and did not replace any files.")
-        if not result.imported_paths:
-            raise SectionError("Embercade could not verify this AppImage. Select the matching emulator file.")
-        selected, = result.imported_paths
+        selected = _select_image(paths, config, key, source, replace_managed)
         table = "emulators." + key
         fields = {"provider": "appimage", "executable": str(selected)}
     elif section == "cores":

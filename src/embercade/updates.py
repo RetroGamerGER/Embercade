@@ -33,6 +33,7 @@ class UpdateSession:
 
     def __init__(self, env):
         self.env = env
+        self.emulators = None
         self.policy = load_preferences(env)
         self.cache = EmbercadePaths.from_environment(env).state / "update-status.json"
         self.managed = starter.managed_version(env) == __version__
@@ -116,7 +117,8 @@ class UpdateSession:
                                 and not self.dismissed and not self.playing
                                 and not self.paused and not self.worker and not self.error
                                 and found.version not in (self.skipped, self.rejected))
-        return dict(self.policy, version=__version__, available=found.version if found else "",
+        return dict(self.policy, **(self.emulators.status(self.playing) if self.emulators else {}),
+                    version=__version__, available=found.version if found else "",
                     size=round(found.size / 1_000_000, 1) if found else "", progress=self.progress,
                     state=state, planned=self.plan, notes=found.notes if found else "",
                     previous=self.previous, managed=int(self.managed), error=self.error,
@@ -182,6 +184,8 @@ class UpdateSession:
                     self._save()
         elif action == "playing":
             self.playing = True
+            if self.emulators:
+                self.emulators.interrupt()
             if self.worker and self.worker.name == "downloading":
                 self.stop.set()
         elif action == "idle":
@@ -195,6 +199,8 @@ class UpdateSession:
             self.notice = ""
         elif self.playing or self.quitting:
             raise ValueError("Updates unavailable during gameplay or shutdown")
+        elif action.startswith("emu-") and self.emulators:
+            self.emulators.command(action, value)
         elif action == "check" and not self.worker and not self.digest:
             self._start("checking", manual=True)
         elif action == "fetch" and self.managed and self.release and not self.digest and not self.worker:
@@ -299,6 +305,8 @@ class UpdateSession:
                 self._schedule(self.policy["install"])
 
     def tick(self):
+        if self.emulators:
+            self.emulators.tick(self.active and not self.playing and not self.quitting)
         if self.worker:
             try:
                 self._complete(*self.events.get_nowait())
@@ -353,7 +361,7 @@ def _serve(server, session, closing):
 
 
 @contextmanager
-def update_service(env):
+def update_service(env, *, paths=None, config=None, config_path=None, lifecycle=None):
     """Expose just this session's local socket. Failure to start it must not block play."""
     with ExitStack() as stack:
         try:
@@ -361,6 +369,10 @@ def update_service(env):
             starter._safe(session.cache.parent)
             session.cache.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             stack.enter_context(starter._lock(session.cache.parent / "update-service.lock"))
+            if lifecycle is not None:
+                from embercade.emulator_updates import EmulatorUpdates
+                paths.validate_application_boundary(env)
+                session.emulators = EmulatorUpdates(paths, config, config_path, lifecycle)
             # Linux allows 107 bytes for a pathname-based Unix socket. A long
             # TMPDIR must not make the entire settings page disappear.
             directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="embercade-updates-")))
@@ -382,9 +394,13 @@ def update_service(env):
         finally:
             closing.set()
             session.stop.set()
+            if session.emulators:
+                session.emulators.interrupt()
             thread.join(1.5)
             if session.worker:
                 session.stop.set()
                 session.worker.join(.3)
+        if session.emulators and not thread.is_alive():
+            session.emulators.finish(session.quitting, session.playing)
         if session.managed and session.quitting:
             starter.signal_session("quit", env)
