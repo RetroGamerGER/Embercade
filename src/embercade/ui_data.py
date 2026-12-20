@@ -294,6 +294,11 @@ def customize_production_systems(
             group = system.find("group")
             if group is not None:
                 system.remove(group)
+        if name == "mame":
+            from embercade.mame import MAME_CORES
+
+            for core_name in MAME_CORES:
+                _ensure_system_provider(system, emulator_name="libretro", core_name=core_name)
         if name == "xbox360":
             # Only offer the two supported native providers, never Wine Xenia.
             listing = system.find("emulators")
@@ -316,6 +321,51 @@ def customize_production_systems(
                 core_name=core_name,
             )
     _write_xml(tree, path)
+
+
+def session_systems(source: Path, destination: Path, config, environment) -> None:
+    """Expose installed, implemented launch routes without editing the shared catalog."""
+    from embercade.cores import CoreResolutionError, LibretroCoreResolver
+    from embercade.imports import _elf_header
+    from embercade.launcher import SIMPLE_LIBRETRO_SYSTEMS, system_provider
+    from embercade.setup_flow import write_config_atomic
+
+    tree = ET.parse(source)
+    resolver = LibretroCoreResolver.from_host(config, environment)
+    availability: dict[str, bool] = {}
+
+    def installed(key: str) -> bool:
+        if key not in availability:
+            try:
+                path = resolver.resolve(key).path
+                with path.open("rb") as stream:
+                    availability[key] = not _elf_header(stream, os.fstat(stream.fileno()).st_size)
+            except (OSError, ValueError, CoreResolutionError):
+                availability[key] = False
+        return availability[key]
+
+    for system in tree.findall("system"):
+        name = system.findtext("name")
+        listing = system.find("emulators")
+        # Xbox 360 has a dedicated provider chooser with its own setup flow.
+        if not name or name == "xbox360" or listing is None:
+            continue
+        provider = "libretro" if name in SIMPLE_LIBRETRO_SYSTEMS else system_provider(name)
+        for emulator in listing.findall("emulator"):
+            if emulator.get("name") != provider:
+                listing.remove(emulator)
+                continue
+            cores = emulator.find("cores")
+            if cores is None:
+                continue
+            for core in cores.findall("core"):
+                if not (installed(core.text or "") if provider == "libretro" else core.text == provider):
+                    cores.remove(core)
+            if not cores.findall("core"):
+                listing.remove(emulator)
+    # Retain systems with no available cores, including their games and the
+    # normal missing-core diagnostics. No preferences are written here.
+    write_config_atomic(destination, ET.tostring(tree.getroot(), encoding="unicode"))
 
 
 def build_ui_data(

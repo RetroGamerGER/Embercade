@@ -243,14 +243,14 @@ class SetupHandoffTests(unittest.TestCase):
                     self.assertEqual(result, code)
 
     def test_editor_marker_is_validated_on_both_sides(self):
-        from embercade.first_run import WIZARD_SECTIONS
+        from embercade.first_run import SETUP_TARGETS
         from embercade.production import _setup_target, request_setup
         with TemporaryDirectory() as home:
             paths = EmbercadePaths.from_environment({"HOME": home})
             paths.runtime.mkdir(parents=True)
             marker = paths.runtime / ("setup-" + "0" * 32)
             with patch.dict(os.environ, {"EMBERCADE_SETUP_REQUEST": marker.name}, clear=True):
-                for target in WIZARD_SECTIONS:
+                for target in SETUP_TARGETS:
                     self.assertEqual(request_setup(paths, target), 0)
                     self.assertEqual(_setup_target(marker), target)
                     marker.unlink()
@@ -283,9 +283,16 @@ class SetupHandoffTests(unittest.TestCase):
                     return open_setup("bios")
                 if len(visits) == 2:
                     return open_setup("controller")
+                if len(visits) == 3:
+                    return open_setup("core-updates")
                 return 0
 
             def editor(args, **kw):
+                if len(visits) == 3:
+                    self.assertEqual(args[:7], ["/usr/bin/python", "-B", "-m", "embercade.core_updates_ui",
+                                                "--config", str(cfg), "--language"])
+                    self.assertIn(args[-1], ("de", "en"))
+                    return subprocess.CompletedProcess(args, 0)
                 self.assertEqual(args[-4:-1], ["--config", str(cfg), "--section"])
                 if args[-1] == "bios":
                     cfg.write_text(cfg.read_text().replace('/bios"', '/bios2"'))
@@ -297,7 +304,7 @@ class SetupHandoffTests(unittest.TestCase):
                     patch("embercade.cli.ProductionLayout.from_environment"), \
                     patch("embercade.cli.subprocess.run", side_effect=editor):
                 self.assertEqual(main(["--config", str(cfg), "start", "--windowed"]), 0)
-            self.assertEqual(visits, ["bios", "bios2", "bios2"])
+            self.assertEqual(visits, ["bios", "bios2", "bios2", "bios2"])
 
     def test_disconnected_library_only_requests_folders_and_back_leaves_settings_untouched(self):
         with TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "DISPLAY": ":1"}, clear=True):

@@ -322,10 +322,10 @@ def _nvidia_graphics_mounts(dev: Path = Path("/dev")) -> list[str]:
 
 def request_setup(paths: EmbercadePaths, section: str | None = None) -> int:
     """Signal only this frontend's supervisor, never start GTK in the sandbox."""
-    from embercade.first_run import WIZARD_SECTIONS
+    from embercade.first_run import SETUP_TARGETS
     name = os.environ.get("EMBERCADE_SETUP_REQUEST", "")
     if not re.fullmatch(r"setup-[a-f0-9]{32}", name) or (
-        section is not None and section not in WIZARD_SECTIONS
+        section is not None and section not in SETUP_TARGETS
     ):
         return 2
     try:
@@ -339,7 +339,7 @@ def request_setup(paths: EmbercadePaths, section: str | None = None) -> int:
 
 def _setup_target(marker: Path) -> str | None:
     """Empty means full wizard. An invalid or absent request opens nothing."""
-    from embercade.first_run import WIZARD_SECTIONS
+    from embercade.first_run import SETUP_TARGETS
     if marker.is_symlink() or not marker.is_file():
         return None
     try:
@@ -347,7 +347,7 @@ def _setup_target(marker: Path) -> str | None:
             section = stream.read(64).decode("ascii")
     except (OSError, UnicodeError):
         return None
-    return section if not section or section in WIZARD_SECTIONS else None
+    return section if not section or section in SETUP_TARGETS else None
 
 
 def production_command(
@@ -404,6 +404,15 @@ def production_command(
 
     prepare_launch_layout(paths, layout.application)
     compatibility_root, runtime_session = _prepare_compatibility_root(paths)
+    from embercade.ui_data import session_systems
+    from embercade.setup_flow import SetupError
+    from xml.etree.ElementTree import ParseError
+
+    catalog = runtime_session / "es_systems.cfg"
+    try:
+        session_systems(layout.resources / "emulationstation/es_systems.cfg", catalog, config, env)
+    except (OSError, ParseError, SetupError) as error:
+        raise ProductionError("Cannot prepare the emulator selection") from error
     from embercade.shaders import prepare_host_runtime, find_host_shader_root
 
     shader_root = prepare_host_runtime(
@@ -506,6 +515,7 @@ def production_command(
         "--overlay-src", "/usr/share",
         "--tmp-overlay", "/usr/share",
         "--ro-bind", str(layout.resources / "emulationstation"), "/usr/share/emulationstation",
+        "--ro-bind", str(catalog), "/usr/share/emulationstation/es_systems.cfg",
         # GNU gettext ignores LANGUAGE under C and C.UTF-8. Supply a non-C
         # name for glibc's messages category inside this frontend session.
         "--ro-bind-try", "/usr/lib/locale/C.utf8/LC_MESSAGES/SYS_LC_MESSAGES",

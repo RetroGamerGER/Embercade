@@ -1,0 +1,101 @@
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -10,6 +10,7 @@
+ 	void openSettings(Window* window);
+ 	void chooseEmulatorFile(Window* window, const std::string& id);
+ 	void openBackups(Window* window);
++	void openCoreUpdates(Window* window);
+ 	void openXboxChoice(Window* window, const std::string& rom = {});
+ 	void openHistory(Window* window);
+ 	void openInformation(Window* window);
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -487,6 +487,12 @@
+ 	if (id == "canary") requestSetup(window, "canary");
+ 	else if (id == "edge") requestSetup(window, "xenia");
+ 	else if (id == "ps") requestSetup(window, "shadps4");
++}
++
++void openCoreUpdates(Window* window)
++{
++	if (UIModeController::getInstance()->isUIModeFull())
++		requestSetup(window, "core-updates");
+ }
+ 
+ void openBackups(Window* window)
+--- a/es-app/src/guis/GuiEmbercadeUpdates.h
++++ b/es-app/src/guis/GuiEmbercadeUpdates.h
+@@ -240,6 +240,10 @@
+ 
+ 	void populate(EmbercadeUpdates::Status data)
+ 	{
++		if (page.empty())
++			addEntry(tr("RETROARCH CORE UPDATES"), true, [window = mWindow] {
++				EmbercadeChecks::openCoreUpdates(window);
++			});
+ 		if (data.empty())
+ 		{
+ 			addEntry(_("UPDATE SERVICE UNAVAILABLE"));
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -4968,10 +4968,11 @@
+ 			systemConfiguration->addEntry(pgettext("embercade-check", "CHOOSE EMULATOR"), true,
+ 				[mWindow] { EmbercadeChecks::openXboxChoice(mWindow); });
+ 	}
+-	else if (systemData->hasEmulatorSelection())
++	else if (systemData->hasEmulatorSelection() || systemData->getName() == "mame")
+ 	{
+ 		auto emulChoice = std::make_shared<OptionListComponent<std::string>>(mWindow, _("Emulator"), false);
+-		emulChoice->add(_("AUTO"), "", false);
++		const bool arcade = systemData->getName() == "mame";
++		emulChoice->add(arcade && fileData ? pgettext("embercade-emulators", "SYSTEM DEFAULT") : _("AUTO"), "", false);
+ 		for (auto& emul : systemData->getEmulators())
+ 		{
+ 			if (emul.cores.size() == 0)
+@@ -4982,7 +4983,15 @@
+ 				{
+ 					bool selected = (emul.name == currentEmulator && core.name == currentCore);
+ 
+-					if (emul.name == core.name)
++					if (arcade && emul.name == "libretro")
++					{
++						const std::string label = core.name == "mame078plus" ? "MAME 2003-Plus" :
++							core.name == "imame4all" ? "MAME 2000" :
++							core.name == "fbneo" ? "FinalBurn Neo" :
++							core.name == "mame" ? "MAME" : Utils::String::replace(core.name, "mame", "MAME ");
++						emulChoice->add(label, emul.name + "/" + core.name, selected);
++					}
++					else if (emul.name == core.name)
+ 						emulChoice->add(emul.name, emul.name + "/" + core.name, selected);
+ 					else
+ 						emulChoice->add(emul.name + ": " + Utils::String::replace(core.name, "_", " "), emul.name + "/" + core.name, selected);
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4679,4 +4679,12 @@
+ 
+ msgctxt "embercade-emulators"
++msgid "RETROARCH CORE UPDATES"
++msgstr "RETROARCH-CORE-UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "SYSTEM DEFAULT"
++msgstr "SYSTEMVORGABE"
++
++msgctxt "embercade-emulators"
+ msgid "EMULATOR UPDATES"
+ msgstr "EMULATOR-UPDATES"
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4645,4 +4645,12 @@
+ 
+ msgctxt "embercade-emulators"
++msgid "RETROARCH CORE UPDATES"
++msgstr "RETROARCH CORE UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "SYSTEM DEFAULT"
++msgstr "SYSTEM DEFAULT"
++
++msgctxt "embercade-emulators"
+ msgid "EMULATOR UPDATES"
+ msgstr "EMULATOR UPDATES"

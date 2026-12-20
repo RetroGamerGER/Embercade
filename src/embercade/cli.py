@@ -158,7 +158,7 @@ def _project_runtime(project_root: Path) -> ProjectRuntime:
 
 
 def _parser() -> argparse.ArgumentParser:
-    from embercade.first_run import WIZARD_SECTIONS
+    from embercade.first_run import SETUP_TARGETS, WIZARD_SECTIONS
     parser = argparse.ArgumentParser(prog="embercade")
     parser.add_argument("--version", action="version", version=f"Embercade {__version__}")
     parser.add_argument("--config", type=Path, help="TOML configuration file")
@@ -168,7 +168,7 @@ def _parser() -> argparse.ArgumentParser:
     checks = subparsers.add_parser("system-check", help="check the selected desktop systems without launching games")
     check_commands = checks.add_subparsers(dest="check_command", required=True)
     edit = check_commands.add_parser("setup", help="open setup after a confirmed frontend exit")
-    edit.add_argument("--section", choices=WIZARD_SECTIONS)
+    edit.add_argument("--section", choices=SETUP_TARGETS)
     clear = check_commands.add_parser("clear-history", help="remove selected launch errors and show the remaining ones")
     target = clear.add_mutually_exclusive_group(required=True)
     target.add_argument("--all", action="store_true")
@@ -238,6 +238,8 @@ def _parser() -> argparse.ArgumentParser:
         choices=("back-start", "guide-start"),
         help="controller chord used to leave emulators",
     )
+    core_updates = subparsers.add_parser("core-updates", help="check, replace or restore managed RetroArch cores")
+    core_updates.add_argument("--language", choices=("de", "en"))
     wizard = subparsers.add_parser("wizard", help="open the graphical first-run setup")
     wizard.add_argument("--section", choices=WIZARD_SECTIONS, help="edit a single setting")
     install = subparsers.add_parser("install", help=argparse.SUPPRESS)
@@ -569,21 +571,32 @@ def main(argv: list[str] | None = None) -> int:
             config_path = Path(session_config)
     if config_path is None:
         config_path = _default_config_path(base_paths)
-    if args.command == "wizard":
+    if args.command in ("wizard", "core-updates"):
         if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
             print("Graphical setup needs an active desktop session. The terminal setup remains available: embercade setup", file=sys.stderr)
             return 2
         environment = os.environ.copy()
+        from embercade.first_run import FirstRunError
         # The pinned runtime deliberately excludes host GUI bindings.  The
         # lightweight GTK window runs in host Python; all backend commands go
         # back through this exact staged/installed Embercade launcher.
         try:
+            if args.command == "core-updates":
+                from embercade.first_run import read_state
+                from embercade.i18n import system_language
+                from embercade.wizard_sections import frontend_language
+
+                module = "embercade.core_updates_ui"
+                language = args.language or frontend_language() or read_state(config_path).language or system_language()
+                options = ["--language", language]
+            else:
+                module = "embercade.first_run_ui"
+                options = ["--section", args.section] if args.section else []
             result = subprocess.run(
-                ["/usr/bin/python", "-B", "-m", "embercade.first_run_ui",
-                 "--config", str(config_path), *(["--section", args.section] if args.section else [])],
+                ["/usr/bin/python", "-B", "-m", module, "--config", str(config_path), *options],
                 env=environment, check=False,
             )
-        except OSError as error:
+        except (OSError, ValueError, FirstRunError) as error:
             print(f"Graphical setup could not open: {error}. Use 'embercade setup' in a terminal.", file=sys.stderr)
             return 2
         return result.returncode
@@ -960,6 +973,8 @@ def main(argv: list[str] | None = None) -> int:
         def open_setup(section: str | None = None) -> int:
             nonlocal reopen
             reopen = section is not None
+            if section == "core-updates":
+                return main(["--config", str(config_path), "core-updates"])
             options = ["--section", section] if section else []
             return main(["--config", str(config_path), "wizard", *options])
 

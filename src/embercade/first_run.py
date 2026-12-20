@@ -26,6 +26,8 @@ from embercade.installer_preferences import saved_language
 WIZARD_SECTIONS = ("folders", "bios", "controller", "software", "programs", "cores",
                    "xenia", "canary", "shadps4", "psp", "xemu", "xbox", "ps3", "backups")
 
+SETUP_TARGETS = (*WIZARD_SECTIONS, "core-updates")
+
 
 class FirstRunError(RuntimeError):
     """A wizard action cannot be performed safely."""
