@@ -16,7 +16,7 @@ from embercade.executables import ProviderType
 from embercade.runtime import emulator_provider_config, executable_config, load_config
 from embercade.update_starter import _lock, _safe, _write_json
 
-KEYS = {"edge": "xenia-edge", "ps": "shadps4"}
+KEYS = {"edge": "xenia-edge", "canary": "xenia-canary", "ps": "shadps4"}
 MODES = ("manual", "notify", "download", "automatic")
 DAY = 86400
 # Published Linux images verified against official release assets. shadPS4's
@@ -26,6 +26,10 @@ BASELINES = {
     "xenia-edge": {
         "3b63d3fa53378deb3dbedfd2bfd3bb1e059c7069d54f7f1a72325b053dba79c5": ("77f2cca", 1790317395),
         "ad3834d55ac133de6291e881567926641900626dacfd632507a42c7731d73d4a": ("20261219.8", 1797704723),
+    },
+    "xenia-canary": {
+        "d6c1a18cca701c0caa3eafe74e7ae933bce608ff1f6201ac377e4b0a0737ecf4": ("c9e339c", 1797625852),
+        "891749372571841e3190d66449bb0674614c966e45cea4897d840f5de702f38e": ("1abdb0b", 1797706060),
     },
     "shadps4": {
         "c6979d6b150f0486e48a61911d4241bbf1cfd07a0adf684e93e2c829bfbc5e4e": ("v.0.19.0", 1790949825),
@@ -68,7 +72,27 @@ def _save(path, value):
     _write_json(path, value)
 
 
+def installed_version(paths, key, image):
+    """Look up the selected file without starting update workers or recovering a transaction."""
+    try:
+        digest = files.sha256(image)
+        known = BASELINES[key].get(digest)
+        if known:
+            return known[0]
+        record = _read(paths.state / "emulator-updates" / (key + ".json"))
+        history = record.get("receipts")
+        if isinstance(history, dict) and digest in history:
+            release = github.from_dict(history[digest])
+            if release.key == key and (key == "shadps4" or release.digest == digest):
+                return release.tag
+    except (ValueError, RecursionError, OSError, files.InstallError, imports.ImportError):
+        pass
+    return ""
+
+
 def _problem(exc):
+    if isinstance(exc, files.BackupFailed):
+        return "backup"
     if isinstance(exc, github.NetworkError):
         return "network"
     if isinstance(exc, (files.Busy, BlockingIOError)):
@@ -207,7 +231,7 @@ class Emulator:
     def current(self):
         if not self.release:
             return False
-        if self.key == "xenia-edge" and self.digest == self.release.digest:
+        if self.key in ("xenia-edge", "xenia-canary") and self.digest == self.release.digest:
             return True
         if self.digest in self.receipts:
             return self.receipts[self.digest] == self.release

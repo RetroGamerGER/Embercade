@@ -25,6 +25,7 @@ class UiDataTests(unittest.TestCase):
                 "</cores></emulator></emulators></system>"
                 "<system><name>megacd</name><path>x</path><command>x</command></system>"
                 "<system><name>xbox360</name><path>x</path>"
+                "<emulators><emulator name='wine'/></emulators>"
                 "<command>batocera-launch --rom %ROM%</command></system>"
                 "<system><name>ports</name><path>x</path><command>x</command></system>"
                 "</systemList>",
@@ -41,6 +42,12 @@ class UiDataTests(unittest.TestCase):
             )
             self.assertEqual(systems[2].findtext("command"),
                              '"/app/bin/embercade" launch --system xbox360 --rom %ROM%')
+            providers = systems[2].findall("./emulators/emulator")
+            self.assertEqual([item.get("name") for item in providers], ["xenia-edge", "xenia-canary"])
+            cores = systems[2].findall("./emulators/emulator/cores/core")
+            self.assertEqual([(item.text, item.get("default")) for item in cores],
+                             [("xenia-edge", "true"), ("xenia-canary", None)])
+
     def test_catalogue_uses_real_batocera_nes_definitions(self) -> None:
         joined = "\n".join(REGISTRY_PATHS)
         self.assertIn("nestopia.libretro.core.yml", joined)

@@ -98,7 +98,7 @@ class DevelopmentLayout:
 RUNTIME_LABELS = (
     "batocera-common", "batocera-launch", "configgen", "configgen.launch",
     "libretro generator", "Dolphin generator", "PCSX2 generator", "RPCS3 generator",
-    "Xemu generator", "Xenia Edge generator", "shadPS4 generator",
+    "Xemu generator", "Xenia Edge generator", "Xenia Canary generator", "shadPS4 generator",
 )
 
 

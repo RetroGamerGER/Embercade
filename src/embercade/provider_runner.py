@@ -43,6 +43,7 @@ _FORWARDED_ENVIRONMENT = (
     "ENABLE_GAMESCOPE_WSI",
     "GAMESCOPE_WAYLAND_DISPLAY",
     "EMBERCADE_XENIA_EDGE_LOG",
+    "EMBERCADE_XENIA_CANARY_LOG",
     "GDK_BACKEND",
     "LANG",
     "LC_ALL",
@@ -443,6 +444,11 @@ def _run_host_provider(
                             display, process_group=provider_process.pid,
                         ),
                     )
+                elif environment.get("EMBERCADE_EXTERNAL_PROVIDER_ID") == "xenia-canary":
+                    tag_xenia_windows_once(
+                        environment,
+                        windows=lambda display: _xenia_x11_windows(display, wm_class="xenia_canary"),
+                    )
                 else:
                     tag_xenia_windows_once(environment)
             except OSError as error:
@@ -644,7 +650,7 @@ def build_host_provider_command(
         if not environment.get(name):
             continue
         value = environment[name]
-        if name == "EMBERCADE_XENIA_EDGE_LOG":
+        if name in ("EMBERCADE_XENIA_EDGE_LOG", "EMBERCADE_XENIA_CANARY_LOG"):
             value = str(translate_sandbox_path(Path(value), environment))
         elif name == "XAUTHORITY":
             value = _host_or_sandbox_environment_path(

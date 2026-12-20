@@ -54,6 +54,7 @@ class SystemCheckTests(unittest.TestCase):
         self.args = dict(paths=self.paths, config=self.config, environment=self.env, catalog_root=self.catalog,
                          runtime=ProjectRuntime(root / "runtime"))
         self.choices = self.enterContext(patch(MODULE + "check_choices", side_effect=lambda requests, *_: [
+            CheckChoice("xenia-edge", "xenia-edge") if s == "xbox360" else
             CheckChoice("libretro", {"3do": "opera", "snes": "snes9x"}.get(s, "demo"))
             for s, _ in requests
         ]))
@@ -91,6 +92,60 @@ class SystemCheckTests(unittest.TestCase):
                 self.assertEqual(any(c.label == "Oberflächeneinstellungen" and c.state == "info"
                                      for c in checks), bad)
                 self.assertEqual(settings.read_text() if settings.exists() else None, content)
+
+    def test_xbox360_new_profile_uses_edge_but_unreadable_selection_does_not_fall_back(self):
+        rom = self.roms / "Test.iso"
+        rom.touch()
+        self.paths.batocera_conf.unlink()
+        check = self.check()
+        for game in (rom, None):
+            self.assertEqual([r.action for r in check.system("xbox360", game)], ["xenia"])
+        self.choices.assert_not_called()
+        self.paths.batocera_conf.write_text("xbox360.emulator=invalid")
+        self.choices.side_effect = lambda *a: [None]
+        self.assertEqual(self.check().system("xbox360")[0].label, "Configuration")
+
+    def test_xbox360_prefetch_checks_relative_path_and_reports_only_selected_game_as_blocked(self):
+        relative = "Ä/Test [1].iso"
+        rom = self.roms / "xbox360" / relative
+        rom.parent.mkdir(parents=True)
+        rom.touch()
+        self.paths.batocera_conf.write_text(
+            f'xbox360["{relative.encode().hex()}"].emulator=xenia-canary\n'
+            f'xbox360["{relative.encode().hex()}"].core=xenia-canary\n')
+        edge = self.root / "bin/xenia_edge"
+        edge.write_text("#!/bin/sh\nexit 1\n")
+        edge.chmod(0o700)
+        canary = CheckChoice("xenia-canary", "xenia-canary")
+        self.choices.side_effect = lambda *a: [CheckChoice("xenia-edge", "xenia-edge"), canary]
+        check = self.check()
+        default, override = check.system("xbox360")
+        self.assertEqual(self.choices.call_args.args[0][1:], [("xbox360", rom)])
+        self.assertEqual(default.state, "good")
+        self.assertEqual((override.state, override.action), ("info", "canary"))
+        self.choices.side_effect = lambda *a: [canary]
+        self.assertEqual([(r.state, r.action) for r in check.system("xbox360", rom)], [("bad", "canary")])
+
+    def test_versions_follow_the_actual_appimage_contents_without_network_or_profile_writes(self):
+        game = self.root / "Example.AppImage"
+        game.write_bytes(b"known")
+        game.chmod(0o700)
+        tags = {"xenia-canary": "1abdb0b", "shadps4": "v.0.19.0", "xenia-edge": "77f2cca"}
+        self.config["emulators"] = {key: {"provider": "appimage", "executable": str(game)} for key in tags}
+        known = {key: {hashlib.sha256(game.read_bytes()).hexdigest(): (tag, 1)} for key, tag in tags.items()}
+        with patch(MODULE + "inspect_appimage_provider", return_value=XeniaProviderStatus("FOUND", "")), \
+                patch(MODULE + "appimage_host_dependencies", return_value=()), \
+                patch("embercade.emulator_updates.BASELINES", known), \
+                patch("embercade.emulator_release.latest") as fetch:
+            check = self.check()
+            check.probes = SimpleNamespace(host_child=None, vulkan=(None,))
+            for key, tag in tags.items():
+                self.assertIn(tag, check._provider(key)[0].detail)
+            game.write_bytes(b"unknown")
+            for key in tags:
+                self.assertIn("Version unknown", check._provider(key)[0].detail)
+            fetch.assert_not_called()
+            self.assertFalse((self.paths.state / "emulator-updates").exists())
 
     def test_7z_warning_only_for_the_affected_game_and_core(self):
         for core, suffix, bad in (("mame078plus", ".7Z", True), ("mame078plus", ".zip", False),

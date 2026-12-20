@@ -12,7 +12,7 @@ import socket
 import subprocess
 from typing import NamedTuple
 
-from embercade.host_requirements import read_os_release
+from embercade.host_platform import read_os_release
 from embercade.provider_runner import probe_host_child
 from embercade.update_starter import managed_version
 from embercade.version import __version__

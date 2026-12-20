@@ -173,6 +173,13 @@ class UpdateSession:
     def command(self, action, value=""):
         if action == "status":
             return self.status()
+        if action == "protect-xenia" and not value and self.emulators and not self.quitting:
+            from embercade import backups
+            try:
+                backups.protect_shared_saves(self.emulators.items["edge"].paths)
+            except backups.FAILURES as exc:
+                raise ValueError("Cannot protect Xbox 360 data") from exc
+            return {}
         if action.startswith("set-"):
             self._settings(action[4:], value)
         elif action == "ready":

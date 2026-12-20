@@ -200,7 +200,7 @@ class LaunchHistoryTests(unittest.TestCase):
     def test_exit_127_alone_does_not_identify_a_missing_host_dependency(self):
         env = {"PATH": str(self.root), "EMBERCADE_EXTERNAL_PROVIDER_UNIT": "embercade-xenia"}
         plan = LaunchPlan((), env, self.root / "private.AppImage", None, self.root / "private.iso",
-                          system="xbox360", provider_type=ProviderType.APPIMAGE)
+                          system="xbox360", emulator="xenia-edge", provider_type=ProviderType.APPIMAGE)
         with patch("embercade.cli.create_launch_plan", return_value=plan), patch("embercade.cli.run_launch", return_value=127):
             args = self._args("xbox360")
             self.assertEqual(main(args), 127)
@@ -210,6 +210,17 @@ class LaunchHistoryTests(unittest.TestCase):
             row = history_rows(self.paths, "en")[0]
             self.assertNotIn("systemd-run", str(row))
             self.assertIn("Xenia Edge", row[2])
+
+    def test_selected_xbox360_provider_and_shared_profile_warnings(self):
+        plan = LaunchPlan((), {}, self.root / "private.AppImage", None, self.root / "private.iso",
+                          system="xbox360", emulator="xenia-canary", provider_type=ProviderType.APPIMAGE)
+        record_failure(self.paths, "xbox360", "failed", status=127, plan=plan)
+        self.assertIn("Xenia Canary", history_rows(self.paths, "de")[0][2])
+        self.assertNotIn("private", self.file.read_text())
+        record_failure(self.paths, "xbox360", "backup")
+        self.assertIn("Sicherung", history_rows(self.paths, "de")[0][2])
+        record_failure(self.paths, "xbox360", "xenia-profile")
+        self.assertIn("saves/xbox360", history_rows(self.paths, "en")[0][3])
 
     def test_history_unwritable_does_not_hide_terminal_or_menu_error(self):
         self.paths.logs.mkdir(parents=True)

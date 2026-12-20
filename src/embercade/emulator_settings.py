@@ -18,6 +18,7 @@ from embercade.paths import EmbercadePaths
 from embercade.runtime import ProjectRuntime, executable_config, emulator_provider_config
 from embercade.setup_flow import write_config_atomic
 from embercade.xemu import isolated_xemu_files
+from embercade.xenia import XENIA_DIRS
 
 
 PROVIDERS = {
@@ -28,6 +29,7 @@ PROVIDERS = {
     "shadps4": "shadPS4",
     "xemu": "xemu",
     "xenia-edge": "Xenia Edge",
+    "xenia-canary": "Xenia Canary",
 }
 
 
@@ -55,6 +57,8 @@ def available_emulators(
         except ExecutableResolutionError:
             continue
         systems = sorted(s for s in SUPPORTED_LAUNCH_SYSTEMS if system_provider(s) == provider)
+        if provider in XENIA_DIRS:
+            systems = ["xbox360"]
         yield provider, label, ",".join(systems)
 
 
@@ -76,17 +80,23 @@ def _xemu_settings_arguments(paths: EmbercadePaths) -> tuple[str, ...]:
     return ("-config_path", str(profile), "-dvd_path", "", "-S")
 
 
+def session_key(provider: str) -> str:
+    """Keep the original Edge lock for every writer of shared Xbox 360 data."""
+    return "xenia-edge" if provider in XENIA_DIRS else provider
+
+
 @contextmanager
 def profile_session(paths: EmbercadePaths, provider: str, *, editing: bool):
-    """Games share access; editing requires exclusive ownership across frontends."""
+    """Editing and Xbox 360 always require exclusive ownership across frontends."""
     if provider not in PROVIDERS:
         raise SettingsUnavailable(f"No settings application for {provider}")
-    directory = paths.state / "emulator-sessions" / provider
+    directory = paths.state / "emulator-sessions" / session_key(provider)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
-            fcntl.flock(descriptor, (fcntl.LOCK_EX if editing else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            exclusive = editing or provider in XENIA_DIRS
+            fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ProfileBusy(f"Close the running game or settings window for {PROVIDERS[provider]}") from None
         yield
@@ -105,7 +115,7 @@ def open_settings(
         raise SettingsUnavailable(f"No settings application for {provider}")
     try:
         binary = _resolver(config, environment).resolve(provider)
-        if provider == "shadps4":
+        if provider == "shadps4" or (provider in XENIA_DIRS and binary.provider_type is ProviderType.APPIMAGE):
             inspect_provider(binary.path, provider=provider, require_executable=True)
     except (ExecutableResolutionError, ProviderError) as error:
         raise SettingsUnavailable(str(error)) from error
@@ -116,7 +126,7 @@ def open_settings(
         if item.configured and item.status.startswith("OVERLAPS WRITABLE"):
             raise ValueError(f"{item.label}: {item.status}")
     home = paths.data / "system"
-    workdir = paths.emulator_configs / "Xenia" if provider == "xenia-edge" else paths.emulator_configs
+    workdir = paths.emulator_configs / XENIA_DIRS.get(provider, "")
     env = emulator_environment(paths, environment)
     env["HOME"] = str(home)
     env["XDG_CONFIG_HOME"] = str(paths.emulator_configs)
@@ -127,19 +137,27 @@ def open_settings(
         env["XDG_DATA_HOME"] = str(paths.saves)
     if provider == "rpcs3":
         env.update(XDG_STATE_HOME=str(paths.logs), ENABLE_GAMESCOPE_WSI="0")
-    if provider in {"shadps4", "xenia-edge"}:
+    if provider == "shadps4" or provider in XENIA_DIRS:
         env.update(SDL_JOYSTICK_HIDAPI="0", XDG_DATA_HOME=str(paths.emulator_configs))
         env["XDG_CONFIG_HOME"] = str(paths.config)
 
     with profile_session(paths, provider, editing=True), ExitStack() as session:
+        if provider in XENIA_DIRS:
+            from embercade.backups import prepare_xenia_session
+            prepare_xenia_session(paths, provider, environment)
         for directory in (home, workdir, paths.saves, paths.logs, paths.runtime, paths.cache):
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         args: tuple[str, ...] = ()
         if provider == "shadps4":
             (workdir / "shadPS4/input_config").mkdir(mode=0o700, parents=True, exist_ok=True)
             args = ("-b",)
-        elif provider == "xenia-edge":
-            args = (f"--log_file={paths.logs / 'xenia-edge.log'}",)
+        elif provider in XENIA_DIRS:
+            args = (
+                f"--log_file={paths.logs / (provider + '.log')}",
+                f"--storage_root={workdir}",
+                f"--content_root={paths.saves / 'xbox360'}",
+                f"--cache_root={paths.cache / provider}",
+            )
         elif provider == "xemu":
             env["LC_NUMERIC"] = "C"
             args = _xemu_settings_arguments(paths)
@@ -158,7 +176,7 @@ def open_settings(
             temporary = session.enter_context(TemporaryDirectory(prefix=f"{provider}-settings-", dir=tmp_root))
             env["TMPDIR"] = temporary
             runner = environment.get("EMBERCADE_HOST_PROVIDER_RUNNER")
-            if runner and provider in {"shadps4", "xenia-edge"}:
+            if runner and (provider == "shadps4" or provider in XENIA_DIRS):
                 executable = Path(runner)
                 if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
                     raise SettingsUnavailable("The Embercade AppImage provider runner is unavailable")

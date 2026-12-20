@@ -73,7 +73,7 @@ class EmulatorSettingsTests(unittest.TestCase):
                     self.assertEqual(child["env"]["ENABLE_GAMESCOPE_WSI"], "0")
 
     def test_other_editors_open_without_a_game_and_use_the_generator_directories(self):
-        for provider in ("dolphin", "retroarch", "xemu", "xenia-edge"):
+        for provider in ("dolphin", "retroarch", "xemu", "xenia-edge", "xenia-canary"):
             with self.subTest(provider=provider):
                 config = {"executables": {provider: str(self.script)}}
                 self.assertEqual(open_settings(provider, self.paths, config, self.env, self.runtime), 0)
@@ -88,9 +88,17 @@ class EmulatorSettingsTests(unittest.TestCase):
                                "-dvd_path", "", "-S"],
                     )
                     self.assertEqual(child["env"]["XDG_DATA_HOME"], str(self.paths.saves))
-                elif provider == "xenia-edge":
-                    self.assertEqual(args, [f"--log_file={self.paths.logs / 'xenia-edge.log'}"])
-                    self.assertEqual(child["cwd"], str(self.paths.emulator_configs / "Xenia"))
+                elif provider in {"xenia-edge", "xenia-canary"}:
+                    work = self.paths.emulator_configs / ("Xenia" if provider == "xenia-edge" else "XeniaCanary")
+                    self.assertEqual(args, [
+                        f"--log_file={self.paths.logs / (provider + '.log')}",
+                        f"--storage_root={work}",
+                        f"--content_root={self.paths.saves / 'xbox360'}",
+                        f"--cache_root={self.paths.cache / provider}",
+                    ])
+                    self.assertEqual(child["cwd"], str(work))
+                    self.assertEqual(child["env"]["XDG_DATA_HOME"], str(self.paths.emulator_configs))
+                    self.assertTrue((self.paths.saves / "xbox360").is_dir())
                 else:
                     self.assertEqual(args[:2], ["--menu", "--config"])
                     scratch = Path(args[2])

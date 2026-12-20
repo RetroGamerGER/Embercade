@@ -168,6 +168,10 @@ def report(
     print("", file=output)
     print("Host emulators:", file=output)
     if host_assessment is not None:
+        canary = host_assessment.canary_provider
+        if canary is not None:
+            print(f"  {'xenia-canary':12} {canary.status}  {canary.summary}", file=output)
+            print(f"    {canary.detail}", file=output)
         shadps4 = host_assessment.shadps4_provider
         if shadps4 is not None:
             print(f"  {'shadps4':12} {shadps4.status}  {shadps4.summary}", file=output)

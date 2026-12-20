@@ -25,6 +25,7 @@ RUNTIME_IMPORTS = (
     ("RPCS3 generator", "batocera_launch_rpcs3"),
     ("Xemu generator", "batocera_launch.emulators.xemu"),
     ("Xenia Edge generator", "batocera_launch.emulators.xenia_edge"),
+    ("Xenia Canary generator", "batocera_launch.emulators.xenia_canary"),
     ("shadPS4 generator", "batocera_launch.emulators.shadps4"),
 )
 

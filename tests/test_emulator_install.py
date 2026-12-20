@@ -25,7 +25,10 @@ def checksum(data):
 
 def metadata(stream, _size, _provider=EDGE):
     stream.seek(0)
-    if b"shadps4" in stream.read().lower():
+    data = stream.read().lower()
+    if b"xenia-canary" in data:
+        return {"Name": "Xenia Canary", "Exec": "xenia_canary", "StartupWMClass": "xenia_canary"}
+    if b"shadps4" in data:
         return {"Name": "shadPS4", "Exec": "shadps4", "StartupWMClass": "shadps4;"}
     return XENIA_METADATA
 

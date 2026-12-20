@@ -154,11 +154,13 @@ class Shadps4Tests(unittest.TestCase):
     def test_wizard_back_forward_preserves_unsubmitted_appimage(self):
         wizard = Wizard.__new__(Wizard)
         wizard.page = "shadps4"
+        wizard.canary_entry = SimpleNamespace(get_text=lambda: "/Canary.AppImage")
         wizard.shadps4_entry = SimpleNamespace(get_text=lambda: "/chosen file.AppImage")
         wizard._go = lambda page: setattr(wizard, "page", page)
         wizard._back()
         self.assertEqual(wizard.page, "sources")
         self.assertEqual(wizard.shadps4, "/chosen file.AppImage")
+        self.assertEqual(wizard.canary, "/Canary.AppImage")
 
     def test_wizard_bad_file_is_a_friendly_validation_error(self):
         with TemporaryDirectory() as directory:

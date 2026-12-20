@@ -203,6 +203,7 @@ def update_config_text(
     exit_hotkey: str = DEFAULT_EXIT_HOTKEY,
     ppsspp_assets: Path | None = None,
     shadps4: Path | None = None,
+    canary: Path | None = None,
 ) -> str:
     text = _replace_table_values(
         original,
@@ -214,6 +215,11 @@ def update_config_text(
             text,
             "emulators.xenia-edge",
             {"provider": json.dumps("appimage"), "executable": _toml_string(xenia_edge)},
+        )
+    if canary is not None:
+        text = _replace_table_values(
+            text, "emulators.xenia-canary",
+            {"provider": json.dumps("appimage"), "executable": _toml_string(canary)},
         )
     if shadps4 is not None:
         text = _replace_table_values(
@@ -307,6 +313,7 @@ def configure(
     exit_hotkey: str | None = None,
     ppsspp_assets_value: str | None = None,
     shadps4_value: str | None = None,
+    canary_value: str | None = None,
     environment: Mapping[str, str] | None = None,
     draft: SetupDraft | None = None,
 ) -> SetupResult:
@@ -321,6 +328,14 @@ def configure(
     roms = validate_collection_path(roms_value, "ROM")
     bios = validate_collection_path(bios_value, "BIOS")
     shadps4 = None
+    canary = None
+    if canary_value:
+        try:
+            canary = inspect_provider(Path(canary_value), require_executable=True, provider="xenia-canary")
+        except ManagedImportError as error:
+            raise SetupError(f"Xenia Canary needs attention: {error}") from error
+        if executable_config(current).get("xenia-canary"):
+            raise SetupError("An explicit Xenia Canary override has priority; change it before selecting an AppImage.")
     if shadps4_value:
         try:
             shadps4 = inspect_provider(Path(shadps4_value), require_executable=True, provider="shadps4")
@@ -371,6 +386,7 @@ def configure(
         exit_hotkey=exit_hotkey,
         ppsspp_assets=ppsspp_assets,
         shadps4=shadps4,
+        canary=canary,
     )
     pending.text = text
     if draft is None:

@@ -13,6 +13,7 @@ from embercade.cli import _suggest_core_source, main
 from embercade.cores import LibretroCoreResolver, SearchDirectory
 from embercade.host_requirements import BootstrapPlan, DistroInfo, HostAssessment
 from tests.test_imports import elf, XENIA_METADATA
+from tests.test_emulator_install import metadata as desktop_metadata
 from embercade.imports import ImportResult
 from embercade.cli import _print_provider_import
 from embercade.version import __version__
@@ -86,14 +87,17 @@ class ProductCliTests(unittest.TestCase):
                 path.mkdir()
             (cores / "nestopia_libretro.so").write_bytes(elf())
             (providers / "xenia_edge_linux.AppImage").write_bytes(elf(appimage=True, symbols=False))
+            canary = root / "Canary.AppImage"
+            canary.write_bytes(elf(appimage=True, symbols=False) + b"xenia-canary")
             with (
-                patch("embercade.imports._provider_metadata", return_value=XENIA_METADATA),
+                patch("embercade.imports._provider_metadata", side_effect=desktop_metadata),
                 patch.dict(os.environ, {"HOME": str(root / "home")}, clear=True),
                 redirect_stdout(StringIO()),
             ):
                 self.assertEqual(main([
                     "setup", "--roms", str(roms), "--bios", str(bios),
                     "--cores-from", str(cores), "--providers-from", str(providers),
+                    "--canary-from", str(canary),
                 ]), 0)
             data = root / "home/.local/share/embercade"
             self.assertTrue((data / "cores/nestopia_libretro.so").is_file())
@@ -101,6 +105,9 @@ class ProductCliTests(unittest.TestCase):
             self.assertTrue(provider.is_file())
             config = tomllib.loads((root / "home/.config/embercade/embercade.toml").read_text())
             self.assertEqual(config["emulators"]["xenia-edge"]["executable"], str(provider))
+            alternate = data / "providers/xenia-canary/xenia_canary_linux.AppImage"
+            self.assertEqual(config["emulators"]["xenia-canary"]["executable"], str(alternate))
+            self.assertEqual(alternate.read_bytes(), canary.read_bytes())
 
     def test_setup_uses_selected_psp_assets_and_prepares_xemu_workfiles(self) -> None:
         with TemporaryDirectory() as directory:

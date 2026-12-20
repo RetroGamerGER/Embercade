@@ -26,6 +26,14 @@ _LIMIT = 64 * 1024
 # Only these codes, a supported system ID and a timestamp may enter the file.
 # Format placeholders always come from Embercade's own provider table.
 _MESSAGES = {
+    "backup": (
+        ("Backup failed", "Check the selected backup folder and the available space."),
+        ("Sicherung fehlgeschlagen", "Prüfe den gewählten Sicherungsordner und den freien Speicherplatz."),
+    ),
+    "xenia-profile": (
+        ("Xbox 360 profile unavailable", "Check the Xenia profile folders and saves/xbox360 before switching."),
+        ("Xbox-360-Profil nicht verfügbar", "Prüfe vor dem Wechsel die Xenia-Profilordner und saves/xbox360."),
+    ),
     "game": (
         ("Game missing or unreadable", "Check the game files and access to the games folder."),
         ("Spiel fehlt oder ist nicht lesbar", "Prüfe die Spieldateien und den Zugriff auf den Spieleordner."),
@@ -95,6 +103,11 @@ _MESSAGES = {
         ("Startfehler mit unbekannter Ursache", "Führe die Systemprüfung für dieses System aus und teste ein anderes Spiel."),
     ),
 }
+
+
+# Store only allowlisted reason codes, including the selected Xbox 360 variant.
+for _reason in ("executable", "appimage", "external", "systemd"):
+    _MESSAGES["canary-" + _reason] = _MESSAGES[_reason]
 
 
 def _diagnosis(
@@ -192,7 +205,11 @@ def record_failure(
     if system not in SUPPORTED_LAUNCH_SYSTEMS:
         return
     try:
-        _change(paths, system, _diagnosis(system, reason, error, status, plan))
+        code = _diagnosis(system, reason, error, status, plan)
+        provider = plan.emulator if plan else getattr(error, "provider", None)
+        if system == "xbox360" and provider == "xenia-canary" and "canary-" + code in _MESSAGES:
+            code = "canary-" + code
+        _change(paths, system, code)
     except (OSError, ValueError):
         pass
 
@@ -214,6 +231,6 @@ def history_rows(paths: EmbercadePaths, language: str) -> tuple[tuple[str, str, 
         date = datetime.fromtimestamp(stamp // 1_000_000_000)
         local = date.strftime("%d.%m.%Y %H:%M:%S" if german else "%Y-%m-%d %H:%M:%S")
         cause, advice = _MESSAGES[reason][int(german)]
-        name = PROVIDERS[system_provider(system)]
+        name = PROVIDERS["xenia-canary" if reason.startswith("canary-") else system_provider(system)]
         result.append((system, local, cause.format(name=name), advice.format(name=name)))
     return tuple(result)

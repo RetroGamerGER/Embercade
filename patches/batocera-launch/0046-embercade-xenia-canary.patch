@@ -1,0 +1,166 @@
+--- a/python-src/batocera-launch/pyproject.toml
++++ b/python-src/batocera-launch/pyproject.toml
+@@ -100,7 +100,7 @@
+ xash3d_fwgs = 'batocera_launch.emulators.xash3d_fwgs:Xash3dFwgs'
+ xemu = 'batocera_launch.emulators.xemu:Xemu'
+ xenia = 'batocera_launch.emulators.xenia:Xenia'
+-xenia-canary = 'batocera_launch.emulators.xenia:Xenia'
++xenia-canary = 'batocera_launch.emulators.xenia_canary:XeniaCanary'
+ xenia-edge = 'batocera_launch.emulators.xenia_edge:XeniaEdge'
+ xroar = 'batocera_launch.emulators.xroar:Xroar'
+ ymir = 'batocera_launch.emulators.ymir:Ymir'
+--- a/python-src/batocera-launch/batocera_launch/config/config.py
++++ b/python-src/batocera-launch/batocera_launch/config/config.py
+@@ -8,7 +8,7 @@
+
+ from batocera_common.dataclasses import cached_dataclass, cached_property
+ from batocera_common.key_value_config import KeyValueConfig
+-from batocera_common.paths import BATOCERA_CONF
++from batocera_common.paths import BATOCERA_CONF, ROMS
+
+ from ..exceptions import MissingEmulator
+ from ..paths import BATOCERA_SHADERS, USER_SHADERS
+@@ -185,7 +185,17 @@
+         # see FileData::getConfigurationName() on batocera-emulationstation
+         settings_name = rom.name.replace('=', '').replace('#', '')
+
++        # Identical disc or default.xex names in different subdirectories
++        # must not share an override. The frontend encodes the relative path
++        # as UTF-8 hex so brackets, non-ASCII, # and = all round trip.
++        xbox_choice = {}
++        if args.system == 'xbox360' and rom.is_relative_to(ROMS / 'xbox360'):
++            rel = rom.relative_to(ROMS / 'xbox360').as_posix()
++            game = user_config.section(f'xbox360["{os.fsencode(rel).hex()}"]')
++            xbox_choice = {k: game[k] for k in ('emulator', 'core') if k in game}
++
+         user_settings = ChainMap(
++            xbox_choice,
+             user_config.section(f'{args.system}["{settings_name}"]'),  # game-specific
+             user_config.section(f'{args.system}.folder["{rom.parent}"]'),  # folder-specific
+             user_config.section(args.system),
+--- a/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
++++ b/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
+@@ -8,7 +8,7 @@
+ import tomlkit as toml
+
+ from batocera_common.dataclasses import cached_dataclass, cached_property
+-from batocera_common.paths import CACHE, CONFIGS, SAVES
++from batocera_common.paths import CACHE, CONFIGS, ROMS, SAVES
+ from batocera_common.vulkan import get_vulkan_info
+ from batocera_launch import BatoceraException, Command, Emulator, HotkeysContext
+ from batocera_launch.native_preferences import read_native_preferences
+@@ -21,6 +21,19 @@
+ _XBOX360_SAVES: Final = SAVES / 'xbox360'
+
+
++def xbox360_target(rom: Path) -> Path:
++    """Resolve a local digital-title playlist without leaving its collection."""
++    if rom.suffix.lower() != '.xbox360' or configure_emulator(rom):
++        return rom
++    with rom.open(encoding='utf-8-sig') as file:
++        first_line = file.readline(4097).strip().lstrip('/')
++    path = (rom.parent / first_line).resolve()
++    if (not first_line or len(first_line) > 4096 or not path.is_file()
++            or not path.is_relative_to((ROMS / 'xbox360').resolve())):
++        raise BatoceraException('Invalid Xbox 360 playlist target')
++    return path
++
++
+ @cached_dataclass
+ class XeniaEdge(Emulator):
+     needs_sdl_game_controller_config = True
+@@ -60,18 +73,7 @@
+         _XBOX360_SAVES.mkdir(parents=True, exist_ok=True)
+         (self.config_dir / 'patches').mkdir(parents=True, exist_ok=True)
+
+-        rom = self.rom
+-        if rom.suffix == '.xbox360':
+-            # A digital title: the file is a playlist naming the actual XBLA/disc
+-            # install to launch, relative to the playlist's own directory.
+-            _logger.debug('Found .xbox360 playlist: %s', rom)
+-            first_line = rom.read_text().splitlines()[0].strip().lstrip('/')
+-            xbla_path = rom.parent / first_line
+-            if xbla_path.exists():
+-                _logger.debug('Resolved playlist to: %s', xbla_path)
+-                rom = xbla_path
+-            else:
+-                _logger.error('Playlist target %s not found', xbla_path)
++        rom = xbox360_target(self.rom)
+
+         toml_file = self.config_dir / 'xenia-edge.config.toml'
+         check_profile(toml_file)
+@@ -205,6 +207,9 @@
+         args: list[str | Path] = [
+             Path(os.environ.get('EMBERCADE_XENIA_EDGE_BIN', _XENIA_EDGE_BIN)),
+             f'--log_file={log_file}',
++            f'--storage_root={storage_root}',
++            f'--content_root={content_root}',
++            f'--cache_root={cache_root}',
+         ]
+         if not configure_emulator(rom):
+             args.append(rom)
+--- /dev/null
++++ b/python-src/batocera-launch/batocera_launch/emulators/xenia_canary.py
+@@ -0,0 +1,62 @@
++"""Native Linux Xenia Canary, with the same Xbox 360 content as Edge."""
++from __future__ import annotations
++
++import os
++from pathlib import Path
++
++from batocera_common.dataclasses import cached_dataclass, cached_property
++from batocera_common.paths import CACHE, CONFIGS, SAVES
++from batocera_common.vulkan import get_vulkan_info
++from batocera_launch import BatoceraException, Command, Emulator, HotkeysContext
++from batocera_launch.paths import configure_emulator
++from batocera_launch.profile_files import check_profile
++
++from .xenia_edge import xbox360_target
++
++
++@cached_dataclass
++class XeniaCanary(Emulator):
++    needs_sdl_game_controller_config = True
++
++    @cached_property
++    def hotkeygen_context(self) -> HotkeysContext:
++        return {'name': 'xenia-canary', 'keys': {'exit': ['KEY_LEFTALT', 'KEY_F4']}}
++
++    @cached_property
++    def config_dir(self) -> Path:
++        return CONFIGS / 'XeniaCanary'
++
++    @property
++    def needs_mouse(self) -> bool:
++        return True
++
++    @cached_property
++    def in_game_ratio(self) -> float:
++        return 16 / 9
++
++    async def configure(self) -> Command:
++        exe = Path(os.environ.get('EMBERCADE_XENIA_CANARY_BIN', ''))
++        if not exe.is_absolute():
++            raise BatoceraException('Xenia Canary has not been configured')
++        if not await get_vulkan_info():
++            raise BatoceraException('Vulkan driver required by Xenia Canary is not available')
++
++        cache = CACHE / 'xenia-canary'
++        content = SAVES / 'xbox360'
++        for directory in (self.config_dir, cache, content):
++            directory.mkdir(parents=True, exist_ok=True)
++        check_profile(self.config_dir / 'xenia-canary.config.toml')
++
++        # Use command-line overrides rather than rewriting the user's own
++        # Canary options or applying the upstream Windows/Wine presets.
++        args: list[str | Path] = [
++            exe,
++            f'--log_file={os.environ.get("EMBERCADE_XENIA_CANARY_LOG", self.config_dir / "xenia.log")}',
++            f'--storage_root={self.config_dir}',
++            f'--content_root={content}',
++            f'--cache_root={cache}',
++            '--gpu=vulkan', '--hid=sdl', '--guide_button=false', '--discord=false',
++        ]
++        if not configure_emulator(self.rom):
++            args.extend(('--fullscreen=true', xbox360_target(self.rom)))
++        return Command(args, env={'SDL_JOYSTICK_HIDAPI': '0', 'XDG_DATA_HOME': CONFIGS})

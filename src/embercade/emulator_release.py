@@ -292,7 +292,7 @@ def _regular_size(stream) -> int:
 
 def verify_staged(release: Release, folder: Path) -> str:
     """Re-establish the inner digest from freshly checked GitHub metadata."""
-    if release.key not in ("xenia-edge", "shadps4"):
+    if release.key not in PROJECTS:
         raise ValueError("No updater for this emulator")
     _safe(folder)
     expected, size = release.digest, release.size
@@ -344,7 +344,7 @@ def _transfer(release, output, offset, progress, interrupted):
 def download(release: Release, folder: Path, progress: Callable[[int], None],
              interrupted: Callable[[], bool]) -> Path:
     """Stage an identified AppImage. A pause preserves only digest-bound data."""
-    if release.key not in ("xenia-edge", "shadps4"):
+    if release.key not in PROJECTS:
         raise ValueError("No updater for this emulator")
     _check(interrupted)
     verify_current(release)
@@ -384,7 +384,7 @@ def download(release: Release, folder: Path, progress: Callable[[int], None],
         image.unlink(missing_ok=True)
         raise
     try:
-        if release.key == "xenia-edge":
+        if release.key != "shadps4":
             _inspect(candidate, release.key)
         _sync_directory(folder)
     except ValueError:

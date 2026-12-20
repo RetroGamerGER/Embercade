@@ -286,6 +286,8 @@ class ProviderRunnerTests(unittest.TestCase):
     def test_production_sandbox_paths_translate_only_through_whitelist(self) -> None:
         environment = {
             "EMBERCADE_HOST_CONFIG_ROOT": "/home/user/.config/embercade",
+            "EMBERCADE_HOST_DATA_ROOT": "/home/user/.local/share/embercade",
+            "EMBERCADE_HOST_CACHE_ROOT": "/home/user/.cache/embercade",
             "EMBERCADE_HOST_STATE_ROOT": "/home/user/.local/state/embercade",
             "EMBERCADE_HOST_ROMS_ROOT": "/mnt/ROM Library",
         }
@@ -309,6 +311,14 @@ class ProviderRunnerTests(unittest.TestCase):
             ),
             "--log_file=/home/user/.local/state/embercade/logs/xenia.log",
         )
+        for option, kind, host, suffix in (
+            ("content_root", "data", ".local/share", "saves/xbox360"),
+            ("storage_root", "config", ".config", "emulators/XeniaCanary"),
+            ("cache_root", "cache", ".cache", "xenia-canary"),
+        ):
+            argument = f"--{option}=/userdata/system/xdg/{kind}/embercade/{suffix}"
+            self.assertEqual(translate_provider_argument(argument, environment),
+                             f"--{option}=/home/user/{host}/embercade/{suffix}")
         self.assertEqual(
             translate_sandbox_path(Path("/etc/passwd"), environment),
             Path("/etc/passwd"),

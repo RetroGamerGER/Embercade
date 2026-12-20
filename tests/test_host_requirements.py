@@ -198,7 +198,9 @@ class HostRequirementTests(unittest.TestCase):
         pacman.available.assert_not_called()
 
     def test_ancestry_uses_exact_tokens_and_never_pacman_presence_alone(self):
-        for distro in (DistroInfo("ubuntu", "Ubuntu", ("debian",)),
+        for distro in (DistroInfo("debian", "Debian", ()),
+                       DistroInfo("linuxmint", "Linux Mint", ("ubuntu", "debian")),
+                       DistroInfo("ubuntu", "Ubuntu", ("debian",)),
                        DistroInfo("fedora", "Fedora", ()),
                        DistroInfo("custom", "Custom", ("archlinux",)),
                        DistroInfo("unknown", "Unknown", ())):

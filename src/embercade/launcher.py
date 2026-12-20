@@ -28,6 +28,7 @@ from embercade.rpcs3 import resolve_rpcs3_runtime, rpcs3_writable_directories
 from embercade.resources import BatoceraResources, ResourceError
 from embercade.runtime import ProjectRuntime, emulator_provider_config, executable_config
 from embercade.xemu import isolated_xemu_files
+from embercade.xenia import XENIA_DIRS
 from embercade.standalone_decoration import standalone_decoration
 from embercade.imports import ImportError as ManagedImportError, inspect_provider
 
@@ -35,9 +36,10 @@ from embercade.imports import ImportError as ManagedImportError, inspect_provide
 class LaunchError(RuntimeError):
     """A launch prerequisite is missing or unsafe."""
 
-    def __init__(self, message: str, *, reason: str = "config"):
+    def __init__(self, message: str, *, reason: str = "config", provider: str | None = None):
         super().__init__(message)
         self.reason = reason
+        self.provider = provider
 
 
 SIMPLE_LIBRETRO_SYSTEMS = frozenset(
@@ -182,7 +184,7 @@ def _required_directories(paths: EmbercadePaths) -> tuple[Path, ...]:
         paths.saves / "wii",
         paths.saves / "xbox",
         paths.saves / "xbox360",
-        paths.emulator_configs / "Xenia",
+        *(paths.emulator_configs / directory for directory in XENIA_DIRS.values()),
         paths.emulator_configs / "shadPS4",
         paths.saves / "shadps4",
         paths.data / "shadps4-addons",
@@ -325,16 +327,33 @@ def create_launch_plan(
         environment=source_env,
     )
     executable_name = system_provider(system)
+    if system == "xbox360" and (batocera_choice is not None or paths.batocera_conf.exists()):
+        # Use the same pinned system/folder/game precedence as the generator.
+        # The host must bind and validate the selected binary, never guess a
+        # replacement when a configured provider is missing.
+        try:
+            choice = batocera_choice or resolve_system_choice(
+                system=system, rom=rom, paths=paths, runtime=runtime, environment=source_env,
+            )
+        except BatoceraConfigError as error:
+            raise LaunchError(str(error), reason="config") from error
+        if choice.system != system or choice.emulator not in XENIA_DIRS:
+            raise LaunchError("Choose Xenia Edge or Xenia Canary for Xbox 360", reason="config")
+        executable_name = choice.emulator
     try:
         executable_resolution = resolver.resolve(executable_name)
         executable = executable_resolution.path
     except ExecutableResolutionError as error:
-        raise LaunchError(str(error), reason="emulator") from error
-    if system == "ps4":
+        raise LaunchError(str(error), reason="emulator", provider=executable_name) from error
+    if system == "ps4" or (
+        executable_name in XENIA_DIRS and executable_resolution.provider_type is ProviderType.APPIMAGE
+        and not dry_run
+    ):
         try:
-            inspect_provider(executable, provider="shadps4", require_executable=True)
+            inspect_provider(executable, provider=executable_name, require_executable=True)
         except ManagedImportError as error:
-            raise LaunchError(f"shadPS4 AppImage: {error}", reason="emulator") from error
+            label = "shadPS4" if system == "ps4" else executable_name
+            raise LaunchError(f"{label} AppImage: {error}", reason="emulator", provider=executable_name) from error
     host_provider_runner: Path | None = None
     if executable_resolution.provider_type is ProviderType.APPIMAGE:
         runner_text = source_env.get("EMBERCADE_HOST_PROVIDER_RUNNER")
@@ -454,7 +473,7 @@ def create_launch_plan(
             "EMBERCADE_PCSX2_BIN": str(executable if system == "ps2" else "pcsx2-qt"),
             "EMBERCADE_RPCS3_BIN": str(executable if system == "ps3" else "rpcs3"),
             "EMBERCADE_XENIA_EDGE_BIN": str(
-                (host_provider_runner or executable) if system == "xbox360" else "xenia_edge"
+                (host_provider_runner or executable) if executable_name == "xenia-edge" else "xenia_edge"
             ),
             "EMBERCADE_XENIA_EDGE_LOG": str(paths.logs / "xenia-edge.log"),
             "EMBERCADE_SHADPS4_BIN": str((host_provider_runner or executable) if system == "ps4" else "shadps4"),
@@ -475,25 +494,32 @@ def create_launch_plan(
         launch_env["EMBERCADE_WII_REAL_CONNECTED"] = "1" if connected else "0"
     else:
         launch_env.pop("EMBERCADE_WII_REAL_CONNECTED", None)
+    if executable_name == "xenia-canary":
+        launch_env.update(
+            EMBERCADE_XENIA_CANARY_BIN=str(host_provider_runner or executable),
+            EMBERCADE_XENIA_CANARY_LOG=str(paths.logs / "xenia-canary.log"),
+        )
+    if executable_name == "xenia-edge":
+        # Edge also writes these paths into its native TOML. Persistent config
+        # must contain the host spelling when running via the external runner.
+        storage, data, cache = paths.config, paths.data, paths.cache
+        if host_provider_runner is not None:
+            storage = Path(source_env.get("EMBERCADE_HOST_CONFIG_ROOT", storage))
+            data = Path(source_env.get("EMBERCADE_HOST_DATA_ROOT", data))
+            cache = Path(source_env.get("EMBERCADE_HOST_CACHE_ROOT", cache))
+        launch_env.update(
+            EMBERCADE_XENIA_EDGE_STORAGE_ROOT=str(storage / "emulators/Xenia"),
+            EMBERCADE_XENIA_EDGE_CONTENT_ROOT=str(data / "saves/xbox360"),
+            EMBERCADE_XENIA_EDGE_CACHE_ROOT=str(cache / "xenia-edge"),
+        )
     if host_provider_runner is not None and system == "xbox360":
-        xenia_storage_root = paths.emulator_configs / "Xenia"
-        xenia_content_root = paths.saves / "xbox360"
-        xenia_cache_root = paths.cache / "xenia-edge"
-        if host_config_root := source_env.get("EMBERCADE_HOST_CONFIG_ROOT"):
-            xenia_storage_root = Path(host_config_root) / "emulators/Xenia"
-        if host_data_root := source_env.get("EMBERCADE_HOST_DATA_ROOT"):
-            xenia_content_root = Path(host_data_root) / "saves/xbox360"
-        if host_cache_root := source_env.get("EMBERCADE_HOST_CACHE_ROOT"):
-            xenia_cache_root = Path(host_cache_root) / "xenia-edge"
         launch_env.update(
             {
+                "EMBERCADE_EXTERNAL_PROVIDER_ID": executable_name,
                 "EMBERCADE_EXTERNAL_PROVIDER_EXECUTABLE": str(executable),
                 "EMBERCADE_EXTERNAL_PROVIDER_UNIT": "embercade-xenia",
                 "EMBERCADE_EXTERNAL_PROVIDER_HOME": str(paths.data / "system"),
                 "EMBERCADE_EXTERNAL_PROVIDER_TMPDIR": str(paths.runtime / "appimage-tmp"),
-                "EMBERCADE_XENIA_EDGE_STORAGE_ROOT": str(xenia_storage_root),
-                "EMBERCADE_XENIA_EDGE_CONTENT_ROOT": str(xenia_content_root),
-                "EMBERCADE_XENIA_EDGE_CACHE_ROOT": str(xenia_cache_root),
             }
         )
     if system == "ps4":
@@ -535,6 +561,10 @@ def create_launch_plan(
     )
     if system in SIMPLE_LIBRETRO_SYSTEMS:
         command += ("-emulator", "libretro", "-core", core_name or "")
+    elif system == "xbox360":
+        # Keep the inspected binary and actual generator together, even if a
+        # second frontend edits the system default between plan and launch.
+        command += ("-emulator", executable_name, "-core", executable_name)
     for slot, device in enumerate(active_controllers, start=1):
         # RPCS3's SDL3 handler matches its live SDL device name.  The other
         # Batocera generators currently require the evdev/kernel name here.
@@ -554,7 +584,7 @@ def create_launch_plan(
         core_name=core_name,
         provider_type=executable_resolution.provider_type,
         working_directory=(
-            paths.emulator_configs / "Xenia" if system == "xbox360"
+            paths.emulator_configs / XENIA_DIRS[executable_name] if system == "xbox360"
             else paths.emulator_configs if system == "ps4" else None
         ),
     )

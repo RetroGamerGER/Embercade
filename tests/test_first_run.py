@@ -195,7 +195,7 @@ class FirstRunTests(unittest.TestCase):
             wizard.state = state
             wizard.roms, wizard.bios, wizard.hotkey = str(roms), str(bios), "guide-start"
             wizard.ppsspp, wizard.xemu = "/bad draft", "/bad draft"
-            wizard.cores = wizard.providers = wizard.shadps4 = ""
+            wizard.cores = wizard.providers = wizard.shadps4 = wizard.canary = ""
             wizard._run_arguments = Mock()
             wizard._skip_assets()
             argv = wizard._run_arguments.call_args.args[0]

@@ -69,6 +69,7 @@ targets = (
     'batocera_launch_rpcs3',
     'batocera_launch.emulators.xemu',
     'batocera_launch.emulators.xenia_edge',
+    'batocera_launch.emulators.xenia_canary',
     'batocera_launch.emulators.shadps4',
 )
 
@@ -111,6 +112,10 @@ from batocera_launch.emulators.xenia_edge import XeniaEdge
 if XeniaEdge.__name__ != 'XeniaEdge':
     raise RuntimeError('built-in Xenia Edge generator is unavailable')
 print('OK built-in emulator xenia-edge=batocera_launch.emulators.xenia_edge:XeniaEdge')
+canary_expected = 'batocera_launch.emulators.xenia_canary:XeniaCanary'
+if entry_points.get('xenia-canary') != canary_expected:
+    raise RuntimeError('Xenia Canary does not use its native Linux generator')
+print(f'OK built-in emulator xenia-canary={canary_expected}')
 
 from batocera_launch.emulators.shadps4 import Shadps4
 if Shadps4.__name__ != 'Shadps4':
@@ -125,5 +130,5 @@ printf 'OK CLI batocera-launch --help\n'
 # never imports the Embercade client, nor depends on its PYTHONPATH.
 "$runtime_python" -B -I "$project_root/integration/batocera/adapter.py" \
   --protocol 1 probe-runtime | "$runtime_python" -B -I -c \
-  'import json,sys; r=json.load(sys.stdin); assert r["python"] and len(r["imports"]) == 11 and all(v is None for v in r["imports"].values()), r'
+  'import json,sys; r=json.load(sys.stdin); assert r["python"] and len(r["imports"]) == 12 and all(v is None for v in r["imports"].values()), r'
 printf 'OK isolated Batocera API backend\n'

@@ -19,10 +19,10 @@ import struct
 import subprocess
 import uuid
 
-from embercade import imports, update_starter
+from embercade import backups, imports, update_starter
 from embercade.elf_runtime import direct_elf_sonames
 from embercade.emulator_release import MAX_SIZE
-from embercade.emulator_settings import PROVIDERS, ProfileBusy, profile_session
+from embercade.emulator_settings import PROVIDERS, ProfileBusy, profile_session, session_key
 from embercade.paths import EmbercadePaths
 
 
@@ -30,11 +30,15 @@ class InstallError(RuntimeError):
     """The operation could not safely complete."""
 
 
+class BackupFailed(InstallError):
+    """The requested data backup could not be completed before the switch."""
+
+
 class Busy(InstallError):
     """A game, settings window or another update has the profile open."""
 
 
-_KEYS = ("xenia-edge", "shadps4")
+_KEYS = ("xenia-edge", "xenia-canary", "shadps4")
 _HASH = re.compile(r"[a-f0-9]{64}")
 _PREVIOUS = "previous.AppImage"
 _RECEIPT = "previous.json"
@@ -311,10 +315,10 @@ def _transaction(paths, key, target):
         with ExitStack() as locks:
             with _directory(paths.state, create=True):
                 locks.enter_context(update_starter._lock(paths.state / "emulator-library.lock"))
-            for provider in sorted(PROVIDERS):
+            for provider in sorted({session_key(p) for p in PROVIDERS}):
                 lock = paths.state / "emulator-sessions" / provider
                 _check_path(lock)
-                if provider == key or lock.is_dir():
+                if provider == session_key(key) or lock.is_dir():
                     locks.enter_context(profile_session(paths, provider, editing=True))
             active = locks.enter_context(_directory(target.parent))
             fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -406,6 +410,10 @@ def _switch(paths, active, store, key, target, source, before, after, *, restori
                 saved = _stage(store, staging, old, key, before)
             if _stamp_at(store, staging) != saved:
                 raise InstallError("Backup changed during update")
+            try:
+                backups.before_update(paths, key)
+            except backups.FAILURES as exc:
+                raise BackupFailed("Could not save emulator data before updating") from exc
         if (not os.path.samestat(os.fstat(store), _storage(paths, key).lstat())
                 or not os.path.samestat(os.fstat(active), target.parent.lstat())
                 or _stamp_at(active, target.name) != original

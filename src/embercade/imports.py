@@ -115,6 +115,8 @@ def _open_regular(path: Path):
 KNOWN_APPIMAGES = {
     "xenia-edge": ("xenia", "xenia_edge_linux.AppImage",
                    "usr/share/applications/xenia_edge.desktop", "Xenia Edge", "xenia_edge"),
+    "xenia-canary": ("xenia-canary", "xenia_canary_linux.AppImage",
+                     "usr/share/applications/xenia_canary.desktop", "Xenia Canary", "xenia_canary"),
     "shadps4": ("shadps4", "shadps4.AppImage",
                 "usr/share/applications/net.shadps4.shadPS4.desktop", "shadPS4", "shadps4"),
 }

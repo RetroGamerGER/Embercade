@@ -20,7 +20,10 @@ def request(arguments: list[str]) -> int:
             client.settimeout(2)
             client.connect(endpoint)
             client.sendall((" ".join(arguments) + "\n").encode("ascii"))
-            if arguments[0] in _PLAN_ACTIONS:
+            if arguments[0] == "protect-xenia":
+                # The first switch may be copying a large profile to a slow drive.
+                client.settimeout(900)
+            elif arguments[0] in _PLAN_ACTIONS:
                 # Only extend the acknowledgement wait. Never resend a command.
                 client.settimeout(10)
             with client.makefile("rb") as stream:

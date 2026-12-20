@@ -246,10 +246,22 @@ class DownloadTests(unittest.TestCase):
         self.opener.assert_not_called()
         self.assertEqual(list(self.folder.iterdir()), [])
 
-    def test_no_download_for_canary_or_cancelled_job(self):
-        with self.assertRaises(ValueError):
-            releases.download(releases._parse(CANARY, metadata(CANARY)), self.folder,
-                              self.progress.append, lambda: False)
+    def test_canary_requires_its_own_identity_and_digest(self):
+        release = releases._parse(CANARY, metadata(CANARY, self.payload))
+        self.by_tag.return_value = release
+        self.opener.return_value = Response(self.payload)
+        with self.assertRaisesRegex(ValueError, "Unrecognized"):
+            releases.download(release, self.folder, self.progress.append, lambda: False)
+        self.assertFalse(list(self.folder.iterdir()))
+        self.identity.return_value = {"Name": "Xenia Canary", "Exec": "xenia_canary %f",
+                                      "StartupWMClass": "xenia_canary"}
+        self.opener.return_value = Response(self.payload)
+        path = releases.download(release, self.folder, self.progress.append, lambda: False)
+        self.assertEqual(path.read_bytes(), self.payload)
+        self.assertEqual(releases.verify_staged(release, self.folder), release.digest)
+        self.by_tag.assert_called_with(CANARY, release.tag)
+
+    def test_cancelled_job_skips_network(self):
         with self.assertRaises(releases.Interrupted):
             self.fetch(lambda: True)
         self.by_tag.assert_not_called()

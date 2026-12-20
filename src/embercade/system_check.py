@@ -27,6 +27,7 @@ from embercade.bios_inventory import (
 from embercade.cores import LibretroCoreResolver
 from embercade.elf_runtime import inspect_elf_runtime
 from embercade.emulator_settings import PROVIDERS
+from embercade.emulator_updates import installed_version
 from embercade.executables import ExecutableResolutionError, ExecutableResolver, ProviderType
 from embercade.host_requirements import CORE_ARCH_PACKAGES, appimage_host_dependencies, inspect_appimage_provider
 from embercade.imports import ImportError as AppImageError
@@ -188,10 +189,18 @@ class SystemCheck:
     def prefetch(self, system_ids: Iterable[str]) -> None:
         """Resolve default and explicitly configured variants in one adapter call."""
         selected = {s for s in system_ids if s in self.catalog and s not in self._choices
-                    and (s in SIMPLE_LIBRETRO_SYSTEMS or s == "wii")}
+                    and (s in SIMPLE_LIBRETRO_SYSTEMS or s in ("wii", "xbox360"))}
+        if "xbox360" in selected and not self.paths.batocera_conf.exists():
+            # Match create_launch_plan on a new profile. An existing, unreadable
+            # configuration must still go through the adapter and report failure.
+            selected.remove("xbox360")
+            default = system_provider("xbox360")
+            self._choices["xbox360"] = [CheckChoice(default, default)]
         if not selected:
             return
         folders = {s: Path("/userdata/roms") / self.catalog[s].path_name for s in sorted(selected)}
+        if "xbox360" in selected:
+            folders["xbox360"] = self.paths.rom_root / self.catalog["xbox360"].path_name
         # A non-game name allows the adapter to apply global and folder settings.
         probe = ".embercade-system-check"
         requests = {(s, directory / probe): None for s, directory in folders.items()}
@@ -207,6 +216,18 @@ class SystemCheck:
                         truncated.add(system)
                         continue
                     rom = Path(name) / probe if folder else folders[system] / Path(name).name
+                    if system == "xbox360" and not folder and re.fullmatch(r"[a-f0-9]+", name):
+                        # The native Xbox selection stores a UTF-8 relative path
+                        # as hex so two games with the same basename stay distinct.
+                        try:
+                            relative = Path(bytes.fromhex(name).decode("utf-8"))
+                        except ValueError:
+                            truncated.add(system)
+                            continue
+                        if relative.is_absolute() or ".." in relative.parts or "\0" in str(relative):
+                            truncated.add(system)
+                            continue
+                        rom = folders[system] / relative
                     requests[system, rom] = None
         routes = check_choices(list(requests), self.paths, self.runtime, self.env)
         for (system, _), route in zip(requests, routes):
@@ -229,13 +250,11 @@ class SystemCheck:
                                     tr("Missing or unreadable", "Fehlt oder nicht lesbar"),
                                     tr("Check the selected game and its files.", "Prüfe das Spiel und seine Dateien."),
                                     "folders"))
-        provider = system_provider(system_id)
-        if provider not in self._providers:
-            self._providers[provider] = self._provider(provider)
-        result.extend(self._providers[provider])
+        if system_id != "xbox360":
+            result.extend(self._program(system_provider(system_id)))
 
-        if system_id in SIMPLE_LIBRETRO_SYSTEMS or system_id == "wii":
-            if rom is not None:
+        if system_id in SIMPLE_LIBRETRO_SYSTEMS or system_id in ("wii", "xbox360"):
+            if rom is not None and (system_id != "xbox360" or self.paths.batocera_conf.exists()):
                 choices = check_choices([(system_id, rom)], self.paths, self.runtime, self.env)
             else:
                 self.prefetch((system_id,))
@@ -262,8 +281,15 @@ class SystemCheck:
                     issue = next(item for item in route if item.state == severity)
                     state = "info" if severity == "bad" else severity
                     result.append(Check(state, tr("Game or folder", "Spiel oder Ordner"),
-                                        issue.detail if issue.label == "Core" else f"{choice.core} · {issue.detail}",
+                                        issue.detail if issue.label in ("Core", "Emulator") else f"{choice.core} · {issue.detail}",
                                         issue.advice, issue.action))
+            if system_id == "xbox360" and rom is None:
+                # Surface the installed alternative without blocking a working default.
+                selected = {c.emulator for c in choices if c is not None}
+                for key in ("xenia-edge", "xenia-canary"):
+                    if key not in selected and (key in self.resolver.providers or key in self.resolver.configured):
+                        row, *_ = self._program(key)
+                        result.append(row._replace(label="Alternative", state="info" if row.state != "good" else "good"))
         if system_id == "psp":
             result.append(self._psp())
         elif system_id == "xbox":
@@ -285,13 +311,18 @@ class SystemCheck:
     def core_resolver(self) -> LibretroCoreResolver:
         return LibretroCoreResolver.from_host(self.config, self.env)
 
+    def _program(self, provider: str) -> tuple[Check, ...]:
+        if provider not in self._providers:
+            self._providers[provider] = self._provider(provider)
+        return self._providers[provider]
+
     def _provider(self, provider: str) -> tuple[Check, ...]:
         tr = self.tr
         name = PROVIDERS[provider]
         advice = tr(f"Set up {name} or check its executable path.",
                     f"Richte {name} ein oder prüfe den Programmpfad.")
-        action = {"xenia-edge": "xenia", "shadps4": "shadps4"}.get(provider, "software")
-        if provider in ("xenia-edge", "shadps4"):
+        action = {"xenia-edge": "xenia", "xenia-canary": "canary", "shadps4": "shadps4"}.get(provider, "software")
+        if action != "software":
             status = inspect_appimage_provider(self.resolver, self.env, needed=True, provider_name=provider)
             if not status.available:
                 detail = {
@@ -312,8 +343,11 @@ class SystemCheck:
             return (Check("bad", "Emulator", name + tr(" unavailable", " nicht verfügbar"), advice, action),)
         found = Check("good", "Emulator", name)
         if resolved.provider_type == ProviderType.APPIMAGE or resolved.path.suffix.lower() == ".appimage":
-            # The shadPS4 provider probe already checks its outer runtime.
-            if provider != "shadps4":
+            if provider in ("xenia-edge", "xenia-canary", "shadps4"):
+                version = installed_version(self.paths, provider, resolved.path)
+                found = found._replace(detail=name + " · " + (version or tr("Version unknown", "Version unbekannt")))
+            # The Canary and shadPS4 probes already check their outer runtime.
+            if provider not in ("xenia-canary", "shadps4"):
                 try:
                     missing = appimage_host_dependencies(resolved.path, self.env)
                 except (AppImageError, OSError, subprocess.TimeoutExpired):
@@ -321,7 +355,7 @@ class SystemCheck:
                                          advice, action))
                 if missing:
                     return (found, Check("bad", "AppImage", ", ".join(missing), advice, "software"))
-            if resolved.provider_type is ProviderType.APPIMAGE and provider in ("xenia-edge", "shadps4"):
+            if resolved.provider_type is ProviderType.APPIMAGE and provider in ("xenia-edge", "xenia-canary", "shadps4"):
                 return (found, self.probes.host_child, self.probes.vulkan[0])
             return (found,)
         # Distribution packages may expose scripts instead of an ELF. Never run
@@ -368,6 +402,11 @@ class SystemCheck:
 
     def _route(self, system: str, choice: CheckChoice) -> list[Check]:
         tr = self.tr
+        if system == "xbox360":
+            if choice.emulator in ("xenia-edge", "xenia-canary"):
+                return list(self._program(choice.emulator))
+            return [Check("bad", tr("Selection", "Auswahl"), tr("Unknown emulator", "Unbekannter Emulator"),
+                          tr("Select Xenia Edge or Xenia Canary.", "Wähle Xenia Edge oder Xenia Canary."), "emulator")]
         if system == "wii":
             return [self._wii(choice.wii_mode)]
         if choice.emulator != "libretro":

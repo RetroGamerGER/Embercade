@@ -166,6 +166,10 @@ def _customize_systems(
 def _filter_desktop_features(path: Path) -> None:
     tree = ET.parse(path)
     root = tree.getroot()
+    # Upstream Canary features configure its Windows/Wine build. The native
+    # Linux binary is configured in its own settings application instead.
+    for emulator in root.findall("./emulator[@name='xenia-canary']"):
+        root.remove(emulator)
     for parent in root.iter():
         for child in list(parent):
             if child.tag == "sharedFeature" and child.get("value") in BLOCKED_DESKTOP_FEATURES:
@@ -290,13 +294,21 @@ def customize_production_systems(
             group = system.find("group")
             if group is not None:
                 system.remove(group)
+        if name == "xbox360":
+            # Only offer the two supported native providers, never Wine Xenia.
+            listing = system.find("emulators")
+            if listing is not None:
+                system.remove(listing)
+            for provider in ("xenia-edge", "xenia-canary"):
+                _ensure_system_provider(system, emulator_name=provider, core_name=provider)
+            system.find("./emulators/emulator[@name='xenia-edge']/cores/core").set("default", "true")
         if name == "nes":
             for core in system.findall("./emulators/emulator/cores/core"):
                 if core.text == "nestopia":
                     core.set("default", "true")
                 else:
                     core.attrib.pop("default", None)
-        if provider_defaults and name in provider_defaults:
+        if name != "xbox360" and provider_defaults and name in provider_defaults:
             emulator_name, core_name = provider_defaults[name]
             _ensure_system_provider(
                 system,

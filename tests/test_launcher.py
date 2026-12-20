@@ -554,7 +554,8 @@ class LauncherTests(unittest.TestCase):
             self.assertIn("-p1devicepath", plan.command)
             self.assertFalse(any(value.startswith("/userdata") for value in plan.environment.values()))
 
-    def test_xbox360_can_delegate_appimage_outside_frontend_mount_namespace(self) -> None:
+    @patch("embercade.launcher.inspect_provider")
+    def test_xbox360_can_delegate_appimage_outside_frontend_mount_namespace(self, inspect) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             project = root / "project"
@@ -603,6 +604,7 @@ class LauncherTests(unittest.TestCase):
 
             self.assertEqual(plan.executable, appimage)
             self.assertEqual(plan.environment["EMBERCADE_XENIA_EDGE_BIN"], str(runner))
+            inspect.assert_called_once_with(appimage, provider="xenia-edge", require_executable=True)
             self.assertEqual(
                 plan.environment["EMBERCADE_EXTERNAL_PROVIDER_EXECUTABLE"], str(appimage)
             )
@@ -630,6 +632,43 @@ class LauncherTests(unittest.TestCase):
                 plan.environment["EMBERCADE_XENIA_EDGE_CACHE_ROOT"],
                 str(root / "host cache/xenia-edge"),
             )
+
+    @patch("embercade.launcher.inspect_provider")
+    def test_xbox360_canary_override_binds_only_selected_binary_and_rejects_missing_provider(self, inspect):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._resources(root)
+            runtime = ProjectRuntime(root)
+            runtime.launcher.parent.mkdir(parents=True)
+            runner = root / "host runner"
+            edge, canary = root / "Edge.AppImage", root / "Canary.AppImage"
+            for entry in (runtime.launcher, runner, edge, canary):
+                entry.write_text("#!/bin/sh\n")
+                entry.chmod(0o700)
+            rom = root / "Game.iso"
+            rom.touch()
+            env = {"HOME": str(root), "PATH": "", "EMBERCADE_HOST_PROVIDER_RUNNER": str(runner)}
+            paths = EmbercadePaths.from_environment(env)
+            providers = {"xenia-edge": {"provider": "appimage", "executable": str(edge)}}
+            params = dict(
+                system="xbox360", rom=rom, paths=paths, runtime=runtime, environment=env, dry_run=False,
+                config={"emulators": providers},
+                batocera_choice=BatoceraSystemChoice("xbox360", "xenia-canary", "xenia-canary", True, True),
+            )
+            with self.assertRaises(LaunchError) as error:
+                create_launch_plan(**params)
+            self.assertEqual(error.exception.provider, "xenia-canary")
+            inspect.assert_not_called()
+            providers["xenia-canary"] = {"provider": "appimage", "executable": str(canary)}
+            plan = create_launch_plan(**params)
+            inspect.assert_called_once_with(canary, provider="xenia-canary", require_executable=True)
+            self.assertEqual(plan.executable, canary)
+            self.assertEqual(plan.emulator, "xenia-canary")
+            self.assertEqual(plan.environment["EMBERCADE_XENIA_CANARY_BIN"], str(runner))
+            self.assertEqual(plan.environment["EMBERCADE_EXTERNAL_PROVIDER_EXECUTABLE"], str(canary))
+            self.assertEqual(plan.environment["EMBERCADE_EXTERNAL_PROVIDER_ID"], "xenia-canary")
+            self.assertEqual(plan.command[5:9], ("-emulator", "xenia-canary", "-core", "xenia-canary"))
+            self.assertEqual(plan.working_directory, paths.emulator_configs / "XeniaCanary")
 
     def test_generic_libretro_missing_core_is_a_clear_prelaunch_error(self) -> None:
         with TemporaryDirectory() as directory:

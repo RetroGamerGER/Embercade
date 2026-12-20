@@ -141,7 +141,8 @@ class EmbercadePaths:
         writable = {name: getattr(self, name).resolve()
                     for name in ("config", "data", "cache", "state", "runtime")}
         for path in (self.runtime / "frontend-root", self.runtime / "session", self.data / "cores",
-                     self.data / "providers/xenia", self.data / "providers/shadps4",
+                     self.data / "providers/xenia", self.data / "providers/xenia-canary",
+                     self.data / "providers/shadps4", self.saves / "xbox360",
                      self.isolated_bios / "xemu", self.saves / "xbox", *extra_writable):
             writable[str(path)] = path.resolve()
         return (

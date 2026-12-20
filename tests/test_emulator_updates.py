@@ -17,7 +17,7 @@ from embercade.paths import EmbercadePaths
 from embercade.runtime import load_config
 from embercade.wizard_sections import save_fields, SectionError
 from tests.test_emulator_install import metadata as desktop_metadata
-from tests.test_emulator_release import EDGE, PS, IMAGE, PS_FILE, archive, metadata
+from tests.test_emulator_release import CANARY, EDGE, PS, IMAGE, PS_FILE, archive, metadata
 
 
 def digest(b):
@@ -37,7 +37,7 @@ class SessionTests(unittest.TestCase):
         self.verify = self.enterContext(patch.object(github, "verify_current"))
         self.download = self.enterContext(patch.object(github, "download", side_effect=self.transfer))
         self.images, self.releases, self.targets, self.initial = {}, {}, {}, {}
-        known = {}
+        known = {CANARY: {}}
         for page, key in (("xenia", EDGE), ("shadps4", PS)):
             before = self.initial[key] = IMAGE + key.encode()
             source = self.home / (page + ".AppImage")
@@ -61,7 +61,7 @@ class SessionTests(unittest.TestCase):
     def start(self):
         self.lifecycle = updates.LibraryExit(closed=True)
         self.session = updates.EmulatorUpdates(self.paths, load_config(self.cfg), self.cfg, self.lifecycle)
-        self.edge, self.ps = self.session.items.values()
+        self.edge, self.ps = self.session.items["edge"], self.session.items["ps"]
 
     def lookup(self, key, etag):
         return self.releases[key], '"etag"'
@@ -126,6 +126,36 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.ps.mode, "manual")
         self.assertFalse(self.ps.scheduled)
 
+    def test_canary_uses_publication_date_and_independent_backup(self):
+        source = self.home / "canary.AppImage"
+        original = IMAGE + b"xenia-canary"
+        source.write_bytes(original)
+        self.edit("canary", source)
+        active = Path(load_config(self.cfg)["emulators"][CANARY]["executable"])
+        self.images[CANARY] = original + b"-update"
+        release = self.releases[CANARY] = github._parse(CANARY, metadata(CANARY, self.images[CANARY]))
+        updates.BASELINES[CANARY][digest(original)] = ("c9e339c", release.published - 1)
+        self.assertFalse(updates._newer(CANARY, "0000000", release.published, release))
+        self.start()
+        self.cmd("mode", "canary-automatic")
+        self.wait()
+        self.assertEqual(self.session.status(False)["canary_planned"], "exit")
+        self.assertEqual(self.download.call_count, 1)
+        self.assertEqual(active.read_bytes(), original)
+        self.session.finish(True, False)
+        self.start()
+        self.assertEqual(updates.installed_version(self.paths, CANARY, active), release.tag)
+        self.assertEqual(self.session.status(False)["canary_state"], "current")
+        self.assertEqual(active.read_bytes(), self.images[CANARY])
+        self.cmd("restore", "canary")
+        self.session.finish(False, False)
+        self.start()
+        self.assertEqual(self.session.status(False)["canary_state"], "skipped")
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(active.read_bytes(), original)
+        self.assertEqual(self.targets[EDGE].read_bytes(), self.initial[EDGE])
+        self.assertFalse(self.edge.backup)
+
     def test_manual_review_for_unknown_installations_and_possible_downgrades(self):
         updates.BASELINES[EDGE].clear()
         self.cmd("mode", "edge-automatic")
@@ -181,6 +211,19 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.edge.state, "skipped")
         self.assertEqual(self.cfg.read_bytes(), self.before)
         self.assertEqual(self.download.call_count, 2)
+
+    def test_failed_data_backup_keeps_old_program_for_both_install_routes(self):
+        self.ready()
+        with patch.object(files.backups, "before_update", side_effect=files.backups.BackupError("no space")):
+            self.cmd("restart")
+            self.session.finish(False, False)
+            self.assertEqual(self.edge.error, "backup")
+            source = self.home / "replacement.AppImage"
+            source.write_bytes(self.images[EDGE])
+            with self.assertRaisesRegex(SectionError, "Backup failed"):
+                self.edit("xenia", source, True)
+        self.assertEqual(self.targets[EDGE].read_bytes(), self.initial[EDGE])
+        self.assertEqual(self.cfg.read_bytes(), self.before)
 
     def test_schedule_can_be_revoked_and_no_activation_when_playing_or_crashed(self):
         self.ready()

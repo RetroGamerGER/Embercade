@@ -47,6 +47,7 @@ def _probe_environment(
             "HOME": str(runtime.root / "home"),
             "EMBERCADE_BATOCERA_SHARE_DIR": str(runtime.share / "batocera"),
             "EMBERCADE_USERDATA": str(paths.data),
+            "EMBERCADE_ROMS": str(paths.rom_root),
             "EMBERCADE_HOME": str(paths.data / "system"),
             "EMBERCADE_CONFIGS": str(paths.emulator_configs),
             "EMBERCADE_BATOCERA_CONF": str(paths.batocera_conf),

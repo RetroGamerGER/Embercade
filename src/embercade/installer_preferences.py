@@ -119,6 +119,8 @@ def status_report(paths, config, assessment, plan, project_root=None) -> dict:
         "xemu_hdd": assessment.xemu_hdd == "OK",
         "xemu_eeprom": assessment.xemu_eeprom == "OK",
         "xenia": provider(assessment.xenia_provider),
+        "canary": provider(assessment.canary_provider),
+        "xbox360_default": "canary" if "xenia-canary" in assessment.active_emulators else "xenia",
         "shadps4": provider(assessment.shadps4_provider),
         "packages": list(plan.packages), "unavailable": list(plan.unavailable_packages),
         "community": list(plan.aur_packages),

@@ -151,3 +151,10 @@ on C64 desktop launches. The stock embedded VICE ROMs remain the default,
 including drive 8 for D64 content. Explicit `vice_jiffydos` selections and
 existing `retroarchcore.vice_jiffydos` overrides retain their normal priority.
 No media arguments, cartridges, tape paths, C128 or non-desktop defaults change.
+
+## Shared Xbox 360 profiles
+
+Patch 0046 resolves an explicit per-game Xbox 360 choice using the encoded
+relative path. Both generators resolve local playlists inside the Xbox 360
+root. Canary uses its own executable, configuration and cache. Edge and
+Canary use the same user content in the existing Xbox 360 saves directory.

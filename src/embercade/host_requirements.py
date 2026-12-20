@@ -10,6 +10,7 @@ import shutil
 import subprocess
 
 from embercade.controller_exit import load_host_evdev
+from embercade.host_platform import DistroInfo, read_os_release
 from embercade.cores import CoreResolutionError, LibretroCoreResolver
 from embercade.executables import (
     ExecutableResolutionError,
@@ -22,17 +23,6 @@ from embercade.rom_inventory import BatoceraSystem, load_batocera_systems
 
 
 PACMAN_UNAVAILABLE = "Pacman is not available. Install host software manually or make pacman available on your Arch-based system. No packages have been installed."
-
-
-@dataclass(frozen=True, slots=True)
-class DistroInfo:
-    distro_id: str
-    name: str
-    id_like: tuple[str, ...]
-
-    @property
-    def supports_automatic_install(self) -> bool:
-        return self.distro_id == "arch" or "arch" in self.id_like
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +100,7 @@ class HostAssessment:
     opera_bios: str | None = None
     shadps4_provider: XeniaProviderStatus | None = None
     active_emulators: tuple[str, ...] = ()
+    canary_provider: XeniaProviderStatus | None = None
 
     @property
     def missing_packages(self) -> tuple[str, ...]:
@@ -222,27 +213,6 @@ CORE_ARCH_PACKAGES: Mapping[str, str] = {
     "snes9x": "libretro-snes9x",
     "ppsspp": "libretro-ppsspp",
 }
-
-
-def read_os_release(path: Path = Path("/etc/os-release")) -> DistroInfo:
-    values: dict[str, str] = {}
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return DistroInfo("unknown", "Unknown Linux", ())
-    for raw_line in lines:
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        value = value.strip().strip('"').strip("'")
-        values[key] = value
-    distro_id = values.get("ID", "unknown").casefold()
-    return DistroInfo(
-        distro_id,
-        values.get("PRETTY_NAME", values.get("NAME", distro_id)),
-        tuple(value.casefold() for value in values.get("ID_LIKE", "").split()),
-    )
 
 
 def _read_batocera_values(paths: Iterable[Path]) -> dict[str, str]:
@@ -406,7 +376,7 @@ def inspect_appimage_provider(
     )
 
     managed = recommended_xenia_directory(environment)
-    label = "Xenia Edge" if provider_name == "xenia-edge" else "shadPS4"
+    label = managed_imports.KNOWN_APPIMAGES[provider_name][3]
     if provider_name != "xenia-edge":
         managed = managed.parent / managed_imports.KNOWN_APPIMAGES[provider_name][0]
     override = resolver.configured.get(provider_name)
@@ -417,7 +387,7 @@ def inspect_appimage_provider(
         if provider_name == "shadps4" and not override and not configured:
             raise ExecutableResolutionError("shadPS4 is not selected")
         resolved = resolver.resolve(provider_name)
-    except ExecutableResolutionError as error:
+    except (ExecutableResolutionError, OSError) as error:
         if override or configured:
             path = Path(candidate).expanduser() if candidate else None
             missing = bool(path and path.is_absolute() and not path.exists())
@@ -434,7 +404,7 @@ def inspect_appimage_provider(
             elif managed.exists() or managed.is_symlink():
                 candidates, skipped, _found = managed_imports.provider_candidates(managed, provider=provider_name, require_executable=True)
                 if len(candidates) > 1:
-                    raise SetupError("Multiple different shadPS4 AppImages found; choose explicitly.")
+                    raise SetupError(f"Multiple different {label} AppImages found; choose explicitly.")
                 if not candidates and skipped:
                     raise SetupError(skipped[0])
                 discovered = next(iter(candidates.values()), None)
@@ -518,7 +488,7 @@ def inspect_appimage_provider(
         f"Readable, executable managed {label} AppImage."
         if status == "MANAGED" else "Explicit provider override is readable and executable."
         if status == "OVERRIDE" else f"External {label} AppImage is readable and executable."
-        if is_appimage else "Host Xenia Edge executable is available on PATH.",
+        if is_appimage else f"Host {label} executable is available on PATH.",
         str(resolved.path),
         source,
         needed,
@@ -583,8 +553,9 @@ def assess_host(
         requirements.append(HostRequirement("display-query", "Display size detection", "xorg-xrandr", executable="xrandr"))
     elif environment.get("WAYLAND_DISPLAY") and "KDE" in desktop:
         requirements.append(HostRequirement("display-query", "Display size detection", "kscreen", executable="kscreen-doctor"))
+    canary_needed = "xbox360" in active_systems and "xenia-canary" in emulators
     provider_status = inspect_xenia_provider(
-        resolver, environment, needed="xbox360" in active_systems,
+        resolver, environment, needed="xbox360" in active_systems and not canary_needed,
     )
     xenia_edge = provider_status.path if provider_status.available else None
     if provider_status.available:
@@ -602,6 +573,15 @@ def assess_host(
             requirements.append(XENIA_SCOPE_REQUIREMENT)
             if xenia_resolution.provider_type is ProviderType.APPIMAGE:
                 requirements.append(XENIA_FUSE_REQUIREMENT)
+    canary_status = inspect_appimage_provider(
+        resolver, environment, needed=canary_needed, provider_name="xenia-canary",
+    )
+    if canary_status.available:
+        if XENIA_SCOPE_REQUIREMENT not in requirements:
+            requirements.append(XENIA_SCOPE_REQUIREMENT)
+        if (canary_status.path and canary_status.path.lower().endswith(".appimage")
+                and XENIA_FUSE_REQUIREMENT not in requirements):
+            requirements.append(XENIA_FUSE_REQUIREMENT)
     statuses = tuple(
         _probe_requirement(requirement, resolver, environment) for requirement in requirements
     )
@@ -622,7 +602,7 @@ def assess_host(
     return HostAssessment(
         distro or read_os_release(), statuses, tuple(core_statuses), active_systems,
         xenia_edge, xenia_provider=provider_status, shadps4_provider=shadps4_status,
-        active_emulators=emulators,
+        active_emulators=emulators, canary_provider=canary_status,
     )
 
 
@@ -781,6 +761,10 @@ def render_host_summary(
     else:
         xenia_status = "NOT CONFIGURED"
     print(f"External: Xenia Edge     {xenia_status}", file=stream)
+    if assessment.canary_provider is not None:
+        print(f"External: Xenia Canary   {assessment.canary_provider.summary}", file=stream)
+        if verbose:
+            print(f"  {assessment.canary_provider.status}: {assessment.canary_provider.detail}", file=stream)
     if assessment.shadps4_provider is not None:
         print(f"External: shadPS4        {assessment.shadps4_provider.summary}", file=stream)
         if verbose:

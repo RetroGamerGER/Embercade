@@ -24,7 +24,7 @@ from embercade.installer_preferences import saved_language
 
 
 WIZARD_SECTIONS = ("folders", "bios", "controller", "software", "programs", "cores",
-                   "xenia", "shadps4", "psp", "xemu", "xbox", "ps3")
+                   "xenia", "canary", "shadps4", "psp", "xemu", "xbox", "ps3", "backups")
 
 
 class FirstRunError(RuntimeError):
@@ -45,6 +45,7 @@ class FirstRunState:
     shadps4: str = ""
     language: str | None = None
     xenia: str = ""
+    canary: str = ""
 
 
 def read_state(config_path: Path, environment: Mapping[str, str] | None = None) -> FirstRunState:
@@ -55,6 +56,7 @@ def read_state(config_path: Path, environment: Mapping[str, str] | None = None) 
         hotkey = resolve_exit_hotkey(config).key
         providers = emulator_provider_config(config)
         shadps4 = providers.get("shadps4")
+        canary = providers.get("xenia-canary")
         libretro = config.get("libretro", {})
         if not isinstance(libretro, Mapping):
             raise ValueError("[libretro] must be a TOML table")
@@ -83,6 +85,7 @@ def read_state(config_path: Path, environment: Mapping[str, str] | None = None) 
         xenia=str(xenia) if xenia else "",
         xemu_prepared=xemu_prepared,
         shadps4=shadps4.executable or "" if shadps4 else "",
+        canary=canary.executable or "" if canary else "",
         language=saved_language(config),
     )
 
@@ -116,6 +119,7 @@ def setup_arguments(
     ppsspp_assets_from: str = "",
     xemu_files_from: str = "",
     shadps4_from: str = "",
+    canary_from: str = "",
 ) -> tuple[str, ...]:
     try:
         rom_root = validate_collection_path(roms, "ROM")
@@ -149,6 +153,12 @@ def setup_arguments(
         arguments.extend(("--xemu-files-from", str(xemu_root)))
     if shadps4 is not None:
         arguments.extend(("--shadps4-from", str(shadps4)))
+    if canary_from.strip():
+        try:
+            canary = inspect_provider(Path(canary_from), provider="xenia-canary")
+        except ManagedImportError as error:
+            raise FirstRunError(f"Xenia Canary AppImage: {error}") from error
+        arguments.extend(("--canary-from", str(canary)))
     return tuple(arguments)
 
 

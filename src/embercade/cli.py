@@ -227,7 +227,8 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--bios", help="existing readable BIOS directory")
     setup.add_argument("--xenia-edge", help="optional existing Xenia Edge executable")
     setup.add_argument("--cores-from", type=Path, help="import all valid Libretro cores from this directory")
-    setup.add_argument("--providers-from", type=Path, help="import known AppImages from this directory")
+    setup.add_argument("--providers-from", type=Path, help="import Xenia Edge from this directory")
+    setup.add_argument("--canary-from", type=Path, help="copy your Xenia Canary AppImage or select a folder with one distinct build")
     setup.add_argument("--shadps4-from", type=Path, help="copy your optional shadPS4 AppImage or select a folder with one distinct build")
     setup.add_argument("--ppsspp-assets-from", type=Path, help="use complete user-provided PPSSPP assets read-only")
     setup.add_argument("--xemu-files-from", type=Path, help="prepare isolated Xemu working files from this directory")
@@ -460,6 +461,12 @@ def _launch_notice(paths: EmbercadePaths, system: str, reason: str, **diagnostic
 
 
 def _launch_error_reason(error: Exception) -> str:
+    from embercade.backups import BackupError
+    from embercade.xenia import XeniaError
+    if isinstance(error, BackupError):
+        return "backup"
+    if isinstance(error, XeniaError):
+        return "xenia-profile"
     if isinstance(error, LaunchError):
         return error.reason
     if isinstance(error, ControllerUnavailable):
@@ -600,6 +607,18 @@ def main(argv: list[str] | None = None) -> int:
                 setup_result = interactive_setup(config_path, draft=draft, input_function=input, output=sys.stdout)
             configured = tomllib.loads(draft.text)
             configured_paths = EmbercadePaths.from_environment(config=configured)
+            if args.canary_from is not None:
+                result = import_providers(args.canary_from, configured_paths.data, provider="xenia-canary")
+                _print_provider_import(result, verbose=args.verbose, label="Xenia Canary")
+                if result.imported_paths:
+                    selected, = result.imported_paths
+                    if executable_config(configured).get("xenia-canary"):
+                        print("Xenia Canary: explicit override retained; imported copy not selected.")
+                    else:
+                        configure(config_path, draft=draft, roms_value=str(setup_result.roms),
+                                  bios_value=str(setup_result.bios),
+                                  canary_value=str(selected), exit_hotkey=setup_result.exit_hotkey)
+                        configured = tomllib.loads(draft.text)
             shadps4_from = args.shadps4_from
             if args.roms is None and sys.stdin.isatty() and shadps4_from is None and "shadps4" not in emulator_provider_config(configured):
                 answer = input("Optional shadPS4 AppImage file (Enter to skip): ").strip()
@@ -1014,7 +1033,10 @@ def main(argv: list[str] | None = None) -> int:
         diagnosis = assessment.xenia_provider
         ready = diagnosis.available if diagnosis else bool(assessment.xenia_edge)
         summary = diagnosis.summary if diagnosis else 'ready' if ready else 'optional, not configured'
-        print(f"{'✓' if ready else '!'} Xenia provider: {summary}")
+        print(f"{'✓' if ready else '!'} Xenia Edge: {summary}")
+        if assessment.canary_provider is not None:
+            diagnosis = assessment.canary_provider
+            print(f"{'✓' if diagnosis.available else '!'} Xenia Canary: {diagnosis.summary}")
         if assessment.shadps4_provider is not None:
             diagnosis = assessment.shadps4_provider
             print(f"{'✓' if diagnosis.available else '!'} shadPS4: {diagnosis.summary}")
@@ -1429,6 +1451,9 @@ def main(argv: list[str] | None = None) -> int:
                     dry_run=args.dry_run,
                     controllers=controllers,
                 )
+                if args.system == "xbox360" and not args.dry_run:
+                    from embercade.backups import prepare_xenia_session
+                    prepare_xenia_session(paths, plan.emulator, os.environ)
                 status = run_launch(plan)
                 if not args.dry_run and status not in (0, -2, -9, -15, 130, 137, 143):
                     # Preserve normal controller exits and Batocera's documented
