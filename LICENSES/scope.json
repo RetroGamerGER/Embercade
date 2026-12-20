@@ -69,6 +69,7 @@
       "src/embercade/system_check_ui.py",
       "src/embercade/emulator_download.py",
       "src/embercade/emulator_setup.py",
+      "src/embercade/emulator_setup_ui.py",
       "src/embercade/host_platform.py",
       "src/embercade/backups.py",
       "src/embercade/backups_ui.py",

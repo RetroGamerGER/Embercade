@@ -13,7 +13,6 @@ import unittest
 from embercade import imports
 from embercade.executables import ExecutableResolver, ExecutableResolutionError, EmulatorProvider, ProviderType
 from embercade.first_run import FirstRunError, read_state, setup_arguments
-from embercade.first_run_ui import Wizard
 from embercade.host_requirements import inspect_appimage_provider, _system_has_content
 from embercade.installer import install_user, uninstall_user
 from embercade.launcher import create_launch_plan, prepare_launch_layout, LaunchError, LaunchPlan, run_launch
@@ -150,17 +149,6 @@ class Shadps4Tests(unittest.TestCase):
             self.assertEqual(read_state(root / "config", {"HOME": directory, "PATH": ""}).shadps4, str(managed))
             configure(root / "config", roms_value=str(collection), bios_value=str(collection), environment={"HOME": directory, "PATH": ""})
             self.assertEqual((root / "config").read_bytes(), original)
-
-    def test_wizard_back_forward_preserves_unsubmitted_appimage(self):
-        wizard = Wizard.__new__(Wizard)
-        wizard.page = "shadps4"
-        wizard.canary_entry = SimpleNamespace(get_text=lambda: "/Canary.AppImage")
-        wizard.shadps4_entry = SimpleNamespace(get_text=lambda: "/chosen file.AppImage")
-        wizard._go = lambda page: setattr(wizard, "page", page)
-        wizard._back()
-        self.assertEqual(wizard.page, "sources")
-        self.assertEqual(wizard.shadps4, "/chosen file.AppImage")
-        self.assertEqual(wizard.canary, "/Canary.AppImage")
 
     def test_wizard_bad_file_is_a_friendly_validation_error(self):
         with TemporaryDirectory() as directory:

@@ -1109,8 +1109,8 @@ GERMAN.update({
     "Xenia Canary: {path}": "Xenia Canary: {path}",
     "Choose your own AppImages or skip these fields. Embercade keeps your originals.":
         "Wähle deine AppImages aus oder überspringe diese Felder. Deine Originaldateien bleiben erhalten.",
-    "Edge and Canary share Xbox 360 saves. Edge is the default. Change it in the Xbox 360 settings or for a single game.":
-        "Edge und Canary nutzen dieselben Xbox-360-Spielstände. Edge ist voreingestellt. Du kannst den Emulator für die Xbox 360 oder für ein einzelnes Spiel ändern.",
+    "Edge and Canary share Xbox 360 saves. Change your choice in the Xbox 360 settings or for a single game.":
+        "Edge und Canary nutzen dieselben Xbox-360-Spielstände. Du kannst den Emulator für die Xbox 360 oder für ein einzelnes Spiel ändern.",
     "Check Xenia Canary file": "Xenia-Canary-Datei prüfen",
     "Select the Linux AppImage for Xenia Canary or clear the field to skip it.":
         "Wähle die Linux-AppImage von Xenia Canary oder leere das Feld, um diesen Schritt zu überspringen.",
@@ -1214,6 +1214,43 @@ GERMAN.update({
     "Backup action unavailable": "Datensicherung nicht möglich",
     "Close other games and settings. Check the backup folder, file permissions, available space and backup integrity.":
         "Schließe andere Spiele und Einstellungen. Prüfe den Sicherungsordner, die Dateirechte, den freien Speicherplatz und die Sicherungsdatei.",
+})
+
+
+GERMAN.update({
+    "Install emulators": "Emulatoren installieren",
+    "AppImage inspection": "AppImage-Prüfung",
+    "Install the required system tools and libraries, then retry in Change Setup.":
+        "Prüfe in „Host-Software“ die AppImage-Prüfung und die Systembibliotheken. Versuche es danach unter „Einrichtung ändern“ erneut.",
+    "Xenia Edge: {path}": "Xenia Edge: {path}",
+    "Download and install": "Herunterladen und installieren",
+    "Check the GitHub version and download size before confirming.": "Vor dem Bestätigen siehst du die Version auf GitHub und die Downloadgröße.",
+    "Select a GitHub download or use your own file. You can also install later in Change Setup.": "Wähle einen Download von GitHub oder eine eigene Datei. Unter „Einrichtung ändern“ kannst du Emulatoren später installieren.",
+    "Existing programs are kept. Manage them in Change Setup or Emulator Updates.": "Vorhandene Programme bleiben erhalten. Du findest sie unter „Einrichtung ändern“ und „Emulator-Updates“.",
+    "Already installed": "Bereits installiert",
+    "Check in Change Setup": "Unter „Einrichtung ändern“ prüfen",
+    "Own file": "Eigene Datei",
+    "Use GitHub": "Zu GitHub wechseln",
+    "Recommended": "Empfohlen",
+    "Use own file": "Eigene Datei wählen",
+    "Edge and Canary share your Xbox 360 profiles and saves.": "Edge und Canary nutzen dieselben Xbox 360-Profile und Spielstände.",
+    "Install selected emulators": "Ausgewählte Emulatoren installieren",
+    "Checking GitHub versions…": "Versionen auf GitHub abrufen…",
+    "Total from GitHub · {size}": "Download von GitHub insgesamt · {size}",
+    "Only install files you trust. Your originals are kept.": "Installiere nur Dateien, denen du vertraust. Deine Originaldateien bleiben erhalten.",
+    "Install these emulators?": "Auswahl installieren?",
+    "Check folder permissions and available disk space.": "Prüfe die Ordnerrechte und den freien Speicherplatz.",
+    "Downloading and verifying…": "Herunterladen und prüfen…",
+    "Installed": "Installiert",
+    "Installed. Choose Canary in the Xbox 360 system options before playing.":
+        "Installiert. Wähle vor dem Spielen in den Systemoptionen der Xbox 360 Canary aus.",
+    "Check the file, permissions and free space.": "Prüfe die Datei, die Zugriffsrechte und den freien Speicherplatz.",
+    "Installation complete": "Installation abgeschlossen",
+    "Cancelling…": "Vorgang wird abgebrochen…",
+    "GitHub is limiting requests. Try again later or use your own file.": "GitHub begrenzt gerade die Anfragen. Versuche es später erneut oder wähle eine eigene Datei.",
+    "GitHub is unavailable. Check your connection, use your own file or try again later.": "GitHub ist nicht erreichbar. Prüfe deine Verbindung, wähle eine eigene Datei oder versuche es später erneut.",
+    "The release or download could not be verified. No emulator was installed.": "Die Version oder die Datei konnte nicht geprüft werden. Es wurde kein Emulator installiert.",
+    "Download unavailable": "Download nicht möglich"
 })
 
 

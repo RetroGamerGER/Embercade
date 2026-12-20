@@ -111,6 +111,8 @@ class ControllerSetupUiTests(unittest.TestCase):
 
     def test_remaining_tick_edges_do_not_reactivate_button_after_modal_returns(self):
         class Button:
+            def get_ancestor(button, kind):
+                return None
             def clicked(button):
                 clicked()
                 self.wizard._controller_release_pending = True

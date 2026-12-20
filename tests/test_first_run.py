@@ -154,7 +154,7 @@ class FirstRunTests(unittest.TestCase):
                 with patch("embercade.first_run_ui.validate_asset_sources") as validate:
                     wizard._skip_assets()
                 self.assertEqual((wizard.ppsspp, wizard.xemu), (existing, ""))
-                wizard._apply.assert_called_once_with(next_page="host")
+                wizard._apply.assert_called_once_with(next_page="emulators")
                 validate.assert_not_called()
 
     def test_blank_asset_fields_advance_and_incomplete_choices_can_be_skipped(self):
@@ -166,7 +166,7 @@ class FirstRunTests(unittest.TestCase):
             wizard.xemu_entry = Mock(get_text=lambda: "")
             wizard._apply, wizard._message = Mock(), Mock()
             wizard._save_assets()
-            wizard._apply.assert_called_once_with(next_page="host")
+            wizard._apply.assert_called_once_with(next_page="emulators")
             wizard._message.assert_not_called()
             for field in (wizard.ppsspp_entry, wizard.xemu_entry):
                 wizard._apply.reset_mock(); wizard._message.reset_mock()
@@ -176,7 +176,7 @@ class FirstRunTests(unittest.TestCase):
                 self.assertIn("Skip for now", wizard._message.call_args.args[1])
                 field.get_text = lambda: ""
             wizard._skip_assets()
-            wizard._apply.assert_called_once_with(next_page="host")
+            wizard._apply.assert_called_once_with(next_page="emulators")
 
     def test_unchanged_psp_configuration_is_not_reimported_when_other_paths_change(self):
         with TemporaryDirectory() as directory:
@@ -195,7 +195,7 @@ class FirstRunTests(unittest.TestCase):
             wizard.state = state
             wizard.roms, wizard.bios, wizard.hotkey = str(roms), str(bios), "guide-start"
             wizard.ppsspp, wizard.xemu = "/bad draft", "/bad draft"
-            wizard.cores = wizard.providers = wizard.shadps4 = wizard.canary = ""
+            wizard.cores = ""
             wizard._run_arguments = Mock()
             wizard._skip_assets()
             argv = wizard._run_arguments.call_args.args[0]
@@ -286,16 +286,15 @@ class FirstRunTests(unittest.TestCase):
                          ("welcome", "/games with spaces", "/BIOS"))
 
         wizard.page = "sources"
-        wizard.core_entry, wizard.provider_entry = Entry("/cores"), Entry("/AppImages")
+        wizard.core_entry = Entry("/cores")
         wizard._back()
-        self.assertEqual((wizard.page, wizard.cores, wizard.providers),
-                         ("paths", "/cores", "/AppImages"))
+        self.assertEqual((wizard.page, wizard.cores), ("paths", "/cores"))
 
         wizard.page = "assets"
         wizard.ppsspp_entry, wizard.xemu_entry = Entry("/PSP assets"), Entry("/Xbox files")
         wizard._back()
         self.assertEqual((wizard.page, wizard.ppsspp, wizard.xemu),
-                     ("shadps4", "/PSP assets", "/Xbox files"))
+                     ("sources", "/PSP assets", "/Xbox files"))
 
     def test_unsupported_host_gets_explanation_before_confirmation_or_terminal(self):
         for distro in ('ubuntu','fedora','unknown','unvalidated-derivative'):
@@ -398,7 +397,7 @@ class FirstRunTests(unittest.TestCase):
             wizard.xemu_entry = Mock(get_text=lambda: directory)
             wizard._go, wizard._message, wizard._apply = Mock(), Mock(), Mock()
             wizard._save_assets()
-            wizard._apply.assert_called_once_with(next_page="host")
+            wizard._apply.assert_called_once_with(next_page="emulators")
             wizard._message.assert_not_called()
             (source/"mcpx_1.0.bin").unlink()
             wizard._apply.reset_mock()

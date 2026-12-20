@@ -73,6 +73,168 @@ class SectionGtkTests(unittest.TestCase):
             self.flush()
         self.assertFalse(self.wizard.busy)
 
+    def test_initial_language_and_download_choices_are_reachable_with_the_dpad(self):
+        wizard = self.open(None)
+        self.press("a")
+        self.assertEqual(wizard.language, "en")
+        self.press("down")
+        self.assertEqual(wizard._focused_control().get_label(), "Save language and continue")
+        with patch("embercade.emulator_download.query") as query:
+            wizard.last_report = {"active_systems": ["xbox360", "ps4"], "requirements": []}
+            wizard._go("emulators")
+            page = wizard.emulator_page
+            self.assertEqual(page.checked, {"xenia": True, "canary": False, "shadps4": True})
+            self.assertLessEqual(wizard.window.get_preferred_height()[0], 720)
+            self.assertLessEqual(wizard.window.get_preferred_width()[0], 1280)
+            self.press("a")
+            self.assertFalse(page.checked["xenia"])
+            self.press("down")
+            self.press("down")
+            self.assertIs(wizard._focused_control(), page.toggles["canary"])
+            self.press("a")
+            self.assertTrue(page.checked["canary"])
+            page.proceed_button.grab_focus()
+            self.press("a")
+            self.assertEqual(wizard.page, "host")
+            self.press("b")
+            self.assertEqual(page.checked, {"xenia": False, "canary": True, "shadps4": True})
+            query.assert_not_called()
+        self.assertEqual(self.config.read_text(), self.original)
+
+    def test_wizard_back_forward_preserves_unsubmitted_appimages_and_local_install_stays_offline(self):
+        from tests.test_emulator_install import metadata
+        from tests.test_emulator_release import IMAGE, PS_FILE, archive
+        wizard = self.open(None)
+        wizard._go("emulators")
+        page = wizard.emulator_page
+        self.assertFalse(page.install_button.get_sensitive())
+        self.assertNotIn(page.install_button, wizard.focusables)
+        local = {"canary": self.root / "Canary.AppImage", "shadps4": self.root / "chosen file.zip"}
+        local["canary"].write_bytes(IMAGE + b"xenia-canary")
+        local["shadps4"].write_bytes(archive((PS_FILE, IMAGE + b"shadps4")))
+        saved = {k: p.read_bytes() for k, p in local.items()}
+        with patch("embercade.emulator_release._open") as network, \
+             patch("embercade.imports._provider_metadata", side_effect=metadata):
+            for section, path in local.items():
+                with patch.object(wizard, "_choose_directory", side_effect=lambda e, file: e.set_text(str(path))):
+                    page.toggles[section].grab_focus()
+                    self.press("down")
+                    self.press("a")
+            self.press("b")
+            self.assertEqual(wizard.page, "assets")
+            wizard._go("emulators")
+            self.assertEqual(page.local, local)
+            self.assertTrue(page.install_button.get_sensitive())
+            page.install_button.grab_focus()
+            with patch.object(wizard, "_question", return_value=True) as consent:
+                self.press("a")
+            self.assertIn(str(local["shadps4"]), consent.call_args.args[1])
+            self.assertEqual(set(tomllib.loads(self.config.read_text())["emulators"]), {"xenia-canary", "shadps4"})
+            self.assertEqual({k: p.read_bytes() for k, p in local.items()}, saved)
+            network.assert_not_called()
+
+    def test_preview_cancel_retry_and_missing_tools_keep_controller_focus(self):
+        from embercade import emulator_release as github
+        from tests.test_emulator_release import metadata, EDGE
+        wizard = self.open("xenia")
+        download = wizard._focused_control()
+        self.assertEqual(download.get_label(), "Herunterladen und installieren")
+        release = github._parse(EDGE, metadata())
+        with patch("embercade.emulator_install.inspection_available", return_value=False), \
+             patch("embercade.emulator_download.query") as query:
+            self.press("a")
+            query.assert_not_called()
+            self.assertIn("AppImage-Prüfung", wizard._message.call_args.args[1])
+        with patch("embercade.emulator_install.inspection_available", return_value=True), \
+             patch("embercade.emulator_download.query", side_effect=[github.NetworkError(), release]) as query, \
+             patch.object(wizard, "_question", return_value=False) as consent, \
+             patch("embercade.emulator_download.stage") as stage:
+            self.press("a")
+            self.assertIs(wizard._focused_control(), download)
+            self.assertIn("nicht erreichbar", wizard._message.call_args.args[1])
+            self.press("a")
+            self.assertEqual(query.call_count, 2)
+            self.assertIs(wizard._focused_control(), download)
+            self.assertIn(release.tag, consent.call_args.args[1])
+            self.assertIn("MB", consent.call_args.args[1])
+            stage.assert_not_called()
+        self.assertEqual(self.config.read_text(), self.original)
+
+    def test_b_during_second_transfer_discards_the_whole_uncommitted_selection(self):
+        from threading import Event
+        from embercade import emulator_release as github
+        from tests.test_emulator_release import metadata
+        wizard = self.open(None)
+        wizard.last_report = {"active_systems": ["xbox360", "ps4"], "requirements": []}
+        wizard._go("emulators")
+        page = wizard.emulator_page
+        page.install_button.grab_focus()
+        folders, blocked = [], Event()
+
+        def stage(release, folder, progress, interrupted):
+            folders.append(folder)
+            (folder / release.key).write_bytes(b"fixture")
+            progress(1)
+            if release.key == "shadps4":
+                blocked.set()
+                until = time.monotonic() + 4
+                while not interrupted() and time.monotonic() < until:
+                    time.sleep(.005)
+            return folder / release.key
+
+        with patch("embercade.emulator_install.inspection_available", return_value=True), \
+             patch("embercade.emulator_download.query", side_effect=lambda k, stop: github._parse(k, metadata(k))), \
+             patch.object(wizard, "_question", return_value=True), \
+             patch("embercade.emulator_download.stage", side_effect=stage), \
+             patch("embercade.emulator_setup.install") as install:
+            self.button("a")
+            until = time.monotonic() + 3
+            while not blocked.is_set() and time.monotonic() < until:
+                self.flush()
+                time.sleep(.005)
+            self.assertTrue(blocked.is_set())
+            self.press("b")
+            install.assert_not_called()
+        self.assertIs(wizard._focused_control(), page.install_button)
+        self.assertFalse(any(folder.exists() for folder in folders))
+        self.assertEqual(self.config.read_text(), self.original)
+        self.assertEqual(wizard.page, "emulators")
+        wizard._message.assert_not_called()
+
+    def test_completed_canary_install_does_not_repeat_if_default_or_host_check_fails(self):
+        from embercade.first_run import read_state
+        from tests.test_emulator_install import metadata
+        from tests.test_emulator_release import IMAGE
+        wizard = self.open(None)
+        wizard._go("emulators")
+        page = wizard.emulator_page
+        original = self.root / "Canary.AppImage"
+        original.write_bytes(IMAGE + b"xenia-canary")
+        page.local["canary"] = original
+        page.toggles["canary"].set_active(True)
+        page.install_button.grab_focus()
+        with patch("embercade.imports._provider_metadata", side_effect=metadata), \
+             patch("embercade.wizard_sections.seed_canary_default", side_effect=OSError()), \
+             patch.object(wizard, "_question", return_value=True), \
+             patch("embercade.emulator_download.query") as query:
+            self.press("a")
+            self.assertIn("Installiert.", wizard._message.call_args.args[1])
+            self.assertTrue(Path(read_state(self.config).canary).is_file())
+            self.assertNotIn("canary", page.toggles)
+            self.assertFalse(page.install_button.get_sensitive())
+            wizard._refresh_page(Mock(returncode=1))
+            self.assertNotIn("canary", page.toggles)
+            query.assert_not_called()
+
+    def test_a_program_configured_in_another_window_blocks_even_the_preview(self):
+        wizard = self.open("shadps4")
+        self.config.write_text(self.original + '[executables]\nshadps4="/my/program"\n')
+        with patch("embercade.emulator_download.query") as query:
+            self.press("a")
+            query.assert_not_called()
+        self.assertTrue(wizard._message.call_args.kwargs["error"])
+        self.assertFalse(wizard.section_saved)
+
     def test_backup_creation_cancel_and_restore_from_controller(self):
         from embercade import backups
         wizard = self.open("backups")

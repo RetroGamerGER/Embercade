@@ -69,8 +69,7 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         wizard._save_language(); self.assertEqual(wizard.page, "paths")
                         self.assertEqual(wizard.rom_entry.get_text(), str(roms))
                         wizard._save_paths(); visit("sources")
-                        wizard._save_sources(); visit("shadps4")
-                        wizard._save_shadps4(); visit("assets")
+                        wizard._save_sources(); visit("assets")
                         self.assertEqual(wizard.ppsspp_entry.get_text(), "")
                         self.assertEqual(wizard.xemu_entry.get_text(), "")
                         self.assertTrue(any(isinstance(child, self.Gtk.Button) and
@@ -87,6 +86,8 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                             wizard._skip_assets()
                         else:
                             wizard._save_assets()
+                        visit("emulators")
+                        wizard.emulator_page.proceed()
                         visit("host")
                         result_dir = root / "transaction"; result_dir.mkdir(mode=0o700)
                         result_file = result_dir / "result.json"
@@ -133,7 +134,7 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         self.assertTrue(reopened.configured)
                         wizard._launch()
                         self.assertTrue(wizard.launch_after_close)
-                        self.assertEqual(visited, ["language", "welcome", "paths", "sources", "shadps4", "assets", "host", "controller", "controller", "xbox", "ps3", "desktop", "updates", "checks", "finish"])
+                        self.assertEqual(visited, ["language", "welcome", "paths", "sources", "assets", "emulators", "host", "controller", "controller", "xbox", "ps3", "desktop", "updates", "checks", "finish"])
                     except BaseException as error:
                         failures.append(error); wizard.window.destroy()
                     return False

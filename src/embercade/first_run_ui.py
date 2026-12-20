@@ -38,7 +38,8 @@ from embercade.wizard_sections import (
 
 
 STEPS = (("Language", {"language"}), ("Welcome", {"welcome"}),
-         ("Games and BIOS", {"paths", "sources", "shadps4", "assets"}),
+         ("Games and BIOS", {"paths", "sources", "assets"}),
+         ("Install emulators", {"emulators"}),
          ("Host software", {"host"}), ("Controller & Hotkeys", {"controller"}),
          ("Xbox", {"xbox"}), ("PlayStation 3", {"ps3"}),
          ("Desktop integration", {"desktop"}), ("Software Updates", {"updates"}),
@@ -175,9 +176,8 @@ class Wizard:
         self.command = launcher_command()
         self.roms, self.bios = self.state.roms, self.state.bios
         self.hotkey = self.state.exit_hotkey
-        self.cores, self.providers = "", ""
-        self.shadps4 = ""
-        self.canary = ""
+        self.cores = ""
+        self.emulator_page = None
         self.ppsspp, self.xemu = self.state.ppsspp_assets, ""
         interface_language = frontend_language() if section else None
         self.language = interface_language or self.state.language or system_language()
@@ -220,11 +220,12 @@ class Wizard:
             label.muted { color: #b7a9a6; font-size: 14px; }
             .brand-header { background: #1f181b; border-bottom: 2px solid #ed6237; padding: 16px 24px; }
             .steps { background: #191519; padding: 22px 14px; border-right: 1px solid #38272b; }
-            .step { padding: 8px; color: #a89b9a; }
+            .step { padding: 6px 8px; color: #a89b9a; }
             .step.active { background: #49241f; border-radius: 8px; color: #ffab66; font-weight: bold; }
             .footer { padding: 12px 24px; background: #1f181b; border-top: 1px solid #38272b; }
             button { min-height: 34px; padding: 6px 16px; font-size: 16px; border-radius: 8px;
                      background-image: none; background-color: #302329; color: #f6efe8; border: 1px solid #57382f; }
+            button:disabled, button:disabled label { background-color: #211b20; color: #a89b9a; }
             button:hover { background-color: #513026; }
             button.primary { background-color: #b84324; border-color: #ef7c43; font-weight: bold; }
             entry, combobox { min-height: 36px; font-size: 16px; border-radius: 6px; }
@@ -234,6 +235,10 @@ class Wizard:
             radiobutton:checked label.choice { color: #ffab66; font-weight: bold; }
             radiobutton radio:checked { background-image: none; background-color: #b84324; border-color: #ef7c43; }
             button:focus, entry:focus, combobox:focus, radiobutton:focus { outline: 3px solid #ffa259; outline-offset: 1px; }
+            checkbutton.emulator { padding: 8px; border-radius: 8px; }
+            checkbutton.emulator check { min-width: 20px; min-height: 20px; margin-right: 10px; }
+            checkbutton.emulator:checked { background: #49241f; }
+            checkbutton.emulator:checked check { background: #b84324; color: white; }
             .current-control, combobox.current-control button {
                 border-color: #ffba72; box-shadow: inset 0 0 0 2px #ffba72;
             }
@@ -275,9 +280,9 @@ class Wizard:
         if section:
             self.steps_box.set_no_show_all(True)
             self.step_progress.set_no_show_all(True)
-            self.window.set_focus_visible(True)
-            self._marked_control = None
-            self.window.connect("set-focus", self._section_focus)
+        self.window.set_focus_visible(True)
+        self._marked_control = None
+        self.window.connect("set-focus", self._section_focus)
         self._render()
         self.pad_source = GLib.timeout_add(70, self._poll_gamepad)
         if section in {"software", "xbox", "ps3"}:
@@ -340,7 +345,7 @@ class Wizard:
                     self._back()
                 elif button in {"a", "start", "right"}:
                     focused = self._focused_control()
-                    if self.section and isinstance(focused, self.Gtk.ComboBox):
+                    if isinstance(focused, self.Gtk.ComboBox):
                         focused.set_active((focused.get_active() + 1) % len(focused.get_model()))
                         return True
                     if isinstance(focused, self.Gtk.CheckButton):
@@ -354,8 +359,6 @@ class Wizard:
                             self._gamepad_activation_pending = True
                             self.GLib.idle_add(self._activate_gamepad_button, focused)
                         return True
-                    elif isinstance(focused, self.Gtk.ComboBox):
-                        focused.popup()
                     elif self.focusables:
                         self.focusables[0].grab_focus()
         return True
@@ -374,7 +377,7 @@ class Wizard:
 
     def _focused_control(self):
         focused = self.window.get_focus()
-        if self.section and focused:
+        if focused:
             return focused.get_ancestor(self.Gtk.ComboBox) or focused
         return focused
 
@@ -389,7 +392,9 @@ class Wizard:
         control = focused.get_ancestor(self.Gtk.ComboBox) or focused
         self._marked_control = control
         control.get_style_context().add_class("current-control")
-        if isinstance(control, self.Gtk.ComboBox):
+        if not self.section and self.page != "emulators" and not isinstance(control, self.Gtk.ComboBox):
+            self.controls_hint.set_text(self._t("Controller: ↑/↓ select  ·  A confirm  ·  B back  ·  X use folder"))
+        elif isinstance(control, self.Gtk.ComboBox):
             self.controls_hint.set_text(self._t("↑/↓ Select  ·  A Change selection  ·  B Back"))
         else:
             self.controls_hint.set_text(self._t("↑/↓ Select  ·  A Confirm  ·  B Back"))
@@ -463,15 +468,14 @@ class Wizard:
         entry.set_text(value)
         entry.set_hexpand(True)
         row.pack_start(entry, True, True, 0)
-        if not self.section or not (directory or file):
+        if not (directory or file):
             self.focusables.append(entry)
         if directory or file:
             browse = self.Gtk.Button(label=self._t("Choose file" if file else "Choose folder"))
             browse.connect("clicked", lambda _button: self._choose_directory(entry, file=file))
             row.pack_start(browse, False, False, 0)
             self.focusables.append(browse)
-            if self.section:
-                entry.browse_button = browse
+            entry.browse_button = browse
         self.root.pack_start(row, False, False, 0)
         return entry
 
@@ -492,7 +496,7 @@ class Wizard:
             return
         self._remember_visible_fields()
         pages = {"paths": "welcome", "controller": "host", "sources": "paths",
-                 "shadps4": "sources", "assets": "shadps4", "host": "assets", "xbox": "controller",
+                 "assets": "sources", "emulators": "assets", "host": "emulators", "xbox": "controller",
                  "ps3": "xbox", "desktop": "ps3", "updates": "desktop", "checks": "updates", "finish": "checks",
                  "image_done": "welcome"}
         if self.page == "language":
@@ -510,12 +514,9 @@ class Wizard:
         if self.page == "paths":
             self.roms, self.bios = self.rom_entry.get_text().strip(), self.bios_entry.get_text().strip()
         elif self.page == "sources":
-            self.cores, self.providers = self.core_entry.get_text().strip(), self.provider_entry.get_text().strip()
+            self.cores = self.core_entry.get_text().strip()
         elif self.page == "assets":
             self.ppsspp, self.xemu = self.ppsspp_entry.get_text().strip(), self.xemu_entry.get_text().strip()
-        elif self.page == "shadps4":
-            self.shadps4 = self.shadps4_entry.get_text().strip()
-            self.canary = self.canary_entry.get_text().strip()
         elif self.page == "xbox":
             self.eeprom_source = self.eeprom_entry.get_text().strip()
             self.xbox_choices = {key: combo.get_active_id() for key, combo in self.xbox_combos.items()}
@@ -531,7 +532,7 @@ class Wizard:
         pages = {"welcome": 'Welcome', "paths": 'Your games and system files',
                  "controller": 'Controller & Hotkeys', "sources": 'More emulator files',
                  "assets": 'Additional system files',
-                 "shadps4": 'Xbox 360 and PlayStation 4 (optional)' if not self.section else 'PlayStation 4 (optional)',
+                 "shadps4": 'PlayStation 4 (optional)', "emulators": "Install emulators",
                  "checks": 'Check and set up', "finish": 'Complete', "image_done": 'Complete'}
         pages.update(language="Language", host="Host software", xbox="Xbox console settings",
                      ps3="PlayStation 3 firmware", desktop="Desktop integration", updates="Software Updates")
@@ -602,23 +603,14 @@ class Wizard:
             self._label('Previously imported files stay in Embercade. You do not need to select their original folders again.', muted=True)
             if self.state.managed_cores:
                 self._label(self._t("RetroArch cores already imported: {count}", count=self.state.managed_cores), muted=True)
-            if self.state.managed_xenia:
-                self._label('The Xenia AppImage has already been imported and configured.', muted=True)
             self.core_entry = self._field('Import another folder of RetroArch cores (optional)', self.cores, directory=True)
-            self.provider_entry = self._field('Xenia Edge AppImage folder (optional)', self.providers, directory=True)
             self._button('Continue', self._save_sources)
             self._button('Back', self._back)
-        elif self.page == "shadps4":
-            self._label("Choose your own AppImages or skip these fields. Embercade keeps your originals.")
-            self._label("Edge and Canary share Xbox 360 saves. Edge is the default. Change it in the Xbox 360 settings or for a single game.", muted=True)
-            if self.state.canary:
-                self._label(self._t("Xenia Canary: {path}", path=self.state.canary), muted=True)
-            self.canary_entry = self._field("Xenia Canary AppImage (optional)", self.canary, file=True)
-            if self.state.shadps4:
-                self._label(self._t("Already configured: {path}", path=self.state.shadps4), muted=True)
-            self.shadps4_entry = self._field('shadPS4 AppImage (optional)', self.shadps4, file=True)
-            self._button('Continue', self._save_shadps4)
-            self._button('Back', self._back)
+        elif self.page == "emulators":
+            from embercade.emulator_setup_ui import EmulatorPage
+            if self.emulator_page is None:
+                self.emulator_page = EmulatorPage(self)
+            self.emulator_page.render()
         elif self.page == "assets":
             self._label('PSP and Xbox system files are optional for Embercade setup. Leave these fields empty or skip this step if you do not need these systems yet.')
             self._label('Choose a complete system-specific folder. The general BIOS folder is not used automatically.', muted=True)
@@ -715,8 +707,9 @@ class Wizard:
             self._label(self._t("BIOS: {path}", path=self.bios or self._t("not selected")))
             self._label(self._t("PSP assets: {path}", path=self.ppsspp or self._t("not selected")), muted=True)
             self._label(self._t("Xemu system files: {path}", path=self.xemu or self._t("not selected")), muted=True)
-            self._label(self._t("Xenia Canary: {path}", path=self.canary or self.state.canary or self._t("not selected")), muted=True)
-            self._label(self._t("shadPS4: {path}", path=self.shadps4 or self.state.shadps4 or self._t("not selected")), muted=True)
+            self._label(self._t("Xenia Edge: {path}", path=self.state.xenia or self._t("not selected")), muted=True)
+            self._label(self._t("Xenia Canary: {path}", path=self.state.canary or self._t("not selected")), muted=True)
+            self._label(self._t("shadPS4: {path}", path=self.state.shadps4 or self._t("not selected")), muted=True)
             self._label('The check also examines firmware, emulators, controllers and additional system files.', muted=True)
             if self.last_report:
                 self._label(self._status_text(self.last_report), muted=True)
@@ -791,11 +784,14 @@ class Wizard:
                 self._label(self._t("RetroArch cores already imported: {count}", count=self.state.managed_cores), muted=True)
                 self._label("Select the folder containing your trusted *_libretro.so files. Existing cores are kept.")
             elif self.page in PROVIDERS:
+                from embercade.emulator_setup_ui import EmulatorPage
+                self.emulator_page = EmulatorPage(self)
+                self.emulator_page.offer_download(self.page)
                 self._label("Select a trusted AppImage. Embercade keeps a backup when you replace the installed copy.")
                 if self.page == "shadps4":
                     self._label("You can also select the official Linux SDL ZIP file.", muted=True)
                 else:
-                    self._label("Edge and Canary share Xbox 360 saves. Edge is the default. Change it in the Xbox 360 settings or for a single game.", muted=True)
+                    self._label("Edge and Canary share Xbox 360 saves. Change your choice in the Xbox 360 settings or for a single game.", muted=True)
             elif self.page == "psp":
                 self._label("PSP games require the complete official PPSSPP assets folder with ppge_atlas.zim, lang/ and flash0/. PSP games cannot start reliably without it.")
             elif self.page == "xemu":
@@ -1081,24 +1077,6 @@ class Wizard:
 
     def _save_sources(self) -> None:
         self.cores = self.core_entry.get_text().strip()
-        self.providers = self.provider_entry.get_text().strip()
-        self._go("shadps4")
-
-    def _save_shadps4(self) -> None:
-        from embercade.imports import ImportError as ManagedImportError, inspect_provider
-        self._remember_visible_fields()
-        if self.canary:
-            try:
-                inspect_provider(Path(self.canary), provider="xenia-canary")
-            except ManagedImportError:
-                self._message("Check Xenia Canary file", "Select the Linux AppImage for Xenia Canary or clear the field to skip it.", error=True)
-                return
-        if self.shadps4:
-            try:
-                inspect_provider(Path(self.shadps4), provider="shadps4")
-            except ManagedImportError as error:
-                self._message("Check shadPS4 file", self._t("The selected AppImage could not be verified as shadPS4. Choose a readable, supported shadPS4 AppImage."), error=True)
-                return
         self._go("assets")
 
     def _save_assets(self) -> None:
@@ -1111,13 +1089,13 @@ class Wizard:
             self._message("System files missing", self._t("The selected PSP or Xbox folder is incomplete. Choose the matching system files, clear the field, or select Skip for now. Your existing configuration and files are preserved."), error=True)
             return
         self.ppsspp, self.xemu = ppsspp, xemu
-        self._apply(next_page="host")
+        self._apply(next_page="emulators")
 
     def _skip_assets(self) -> None:
         # Discard only unsubmitted source choices, never a saved configuration
         # or Xemu's existing isolated working files.
         self.ppsspp, self.xemu = self.state.ppsspp_assets, ""
-        self._apply(next_page="host")
+        self._apply(next_page="emulators")
 
     def _message(self, title: str, body: str, *, error: bool = False) -> None:
         kind = self.Gtk.MessageType.ERROR if error else self.Gtk.MessageType.INFO
@@ -1242,6 +1220,7 @@ class Wizard:
         if self.busy:
             return
         self.busy = True
+        self._job_focus = self._focused_control()
         self.window.set_sensitive(False)
         self.progress = self._label("Working… Please wait.")
         self.GLib.timeout_add(120, self._pulse)
@@ -1268,6 +1247,10 @@ class Wizard:
         if getattr(self, "progress", None) is not None and self.progress.get_parent() == self.root:
             self.root.remove(self.progress)
         if getattr(self, "step_progress", None) is not None: self.step_progress.set_fraction(self._step_fraction())
+        focused = getattr(self, "_job_focus", None)
+        self._job_focus = None
+        if focused is not None and focused in self.focusables and focused.get_sensitive():
+            focused.grab_focus()
         if isinstance(result, Exception) and callback != self._fields_saved:
             self._message("Action unavailable", self._t("This step could not be completed (exit {code}). Check your folders, file permissions and available disk space, then try again. Your existing setup is preserved.", code=127), error=True)
         else:
@@ -1279,7 +1262,7 @@ class Wizard:
         unchanged = (self.state.configured and self.roms == self.state.roms
                      and self.bios == self.state.bios and self.hotkey == self.state.exit_hotkey
                      and self.ppsspp == self.state.ppsspp_assets
-                     and not self.cores and not self.providers and not self.xemu and not self.shadps4 and not self.canary)
+                     and not self.cores and not self.xemu)
         if unchanged:
             self._after_setup()
             return
@@ -1287,11 +1270,8 @@ class Wizard:
             arguments = setup_arguments(
                 self.state.config_path, roms=self.roms, bios=self.bios,
                 exit_hotkey=self.hotkey, cores_from=self.cores,
-                providers_from=self.providers,
                 ppsspp_assets_from=(self.ppsspp if self.ppsspp != self.state.ppsspp_assets else ""),
                 xemu_files_from=self.xemu,
-                shadps4_from=self.shadps4,
-                canary_from=self.canary,
             )
         except FirstRunError as error:
             self._message("Please check your folders", "Choose readable games and BIOS folders. Optional source folders must exist and contain the required files listed on the previous pages.", error=True)
@@ -1307,7 +1287,7 @@ class Wizard:
         except FirstRunError as error:
             self._message("Setup needs attention", "Your settings file could not be read. It has not been changed. Please check it or use terminal setup.", error=True)
             return
-        self.cores = self.providers = self.xemu = self.shadps4 = self.canary = ""
+        self.cores = self.xemu = ""
         self._after_setup()
 
     def _after_setup(self):
@@ -1801,7 +1781,7 @@ class Wizard:
         parent_closed = False
         # A portal belongs to the desktop. SDL cannot move its cursor or
         # navigate its file list, so controller clicks use GTK directly.
-        use_native = not (self.section and self._controller_activation) and native_portal_available(file=file)
+        use_native = not self._controller_activation and native_portal_available(file=file)
         for native in ((True, False) if use_native else (False,)):
             dialog, parent_close = None, None
             try:
@@ -1813,7 +1793,7 @@ class Wizard:
                     use_native=native,
                 )
                 self.folder_dialog = dialog
-                if self.section and isinstance(dialog, Gtk.FileChooserDialog):
+                if (self.section or self._controller_activation) and isinstance(dialog, Gtk.FileChooserDialog):
                     hint = Gtk.Label(label=self._t("↑/↓ Select · A Open · ← Parent · X Use · Y Hidden files · B Cancel"))
                     dialog.set_extra_widget(hint)
                     hint.show()
@@ -1848,11 +1828,11 @@ class Wizard:
         elif failed or accepted:
             self._message("Location unavailable", "Choose an available local folder or file. Mount network shares before selecting them. Your previous selection is unchanged.", error=True)
         if not parent_closed:
-            (getattr(entry, "browse_button", entry) if self.section else entry).grab_focus()
+            getattr(entry, "browse_button", entry).grab_focus()
 
     def _folder_input(self, button: str) -> None:
         dialog = self.folder_dialog
-        if self.section and isinstance(dialog, self.Gtk.FileChooserDialog):
+        if (self.section or self._controller_activation) and isinstance(dialog, self.Gtk.FileChooserDialog):
             controller_picker_input(self.Gtk, dialog, button)
         elif button == "b":
             # hide() ends NativeDialog.run without accepting, including portals.
