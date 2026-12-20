@@ -32,7 +32,7 @@ Bring your own legally obtained games, BIOS files and firmware. Emulators are se
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.10-x86_64.AppImage`. Use the version shown on your release page.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.11-x86_64.AppImage`. Use the version shown on your release page.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -420,6 +420,46 @@ Open **Embercade Settings → Backups**. Use the D-pad to move, **A** to confirm
 
 The default location is `~/.local/share/embercade/backups` with standard Linux paths. A custom destination uses an **Embercade Backups** subfolder. Choose a trusted drive with private file permissions and enough free space. ZIP files are unencrypted and use roughly the original file sizes. A different destination leaves old copies where they were. Select that drive again to see them. Reconnect a missing drive or change the location if a required backup blocks an update or a switch.
 
+## Updating RetroArch cores
+
+Open **Embercade Settings → Software Updates → RetroArch Core Updates**.
+The library briefly closes and returns when you leave this page. You can
+review your installed cores and restore a backup offline.
+
+1. Choose **Check for updates**. Embercade compares its own installed cores
+   with the Linux x86-64 nightlies from Libretro. Only a manual check makes
+   this request. A different build can be older or less stable.
+2. Select one core. Check the date and affected systems. One core can serve
+   several systems. Select **Download and install** to confirm. Press **B**
+   to go back. **LB/RB** moves through long lists.
+3. If a game regresses, select **Restore previous core** and confirm the
+   core to swap back. Embercade keeps one previous version per core. The
+   current version becomes the new backup.
+
+The update applies to managed copies you already imported. External cores
+stay under your own or your distribution's control. Keep a separate backup
+of saves before testing a new build. Save states may be version-specific.
+See [how downloads are checked](SOFTWARE_UPDATES.md#retroarch-core-updates).
+
+## Choosing a MAME core
+
+In the MAME game list, open **View Options → Advanced System Options →
+Emulator** and leave it on **Auto**. For a single game, hold the confirm
+button, open **Advanced Game Options → Emulator**, and choose the core.
+**System Default** clears the game override. Use left and right or open the
+list and confirm. These are the existing context menus.
+
+For ordinary arcade ZIPs, Auto checks the short name and ROM checksums in
+the ZIP directory against the installed cores, starting with the default.
+This happens locally without unpacking the game. Keep original arcade set
+names and any required parent, BIOS or CHD files. For other formats or
+uncertain matches the normal default still applies. You can select a core
+manually at any time.
+
+Some arcade games initialize their own storage on first boot. If the
+machine asks for a restart after initialization, leave the game normally
+and launch it again. A different core may use a different save format.
+
 ## Updating emulators
 
 Open **Embercade Settings → Software Updates → Emulator Updates**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
@@ -490,23 +530,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.10. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.11. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.10-x86_64.AppImage
-./Embercade-1.0.10-x86_64.AppImage
+chmod +x Embercade-1.0.11-x86_64.AppImage
+./Embercade-1.0.11-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.10-x86_64.AppImage wizard
+./Embercade-1.0.11-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.10-x86_64.AppImage doctor
+./Embercade-1.0.11-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

@@ -1,5 +1,30 @@
 # Embercade Project State
 
+## RetroArch core maintenance and MAME in 1.0.11
+
+The Software Updates menu uses the allowlisted host editor handoff for
+manual [core maintenance](SOFTWARE_UPDATES.md#retroarch-core-updates).
+This keeps GTK and downloads outside the game session. The per-session
+frontend catalog filters unsupported providers and missing or invalid core
+files while retaining systems and launch diagnostics. The packaged catalog
+remains the inventory source. The set of supported platforms is unchanged.
+
+MAME uses the existing Batocera system, folder and game settings. When
+there is no explicit core choice, the launcher reads a bounded ZIP directory
+and checks for the driver short name and matching ROM markers in available
+binaries. This is a conservative heuristic. It cannot certify a complete
+ROM set, correct BIOS, or compatibility of save states. No file is unpacked,
+no DAT or ROM is bundled and no permanent choice is made. The normal default
+is retained on an inconclusive scan.
+
+The pinned runtime includes the MAME configuration tables required for
+command files. It generates those files in the private cache and gives
+MAME 2003-Plus a writable private system directory for hiscore.dat while
+keeping the collection read-only. In isolated local tests Raiden Fighters
+reached the first level using FinalBurn Neo with the older MAME 2003-Plus
+installed and using MAME 2003-Plus after updating the core. This evidence
+covers one arcade set on one PC.
+
 ## Optional GitHub installation in 1.0.10
 
 The owner approved first downloads of the three Linux AppImages already

@@ -33,10 +33,17 @@ Choose Xenia Edge, Xenia Canary and shadPS4 in the [setup wizard](docs/GETTING_S
 or install a missing program later in Change Setup. Review GitHub versions
 and sizes before downloading. Local files and offline setup remain available.
 
+## 1.0.11 — RetroArch core updates and MAME
+
+Check and update individual managed cores with a controller. Restore the
+previous copy offline. MAME can choose a compatible installed core for a
+ZIP while keeping explicit system and game choices. See the
+[controller guide](docs/GETTING_STARTED.md#updating-retroarch-cores).
+
 ## 1.1.0 — planned distribution support
 
 Debian, Ubuntu, Linux Mint and Fedora are targets for installation and update
-testing. The package installer in 1.0.10 still targets Arch-based systems with
+testing. The package installer in 1.0.11 still targets Arch-based systems with
 Pacman. New targets need verified package sources, a compatible runtime and
 desktop and controller tests before support can be advertised.
 

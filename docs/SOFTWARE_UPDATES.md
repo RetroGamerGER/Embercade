@@ -4,6 +4,27 @@ The 1.0.3 release adds a setup step and **Embercade Settings → Software Update
 The menu shows the installed package version, last check, available version,
 download size and release notes. The product label remains EMBERCADE 1.0.
 
+## RetroArch core updates
+
+Starting with 1.0.11, **Software Updates → RetroArch Core Updates** has a
+separate, manual workflow for installed cores used by the Embercade catalog.
+The local scan identifies the selected file for each core, including aliases.
+It excludes external folders, overrides, links and unrelated binaries.
+
+A manual check reads the [Libretro Linux x86-64 index](https://buildbot.libretro.com/nightly/linux/x86_64/latest/.index-extended).
+Only the selected archive is downloaded after confirmation. The index lists
+a build date and CRC32 for each binary. CRC32 detects differences and cannot
+authenticate a publisher. Core downloads rely on HTTPS and do not carry the
+Embercade release signature. Nightlies can introduce regressions.
+
+Embercade rechecks the index, validates the single-file ZIP, checks the
+binary's architecture, Libretro exports and direct library dependencies
+without loading it, then verifies a local SHA-256 copy of the previous file
+before an atomic replacement. A running Embercade RetroArch session prevents
+the switch. The rollback copy under the managed core directory stays local
+and can be restored without connecting to Libretro. Core updates leave
+emulator settings, saves and the application update schedule alone.
+
 ## External emulator updates
 
 Starting with 1.0.8, the desktop process can update existing managed copies
@@ -59,7 +80,7 @@ Rolling a program back leaves the current player data in place.
 Use a trusted copy of the following SHA-256 fingerprint for the stable Ed25519
 public key (exact PEM file). Keep this fingerprint independently of the files
 being checked. Use the stable release key for official Embercade AppImages.
-The example below uses 1.0.10. Replace the filename and version in the
+The example below uses 1.0.11. Replace the filename and version in the
 verification script with the exact ones from your release.
 
 ```text
@@ -79,11 +100,11 @@ metadata and compares it with the local AppImage.
   python -I - <<'PY'
 import hashlib, json, pathlib
 info = json.loads(pathlib.Path("BUILD_INFO.json").read_bytes())
-image = pathlib.Path("Embercade-1.0.10-x86_64.AppImage")
+image = pathlib.Path("Embercade-1.0.11-x86_64.AppImage")
 with image.open("rb") as stream:
     identity = dict(filename=image.name, size=image.stat().st_size,
                     sha256=hashlib.file_digest(stream, "sha256").hexdigest())
-if info["channel"] != "stable" or info["version"] != "1.0.10" or info["image"] != identity:
+if info["channel"] != "stable" or info["version"] != "1.0.11" or info["image"] != identity:
     raise SystemExit("Incorrect release or image")
 print("Verified", image)
 PY
@@ -259,12 +280,12 @@ requires a planned manual migration.
 
 1. Set the release version in `src/embercade/version.py`. Use a clean,
    reviewed source revision and matching [production Stage and build inputs](APPIMAGE.md#local-public-preparation).
-   Keep the output directory separate from earlier releases. For 1.0.10 the
+   Keep the output directory separate from earlier releases. For 1.0.11 the
    local preparation commands are
 
 ```sh
 pub=/path/to/embercade-update-key.pem
-image=dist/Embercade-1.0.10-x86_64.AppImage
+image=dist/Embercade-1.0.11-x86_64.AppImage
 ./scripts/appimage-build --public-candidate --update-public-key "$pub"
 ./scripts/update-release "$image" --public-key "$pub"
 ```
@@ -290,8 +311,8 @@ openssl pkeyutl -sign -inkey /protected/embercade-signing-key.pem -rawin \
 ./scripts/update-release "$image" --public-key "$pub" --verify
 ```
 
-5. Prepare a stable release tagged `v1.0.10` for this example. Attach exactly
-   one `Embercade-1.0.10-x86_64.AppImage`, `BUILD_INFO.json` and
+5. Prepare a stable release tagged `v1.0.11` for this example. Attach exactly
+   one `Embercade-1.0.11-x86_64.AppImage`, `BUILD_INFO.json` and
    `BUILD_INFO.json.sig` using these exact names. Also supply the matching
    `embercade-update-key.pem` for first-time verification. Include the usual
    build manifest, checksums, [sources and notices](SOURCE_ACCESS.md). Put
