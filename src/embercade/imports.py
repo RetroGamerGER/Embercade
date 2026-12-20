@@ -22,6 +22,9 @@ import time
 from embercade.cores import CORE_SUFFIX
 
 
+APPIMAGE_READERS = ("unsquashfs", "7zz", "7z", "7za")
+
+
 class ImportError(RuntimeError):
     """An import source or destination cannot be used safely."""
 
@@ -167,9 +170,9 @@ def _appimage_read(stream, size: int, entry: str, *, limit: int = 8192) -> bytes
     if stream.read(4) != b"hsqs":
         raise ImportError("missing AppImage SquashFS payload")
     source = f"/proc/self/fd/{stream.fileno()}"
-    if helper := shutil.which("unsquashfs"):
+    if helper := shutil.which(APPIMAGE_READERS[0]):
         command = [helper, "-o", str(offset), "-cat", source, entry]
-    elif helper := next((found for name in ("7zz", "7z", "7za")
+    elif helper := next((found for name in APPIMAGE_READERS[1:]
                          if (found := shutil.which(name))), None):
         command = [helper, "e", "-so", "-tSquashFS", "-spd", source, entry]
     else:

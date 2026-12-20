@@ -1,18 +1,27 @@
 """One-page edits must leave unrelated settings, imports and shortcuts alone."""
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
+from embercade import emulator_install as files, emulator_release as github, emulator_updates as updates
+from embercade.emulator_settings import profile_session
 from embercade.executables import ExecutableResolver
-from embercade.first_run import WIZARD_SECTIONS, read_state
+from embercade.first_run import WIZARD_SECTIONS, read_state, run_action, setup_arguments
 from embercade.first_run_ui import Wizard, main
+from embercade.host_requirements import _active_routes
 from embercade.paths import EmbercadePaths
-from embercade.setup_flow import SetupError
-from embercade.wizard_sections import FIELD_SECTIONS, PROGRAMS, SectionError, save_fields, section_values
+from embercade.setup_flow import SetupDraft, SetupError
+from embercade.wizard_sections import (
+    FIELD_SECTIONS, PROGRAMS, PROVIDERS, SectionError, download_available, install_download,
+    require_download_tools, save_fields, section_values, seed_canary_default,
+)
 from embercade.xemu import XemuRuntimeError, isolated_xemu_files
+from tests.test_emulator_install import metadata as desktop_metadata
+from tests.test_emulator_release import EDGE, IMAGE, PS, PS_FILE, archive, metadata
 from tests.test_imports import elf, XENIA_METADATA
 
 
@@ -200,3 +209,234 @@ class WizardSectionTests(unittest.TestCase):
             wizard._bootstrap()
         wizard._question.assert_called_once()
         launch.assert_not_called()
+
+
+class FirstDownloadTests(unittest.TestCase):
+    """Verified first acquisitions in a fresh profile, without network or emulator launches."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.env = {"HOME": str(self.root), "PATH": ""}
+        self.paths = EmbercadePaths.from_environment(self.env)
+        self.config = self.root / "settings.toml"
+        self.config.write_text('# unrelated\n[installer]\nlanguage="de"\n')
+        self.enterContext(patch("embercade.imports._provider_metadata", side_effect=desktop_metadata))
+        self.preflight = self.enterContext(patch.object(files, "_check_payload"))
+
+    def stage(self, page="xenia"):
+        key = PROVIDERS[page]
+        content = IMAGE + key.encode()
+        asset = archive((PS_FILE, content)) if key == PS else content
+        release = github._parse(key, metadata(key, asset))
+        if key == PS:
+            (self.root / (release.digest + ".zip")).write_bytes(asset)
+        image = self.root / (release.digest + ".AppImage")
+        image.write_bytes(content)
+        return image, release
+
+    def install(self, page, *staged):
+        return install_download(self.config, self.config.read_text(), page,
+                                *(staged or self.stage(page)), self.env)
+
+    def available(self, page="xenia"):
+        return download_available(self.config, self.config.read_text(), page, self.env)
+
+    def test_setup_then_only_canary_uses_native_defaults_without_an_edge_import(self):
+        games, bios = self.root / "My Games", self.root / "BIOS"
+        bios.mkdir()
+        (games / "xbox360").mkdir(parents=True)
+        (games / "xbox360/test.iso").touch()
+        arguments = setup_arguments(self.config, roms=str(games), bios=str(bios), exit_hotkey="guide-start")
+        self.assertFalse(any(flag.endswith("-from") for flag in arguments))
+        project = Path(__file__).resolve().parents[1]
+        result = run_action((sys.executable, "-B", "-m", "embercade"), arguments,
+                            environment={**self.env, "PYTHONPATH": str(project / "src"), "PATH": "/usr/bin:/bin"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.paths.batocera_conf.exists())
+        self.assertTrue(self.available("canary"))
+        target = self.install("canary")
+        self.assertEqual(read_state(self.config, self.env).canary, str(target))
+        self.assertTrue(seed_canary_default(self.config, self.env))
+        systems = self.root / "systems.xml"
+        systems.write_text("<systemList><system><name>xbox360</name><path>/userdata/roms/xbox360</path>"
+                           "<extension>.iso</extension></system></systemList>")
+        defaults = project / "resources/defaults/batocera.conf"
+        self.assertEqual(_active_routes(games, systems, defaults, self.paths.batocera_conf),
+                         (("xbox360",), (), ("xenia-canary",)))
+        self.assertEqual(self.paths.batocera_conf.read_text().replace("xenia-canary", EDGE), defaults.read_text())
+        self.install("xenia")
+        self.assertFalse(seed_canary_default(self.config, self.env))
+        self.assertIn("xbox360.core=xenia-canary", self.paths.batocera_conf.read_text())
+
+    def test_all_providers_install_once_with_real_receipts_and_no_new_update_policy(self):
+        for page, key in PROVIDERS.items():
+            with self.subTest(key=key):
+                image, release = self.stage(page)
+                self.assertTrue(self.available(page))
+                pref = self.paths.config / "emulator-updates" / (key + ".json")
+                pref.parent.mkdir(parents=True, exist_ok=True)
+                pref.write_text('{"mode":"manual"}')
+                target = self.install(page, image, release)
+                self.assertEqual(target.read_bytes(), image.read_bytes())
+                self.assertFalse(os.access(image, os.X_OK))
+                self.assertTrue(files.managed(self.paths, key, target))
+                self.assertFalse(self.available(page))
+                self.assertEqual(updates.installed_version(self.paths, key, target), release.tag)
+                item = updates.Emulator(self.paths, tomllib.loads(self.config.read_text()), key)
+                self.assertTrue(item.current)
+                self.assertEqual(item.mode, "manual")
+                self.assertEqual(item.backup, "")
+                before = target.stat()
+                with self.assertRaises(SectionError):
+                    self.install(page, image, release)
+                self.assertEqual(target.stat(), before)
+        self.assertFalse(seed_canary_default(self.config, self.env))
+        self.assertFalse(self.paths.batocera_conf.exists())
+        self.assertIn('# unrelated\n[installer]\nlanguage="de"', self.config.read_text())
+        self.assertEqual(self.preflight.call_count, len(PROVIDERS))
+
+    def test_existing_batocera_conf_and_external_providers_are_never_replaced(self):
+        self.install("canary")
+        self.paths.config.mkdir(parents=True)
+        before = b"xbox360.emulator=xenia-edge\nxbox360.game.41.core=xenia-canary\n"
+        self.paths.batocera_conf.write_bytes(before)
+        self.assertFalse(seed_canary_default(self.config, self.env))
+        self.assertEqual(self.paths.batocera_conf.read_bytes(), before)
+        for prefix in ('[executables]\nxenia-edge="/missing"',
+                       '[emulators.xenia-edge]\nexecutable="/external.AppImage"',
+                       '[emulators.xenia-edge]\nprovider="native"'):
+            self.config.write_text(prefix)
+            self.assertFalse(self.available())
+            with self.assertRaises(SectionError):
+                self.install("xenia")
+            self.assertEqual(self.config.read_text(), prefix)
+        self.config.write_text("")
+        native = self.root / "xenia_edge"
+        native.write_bytes(b"keep")
+        native.chmod(0o700)
+        self.env["PATH"] = str(self.root)
+        self.assertFalse(self.available())
+        with self.assertRaises(SectionError):
+            self.install("xenia")
+        self.assertEqual(native.read_bytes(), b"keep")
+        self.assertFalse((self.paths.data / "providers/xenia").exists())
+
+    def test_changed_release_file_or_config_fails_before_publication(self):
+        original = self.config.read_text()
+        image, release = self.stage()
+        with self.assertRaises(SectionError):
+            self.install("canary", image, release)
+        image.write_bytes(image.read_bytes() + b"changed")
+        with self.assertRaises(SectionError):
+            self.install("xenia", image, release)
+        image, release = self.stage("shadps4")
+        image.with_suffix(".zip").unlink()
+        with self.assertRaises(SectionError):
+            self.install("shadps4", image, release)
+        self.config.write_text("# newer edit")
+        with self.assertRaises(SectionError):
+            install_download(self.config, original, "xenia", *self.stage(), self.env)
+        self.assertEqual(self.config.read_text(), "# newer edit")
+        self.assertFalse(self.paths.data.exists())
+
+    def test_conflicts_before_and_during_publication_are_preserved(self):
+        target = files.first_target(self.paths, EDGE)
+        target.parent.mkdir(parents=True)
+        legacy = target.with_name("Legacy.APPIMAGE")
+        legacy.write_bytes(b"older")
+        self.assertFalse(self.available())
+        with self.assertRaises(SectionError):
+            self.install("xenia")
+        self.assertEqual(legacy.read_bytes(), b"older")
+        legacy.unlink()
+        original_link = os.link
+
+        def race(*args, **kwargs):
+            target.write_bytes(b"concurrent")
+            original_link(*args, **kwargs)
+
+        with patch.object(files.os, "link", race), self.assertRaises(SectionError):
+            self.install("xenia")
+        self.assertEqual(target.read_bytes(), b"concurrent")
+        self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_busy_or_failed_second_install_keeps_first_and_can_be_retried(self):
+        first = self.install("xenia")
+        inode = first.stat().st_ino
+        image, release = self.stage("canary")
+        with profile_session(self.paths, EDGE, editing=True), self.assertRaises(SectionError):
+            self.install("canary", image, release)
+        with patch.object(SetupDraft, "commit", side_effect=SetupError("stale")), self.assertRaises(SectionError):
+            self.install("canary", image, release)
+        self.assertFalse((self.paths.state / "emulator-updates/xenia-canary.json").exists())
+        self.assertTrue(self.available("canary"))
+        self.assertFalse(self.available("xenia"))
+        self.assertEqual(first.stat().st_ino, inode)
+        self.assertEqual(self.install("canary", image, release).read_bytes(), image.read_bytes())
+        self.assertEqual(len(list((self.paths.data / "providers").rglob("*.AppImage"))), 2)
+
+    def test_config_conflict_preserves_later_file_edit_and_previous_receipt(self):
+        target = files.first_target(self.paths, EDGE)
+        receipt = self.paths.state / "emulator-updates/xenia-edge.json"
+        previous = {"last": 123}
+        updates._save(receipt, previous)
+        original = self.config.read_text()
+
+        def concurrent_edit(*_):
+            target.unlink()
+            target.write_bytes(b"later edit")
+            raise SetupError("changed")
+
+        with patch.object(SetupDraft, "commit", concurrent_edit), self.assertRaises(SectionError):
+            self.install("xenia")
+        self.assertEqual(target.read_bytes(), b"later edit")
+        self.assertEqual(updates._read(receipt), previous)
+        self.assertEqual(self.config.read_text(), original)
+
+    def test_receipt_write_interrupted_after_publication_can_be_retried(self):
+        receipt = self.paths.state / "emulator-updates/xenia-edge.json"
+        save = updates._save
+
+        def interrupted(path, data):
+            save(path, data)
+            raise OSError("directory sync failed")
+
+        with patch.object(updates, "_save", side_effect=interrupted), self.assertRaises(SectionError):
+            self.install("xenia")
+        self.assertFalse(receipt.exists())
+        self.assertTrue(self.available())
+        self.assertTrue(self.install("xenia").is_file())
+
+    def test_missing_system_tools_or_libraries_have_a_specific_action(self):
+        available = {"readelf", "ldconfig"}
+        with patch.object(files.shutil, "which", side_effect=lambda name, **_: name in available):
+            with self.assertRaisesRegex(SectionError, "system tools and libraries"):
+                require_download_tools()
+            available.add("7zz")
+            require_download_tools()
+            available.remove("readelf")
+            with self.assertRaisesRegex(SectionError, "system tools and libraries"):
+                require_download_tools()
+        self.preflight.side_effect = files.MissingDependency("library missing")
+        with self.assertRaisesRegex(SectionError, "system tools and libraries"):
+            self.install("xenia")
+        self.assertTrue(self.available())
+
+    def test_failed_checks_leave_no_executable_or_writes_outside_the_profile(self):
+        self.preflight.side_effect = files.InstallError("required library missing")
+        with self.assertRaises(SectionError):
+            self.install("xenia")
+        target = files.first_target(self.paths, EDGE)
+        self.assertEqual(list(target.parent.iterdir()), [])
+        target.parent.rmdir()
+        target.parent.symlink_to(self.root)
+        self.assertFalse(self.available())
+        with self.assertRaises(SectionError):
+            self.install("xenia")
+        self.assertFalse(target.exists())
+        target.parent.unlink()
+        self.env["EMBERCADE_ROMS_ROOT"] = str(self.paths.data)
+        self.assertFalse(self.available())
+        with self.assertRaises(SectionError):
+            self.install("xenia")
+        self.assertFalse(target.exists())

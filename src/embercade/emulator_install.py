@@ -1,4 +1,4 @@
-"""Transactional replacement of an existing Embercade-managed emulator.
+"""Install and transactionally replace Embercade-managed emulators.
 
 The configured filename never changes. A journal is durable before staging.
 After an interruption the digest at the active name identifies which side of
@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -38,6 +39,10 @@ class Busy(InstallError):
     """A game, settings window or another update has the profile open."""
 
 
+class MissingDependency(InstallError):
+    """The host cannot inspect or run the emulator yet."""
+
+
 _KEYS = ("xenia-edge", "xenia-canary", "shadps4")
 _HASH = re.compile(r"[a-f0-9]{64}")
 _PREVIOUS = "previous.AppImage"
@@ -45,6 +50,12 @@ _RECEIPT = "previous.json"
 _PENDING = "pending.json"
 _DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
 _TOOLS = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
+
+
+def inspection_available() -> bool:
+    """Use the same tool paths as AppImage inspection and the host ELF probe."""
+    return (any(shutil.which(name) for name in imports.APPIMAGE_READERS)
+            and all(shutil.which(name, path=_TOOLS["PATH"]) for name in ("readelf", "ldconfig")))
 
 
 def _check_path(path: Path) -> None:
@@ -214,7 +225,7 @@ def _check_payload(image, key):
             raise InstallError("Cannot inspect direct emulator dependencies")
     for name in sorted(set(required) - _host_libraries(required)):
         if not _bundled(image, size, name):
-            raise InstallError("Missing a required emulator library")
+            raise MissingDependency("Missing a required emulator library")
 
 
 def _stage(folder, name, source, key, digest):
@@ -304,12 +315,11 @@ def backup_digest(paths: EmbercadePaths, key: str) -> str:
 
 
 @contextmanager
-def _transaction(paths, key, target):
+def _session(paths, key, target, *, create=False, environment=None):
     try:
         backup = _storage(paths, key)
-        if not managed(paths, key, target):
-            raise InstallError("No unique managed emulator at this path")
-        paths.validate_application_boundary(os.environ, targets=(target, backup))
+        paths.validate_application_boundary(os.environ if environment is None else environment,
+                                            targets=(target, backup))
         if any(root.status.startswith("OVERLAPS") for root in paths.validate_collection_roots()):
             raise InstallError("Update would overlap a game or BIOS folder")
         with ExitStack() as locks:
@@ -320,15 +330,77 @@ def _transaction(paths, key, target):
                 _check_path(lock)
                 if provider == session_key(key) or lock.is_dir():
                     locks.enter_context(profile_session(paths, provider, editing=True))
-            active = locks.enter_context(_directory(target.parent))
+            active = locks.enter_context(_directory(target.parent, create=create))
             fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            store = locks.enter_context(_directory(backup, create=True))
-            _finish(active, store, key, target.name)
-            yield active, store
+            yield active
     except (ProfileBusy, BlockingIOError) as error:
         raise Busy("An emulator session or update is active") from error
     except (OSError, ValueError, imports.ImportError, RecursionError, subprocess.TimeoutExpired) as error:
         raise InstallError("Could not verify or store the emulator update") from error
+
+
+@contextmanager
+def _transaction(paths, key, target):
+    if not managed(paths, key, target):
+        raise InstallError("No unique managed emulator at this path")
+    with _session(paths, key, target) as active, _directory(_storage(paths, key), create=True) as store:
+        _finish(active, store, key, target.name)
+        yield active, store
+
+
+def first_target(paths, key):
+    """Canonical importer location. Offer no download over a legacy or ambiguous copy."""
+    directory, name, *_ = imports.KNOWN_APPIMAGES[key]
+    target = paths.data / "providers" / directory / name
+    try:
+        with _directory(target.parent) as active:
+            if any(s.casefold().endswith(".appimage") for s in os.listdir(active)):
+                raise InstallError("An emulator is already stored here")
+    except FileNotFoundError:
+        pass
+    return target
+
+
+@contextmanager
+def first_install(paths, key, source, digest, environment):
+    """Hold the update/session locks through publication and the settings commit.
+
+    Unlike an update, a first install must never overwrite *any* existing file.
+    Roll back only our own unchanged copy if the config commit loses a race.
+    """
+    target = first_target(paths, key)
+    with _session(paths, key, target, create=True, environment=environment) as active:
+        staging = ".install-" + uuid.uuid4().hex
+        try:
+            with _directory(source.parent) as folder, _open(folder, source.name) as image:
+                stamp = _stage(active, staging, image, key, digest)
+            with _open(active, staging) as staged:
+                _check_payload(staged, key)
+            if (not os.path.samestat(os.fstat(active), target.parent.lstat())
+                    or _stamp_at(active, staging) != stamp
+                    or not os.access(staging, os.X_OK, dir_fd=active)):
+                raise InstallError("Emulator changed or cannot be executed")
+            first_target(paths, key)
+            os.link(staging, target.name, src_dir_fd=active, dst_dir_fd=active, follow_symlinks=False)
+        finally:
+            _discard(active, staging)
+        published = _stamp_at(active, target.name)
+        # Linking changes ctime but must preserve file identity, size and mtime.
+        if published[:3] != stamp[:3] or published[4] != stamp[4]:
+            raise InstallError("Emulator changed during installation")
+        try:
+            os.fsync(active)
+            if not managed(paths, key, target):
+                raise InstallError("Ambiguous emulator installation")
+            yield target
+        except Exception:
+            try:
+                if _stamp_at(active, target.name) == published:
+                    _discard(active, target.name)
+                    os.fsync(active)
+            except FileNotFoundError:
+                pass
+            raise
 
 
 def _finish(active, store, key, name):

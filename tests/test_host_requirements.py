@@ -62,6 +62,23 @@ class HostRequirementTests(unittest.TestCase):
         plan = create_bootstrap_plan(assessment, Mock(available=lambda _: True))
         self.assertEqual(plan.packages, ("vulkan-tools",))
 
+    def test_optional_appimage_reader_accepts_existing_tools_before_offering_an_install(self):
+        from embercade.host_requirements import _probe_requirement
+        reader = next(r for r in HOST_REQUIREMENTS if r.key == "appimage-reader")
+        self.assertFalse(reader.required)
+        for candidate in ("unsquashfs", "7z", "7zz", "7za", None):
+            with self.subTest(candidate=candidate), TemporaryDirectory() as directory:
+                if candidate:
+                    tool = Path(directory) / candidate
+                    tool.touch(mode=0o700)
+                status = _probe_requirement(reader, Mock(), {"PATH": directory})
+                assessment = HostAssessment(DistroInfo("arch", "Arch", ()), (status,), (), ())
+                adapter = Mock(available=lambda _: True)
+                plan = create_bootstrap_plan(assessment, adapter)
+                self.assertEqual(status.installed, bool(candidate))
+                self.assertEqual(plan.packages, () if candidate else ("squashfs-tools",))
+                adapter.install.assert_not_called()
+
     def test_missing_elf_inspector_is_offered_for_real_core_runtime_checks(self):
         from embercade.host_requirements import _probe_requirement
         requirement = next(r for r in HOST_REQUIREMENTS if r.key == "binutils")

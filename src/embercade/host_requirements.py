@@ -154,6 +154,10 @@ HOST_REQUIREMENTS: tuple[HostRequirement, ...] = (
         reason="host bridge and command runtime",
     ),
     HostRequirement(
+        "appimage-reader", "AppImage inspection", "squashfs-tools", probe="appimage-reader",
+        required=False, reason="inspect downloaded and local emulator AppImages without starting them",
+    ),
+    HostRequirement(
         "binutils", "ELF inspection", "binutils", executable="readelf",
         reason="actual frontend/core ABI and dependency checks",
     ),
@@ -305,6 +309,11 @@ def _probe_requirement(
             candidate is not None,
             candidate or f"'{requirement.executable}' is unavailable on PATH",
         )
+    if requirement.probe == "appimage-reader":
+        for name in managed_imports.APPIMAGE_READERS:
+            if reader := shutil.which(name, path=environment.get("PATH")):
+                return RequirementStatus(requirement, True, reader)
+        return RequirementStatus(requirement, False, "unsquashfs or 7z is unavailable")
     if requirement.probe == "libretro-shaders":
         from embercade.shaders import find_host_shader_root, dependency_graph, ShaderResourceError
 

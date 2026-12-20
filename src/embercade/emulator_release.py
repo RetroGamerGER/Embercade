@@ -331,7 +331,7 @@ def _transfer(release, output, offset, progress, interrupted):
         output.seek(offset)
         while offset < size:
             _check(interrupted)
-            progress(offset * 100 // size)
+            progress(offset)
             chunk = _read(response, min(_CHUNK, size - offset))
             if not chunk:
                 raise NetworkError("Incomplete emulator download")
@@ -342,10 +342,14 @@ def _transfer(release, output, offset, progress, interrupted):
 
 
 def download(release: Release, folder: Path, progress: Callable[[int], None],
-             interrupted: Callable[[], bool]) -> Path:
-    """Stage an identified AppImage. A pause preserves only digest-bound data."""
+             interrupted: Callable[[], bool], *, byte_progress: bool = False) -> Path:
+    """Stage an identified AppImage, reporting percent or exact asset bytes."""
     if release.key not in PROJECTS:
         raise ValueError("No updater for this emulator")
+
+    def report(offset: int) -> None:
+        progress(offset if byte_progress else offset * 100 // release.size)
+
     _check(interrupted)
     verify_current(release)
     _check(interrupted)
@@ -360,7 +364,7 @@ def download(release: Release, folder: Path, progress: Callable[[int], None],
         os.fchmod(fd, 0o600)
         _space(folder, max(0, release.size - offset))
         try:
-            _transfer(release, output, offset, progress, interrupted)
+            _transfer(release, output, offset, report, interrupted)
             output.flush()
             output.seek(0)
             if hashlib.file_digest(output, "sha256").hexdigest() != release.digest:
@@ -390,5 +394,5 @@ def download(release: Release, folder: Path, progress: Callable[[int], None],
     except ValueError:
         candidate.unlink(missing_ok=True)
         raise
-    progress(100)
+    report(release.size)
     return candidate
