@@ -115,7 +115,7 @@ See [SCREENSCRAPER_PRODUCTION_FIX.md](SCREENSCRAPER_PRODUCTION_FIX.md).
 ./scripts/appimage-build              # offline packaging of that Stage
 ```
 
-The default output is `dist/Embercade-1.0.8-x86_64.AppImage` with accompanying
+The default output is `dist/Embercade-1.0.9-x86_64.AppImage` with accompanying
 `.manifest.json` and `.AppImage.sha256` files. The locked official appimagetool release asset is 1.9.1
 (its internal banner calls itself a continuous build), source `8c8c91f…`, SHA-256
 `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`.
@@ -146,7 +146,7 @@ whole files. The classic Stage cannot be a packaging destination or output targe
 
 Before replacing the output image, the builder runs the extracted `AppRun`
 with `--version` and `emulator-settings --list` in an empty, offline Bubblewrap
-profile. It also checks the packaged Xenia Edge and shadPS4 launch paths for
+profile. It also checks the packaged Xenia Edge, Xenia Canary and shadPS4 launch paths for
 games and settings. A local stand-in for `systemd-run` starts the packaged
 helper without the launcher's Python search path. A test program verifies the
 arguments and exit status without starting a game, emulator or user service.
@@ -154,9 +154,9 @@ arguments and exit status without starting a game, emulator or user service.
 To check a local build, use the same source revision you built it from.
 
 ```sh
-/path/to/Embercade-1.0.8-x86_64.AppImage --appimage-extract
+/path/to/Embercade-1.0.9-x86_64.AppImage --appimage-extract
 ./scripts/appimage-build --audit-appdir /path/to/squashfs-root
-/path/to/Embercade-1.0.8-x86_64.AppImage doctor
+/path/to/Embercade-1.0.9-x86_64.AppImage doctor
 ```
 
 Runtime source/notices are indexed under `packaging/appimage/licenses` and copied
@@ -172,8 +172,8 @@ Close Steam completely. Use the actual path of the copy you intend to keep.
 Preview the changes with the first command before applying them with the second.
 
 ```sh
-/path/to/Embercade-1.0.8-x86_64.AppImage steam --dry-run --replace-existing
-/path/to/Embercade-1.0.8-x86_64.AppImage steam --yes --replace-existing
+/path/to/Embercade-1.0.9-x86_64.AppImage steam --dry-run --replace-existing
+/path/to/Embercade-1.0.9-x86_64.AppImage steam --yes --replace-existing
 ```
 
 `--replace-existing` explicitly switches the one Embercade shortcut from classic
@@ -192,7 +192,7 @@ For an older or portable file, follow the [manual upgrade steps](GETTING_STARTED
 Use the wizard to replace a managed copy manually so the installation record
 stays in sync. Classic installations use their [own installer](ADVANCED_USAGE.md#updates-and-removal).
 
-New builds use the full package version (for example, `1.0.8`) in the default
+New builds use the full package version (for example, `1.0.9`) in the default
 filename, `--version`, `X-AppImage-Version` and the manifest's `package_version`.
 The original [v1.0.2 download](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.2)
 still reports `0.1.dev0` as its package version. Its `BUILD_INFO.json` records

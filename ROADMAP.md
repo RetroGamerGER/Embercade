@@ -21,15 +21,16 @@ Update existing Xenia Edge and shadPS4 AppImages directly from GitHub.
 Keep a verified previous copy, independent update preferences and a local
 file option. See [Emulator Updates](docs/GETTING_STARTED.md#updating-emulators).
 
-## 1.0.9 — planned Xbox 360 choice
+## 1.0.9 — Xbox 360 choice and backups
 
-Evaluate Xenia Canary as a separate provider and allow a per-game choice.
-The 1.0.8 Xbox 360 launcher continues to use Xenia Edge.
+Use Xenia Edge or Canary per game with shared Xbox 360 profiles and saves.
+Manage each emulator independently and recover player data from
+[Backups](docs/GETTING_STARTED.md#backups).
 
 ## 1.1.0 — planned distribution support
 
 Debian, Ubuntu, Linux Mint and Fedora are targets for installation and update
-testing. The package installer in 1.0.8 still targets Arch-based systems with
+testing. The package installer in 1.0.9 still targets Arch-based systems with
 Pacman. New targets need verified package sources, a compatible runtime and
 desktop and controller tests before support can be advertised.
 

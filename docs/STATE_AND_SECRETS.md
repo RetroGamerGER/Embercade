@@ -67,11 +67,25 @@ no-op installation does not trigger migration. No actual credentials are
 included in fixtures or documentation. Old filesystem snapshots/backups made
 before migration are not silently rewritten or destroyed.
 
-Secrets are excluded from ordinary unencrypted user-data backups. A future
-backup tool may include config/data/state (including managed cores/providers)
-only after separating `config/secrets`; secret export/restore requires a
-separate explicit encrypted workflow. External ROM/BIOS roots and Steam's own
-profile require their own backup plans. Normal update, reinstall and uninstall
+The [backup page](GETTING_STARTED.md#backups) stores private, unencrypted
+ZIP files under `data/backups` or a selected drive. Every file in `data/saves`
+is considered player data. That can include profile identifiers, game content
+and large disk images. Keep unrelated and sensitive files outside that tree.
+Settings are limited to selected emulator folders and file types. Files with
+recognized credential markers are omitted. Account lines in `batocera.conf`
+stay local during backup and restore. Embercade's secret store, updater
+state, provider programs, external ROM and BIOS folders and Steam profiles
+are outside this scope. Use separate protection for those files.
+
+Restore checks the file hash, ZIP contents and logical member paths. These
+checks detect damage and do not authenticate an untrusted archive. Only
+matching files are replaced after staging and a safety copy. A restore can
+be undone by selecting that copy. Files added later are retained. The host
+keeps separate retention groups per installation, selection and reason.
+Backups stored in the default data directory are also subject to purge.
+Copy them to a separate trusted location first.
+
+External ROM/BIOS roots and Steam's own profile require their own backup plans. Normal update, reinstall and uninstall
 preserve all four Embercade XDG roots; **only** `uninstall --purge --yes` removes
 the exact owned roots after path/symlink/external-source checks. Purge is not a
 backup or a credential-rotation mechanism.

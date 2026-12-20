@@ -62,6 +62,8 @@ The English/German setup wizard helps you configure game and BIOS folders, contr
 
 Open **Embercade Settings → System Check** to find missing emulators, cores, libraries and system files. Start with systems in your library, show only issues or include all supported systems. Select a result for the expected file and suggested next step. If a game fails to start, open the check from the error message to include that game's settings. [How to use System Check](docs/GETTING_STARTED.md#system-check)
 
+**Version 1.0.9** adds [Xenia Canary and per-game selection](docs/GETTING_STARTED.md#choosing-an-xbox-360-emulator). Hold **A** on an Xbox 360 game to choose Edge or Canary. They share your existing profiles and saves. Open **Embercade Settings → [Backups](docs/GETTING_STARTED.md#backups)** to protect or recover saves and emulator settings.
+
 **Version 1.0.8** adds [Emulator Updates](docs/GETTING_STARTED.md#updating-emulators) for your managed Xenia Edge and shadPS4 AppImages. Open **Embercade Settings → Software Updates → Emulator Updates**. Set a different update mode for each emulator, install when you quit or return to the previous version with your controller.
 
 **Version 1.0.7** adds [Change Setup](docs/GETTING_STARTED.md#change-one-setting), **Recent Launch Errors** and **System Information** to Embercade Settings. Use your controller to change a folder or exit shortcut and return to the library. You can also check an affected system directly from its last error.
@@ -118,11 +120,11 @@ The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Hand
 
 The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
 
-Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.8. Substitute the exact filename you downloaded.
+Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.9. Substitute the exact filename you downloaded.
 
 ```sh
-chmod +x Embercade-1.0.8-x86_64.AppImage
-./Embercade-1.0.8-x86_64.AppImage
+chmod +x Embercade-1.0.9-x86_64.AppImage
+./Embercade-1.0.9-x86_64.AppImage
 ```
 
 See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.

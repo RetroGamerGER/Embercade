@@ -1,5 +1,32 @@
 # Embercade Project State
 
+## Shared Xbox 360 data and recovery in 1.0.9
+
+Native frontend patch 0023 and launcher patch 0046 use the same Xbox 360
+choice. The game key encodes the UTF-8 bytes of its path relative to the
+Xbox 360 root as hex. The game choice takes precedence over the system
+selection. Edge remains the initial default. Clearing an exception restores
+inheritance. A missing provider prompts for setup. It never silently runs
+another program. System Check resolves the game choice as well. The native
+settings writer stages changes beside the real configuration file and
+checks the write before replacing it, preserving the compatibility link.
+
+Both Linux Xenia AppImages use `saves/xbox360` and one exclusive session lock.
+A new configuration can inherit valid signed-in player IDs from the other
+build. The separate `Xenia` and `XeniaCanary` settings directories and
+program caches do not split player data. Multiple legacy content directories
+with user data need manual review. The first switch protects existing data
+through the host, including when a custom backup drive is outside the game
+mounts. Each managed program has its own update channel and rollback file.
+The [backup page](GETTING_STARTED.md#backups) restores data independently.
+
+Isolated testing used a fresh Xbox 360 profile, both native builds and one
+game. Canary read game settings saved in Edge after backup and restore.
+This does not establish save compatibility across all games and releases.
+Distribution detection is separate from the Arch package plan. The set of
+supported package managers and the system readiness classifications remain
+unchanged.
+
 ## Managed emulator updates in 1.0.8
 
 The owner now permits direct GitHub updates for already configured,
@@ -10,7 +37,7 @@ Native patch 0022 uses the existing session socket and controller menu.
 Downloads and file switches stay on the desktop side. Each emulator has a
 separate policy and a single previous file. A local replacement requires
 confirmation. See [external emulator updates](SOFTWARE_UPDATES.md#external-emulator-updates).
-Xenia Canary has a metadata selector only. Xbox 360 still uses Edge.
+In 1.0.8, Canary had a metadata selector only and Xbox 360 used Edge.
 Existing gameplay and distribution support classifications are unchanged.
 
 ## Controller settings and diagnostics in 1.0.7

@@ -33,16 +33,16 @@ session. For a persistent SDL mapping, use **Configuration → HID/SDL**.
 
 ## Verify a download
 
-For the first installation of 1.0.8, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
+For the first installation of 1.0.9, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
 The following checksum is also available for checking a download for corruption.
 
 Download the AppImage and its matching `.AppImage.sha256` file from the
 [same release](https://github.com/RetroGamerGER/Embercade/releases/latest).
 Keep both original filenames. In the download folder, run the command below
-using your checksum filename. This example uses version 1.0.8.
+using your checksum filename. This example uses version 1.0.9.
 
 ```sh
-sha256sum -c Embercade-1.0.8-x86_64.AppImage.sha256
+sha256sum -c Embercade-1.0.9-x86_64.AppImage.sha256
 ```
 
 Wait for `OK` before launching the AppImage. If verification fails, check
@@ -121,8 +121,11 @@ describes those steps and their limits.
   general BIOS folder is not automatically used as a PSP/Xbox source.
 - For Xemu, supply your flash/MCPX and HDD files. A pre-existing EEPROM is not
   required; Xemu can initialize Embercade's isolated copy.
-- Xenia Edge and shadPS4 use your own AppImages through the known-provider
-  importer. They are not bundled or downloaded by Embercade.
+- Xenia Edge, Xenia Canary and shadPS4 start with your own AppImages.
+  [Emulator Updates](GETTING_STARTED.md#updating-emulators) can then update
+  each managed copy independently. Edge and Canary share the Xbox 360
+  content folder. [Backups](GETTING_STARTED.md#backups) covers this folder
+  and selected settings for both programs.
 - Enter an optional personal ScreenScraper account in the frontend Accounts
   menu. Installation and game launch do not require an account or developer file.
 - Close Steam fully before registering or retargeting its shortcut. See

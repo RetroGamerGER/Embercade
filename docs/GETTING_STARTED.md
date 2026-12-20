@@ -32,7 +32,7 @@ You provide your own legally obtained games, BIOS/firmware files and compatible 
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.8, the filename is `Embercade-1.0.8-x86_64.AppImage`.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.9, the filename is `Embercade-1.0.9-x86_64.AppImage`.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -350,7 +350,7 @@ Open **Embercade Settings → Change Setup**. Choose a setting and confirm. Embe
 | Exit combination | **Controller and Hotkeys**. Choose a combination and try **Test Exit Combination** before saving. |
 | A program that is already installed | **Emulator Programs**. Choose **Automatic** to clear a manual selection. |
 | Missing host software | **Install Missing Software**. Review the proposed packages before confirming. |
-| A user-supplied Xenia Edge or shadPS4 AppImage | Its own emulator entry. Confirm a replacement to keep the previous managed version as a backup. |
+| A user-supplied Xenia Edge, Xenia Canary or shadPS4 AppImage | Its own emulator entry. Confirm a replacement to keep the previous managed version as a backup. |
 | BIOS only, RetroArch cores, PSP assets, PS3 firmware or Xbox files and EEPROM | **System Files and Cores** |
 
 Use **↑/↓** to move, **A** to select and **B** to go back. In the controller file chooser, open a folder with **A**, go up one level with **←**, select with **X** and show or hide hidden files with **Y**. If an external games drive is missing at startup, reconnect it and save the current folder choices or select a different location.
@@ -378,9 +378,9 @@ Use **Check This Item Again** after a fix, or **Check List Again** to repeat the
 
 If a game fails to launch, choose **System Check** in the message to inspect the selected game, including its launch file and individual emulator or core settings. This result is separate from the rest of the system.
 
-From 1.0.7 onward, **Embercade Settings → Recent Launch Errors** shows the last failed launch for each system, newest first. Select an entry for its time, possible cause and suggestions. **Check System** runs a new check without starting a game. **Delete Entry** and **Clear History** both ask for confirmation. The local history contains a system ID, a time and a reason code. It omits filenames, paths and log output. A later successful launch leaves the record available until you delete it or a new error replaces it.
+From 1.0.7 onward, **Embercade Settings → Recent Launch Errors** shows the last failed launch for each system, newest first. Select an entry for its time, possible cause and suggestions. **Check System** runs a new check without starting a game. **Delete Entry** and **Clear History** both ask for confirmation. The local history contains a system ID, a time and a reason code that can identify the selected Xbox 360 emulator. It omits filenames, paths and log output. A later successful launch leaves the record available until you delete it or a new error replaces it.
 
-**Embercade Settings → System Information** shows Embercade, Linux and Python versions where available, the desktop session, Gamescope, graphics devices and drivers, controller access and the update launcher. Use **Refresh** after reconnecting a device. Optional Vulkan and OpenGL tools can be unavailable. An unverified graphics check alone does not establish that a game will fail. For configured Xenia Edge and shadPS4 AppImages, System Check also tests the Embercade helper in the desktop user service without starting an emulator.
+**Embercade Settings → System Information** shows Embercade, Linux and Python versions where available, the desktop session, Gamescope, graphics devices and drivers, controller access and the update launcher. Use **Refresh** after reconnecting a device. Optional Vulkan and OpenGL tools can be unavailable. An unverified graphics check alone does not establish that a game will fail. For configured Xenia Edge, Xenia Canary and shadPS4 AppImages, System Check also tests the Embercade helper in the desktop user service without starting an emulator.
 
 From 1.0.5 onward, System Check also flags damaged frontend settings and conflicting PS3 save folders. If saving is disabled, close Embercade and back up your settings file before repairing it. Keep both PS3 folders until you have checked which one contains your saves. [More on the 1.0.5 changes](RELEASE_1_0_5.md)
 
@@ -394,15 +394,36 @@ Use **Check now** to look for a release and **View changes** to see its notes. Y
 
 After a successful update, **Restore previous version** lets you return to the last installed AppImage. Embercade also attempts to restore that copy if a new version fails before the frontend is ready.
 
+## Choosing an Xbox 360 emulator
+
+1. Import a trusted Linux x86-64 Xenia Canary AppImage in setup or later under **Embercade Settings → Change Setup**. You can keep Edge installed. Each has its own update mode and previous version.
+2. Open **Embercade Settings → Xbox 360 Emulator** to choose the default. Existing installations keep Edge unless you change it. If you only import Canary, select it here.
+3. For an exception, highlight the Xbox 360 game, hold **A** and choose **Choose Emulator**. Select **Xenia Edge** or **Xenia Canary**. Choose **System Default** to undo the exception. Moving or renaming the game within the Xbox 360 folder changes its selection key.
+4. Start the game normally. After a launch failure you can choose the other emulator for that game. When a verified previous program is available, you can also restore it after confirmation.
+
+Both programs use the existing `saves/xbox360` folder, including the same local player profiles. The first time you use the other emulator, Embercade protects existing data before opening it. It carries over valid signed-in profile IDs when creating a new configuration. Graphics settings and caches remain independent. You can only use one Xbox 360 session at a time. If you have multiple profiles, check that you selected the same player in each emulator. Individual games and emulator builds can differ in save compatibility.
+
+If Embercade finds an additional profile with saves in a legacy `content` folder, keep both folders and check their contents before switching. Embercade will not merge or delete conflicting progress automatically.
+
+## Backups
+
+Open **Embercade Settings → Backups**. Use the D-pad to move, **A** to confirm and **B** to return. Close games and emulator settings first.
+
+- **Create backup** offers **Saves and settings**, **Saved games** and **Emulator settings**. The first two include files in Embercade's saves folder. Settings include Xbox 360 game choices and eligible emulator configuration files. Separate ROM, BIOS and firmware folders, emulator programs and Embercade account files are outside this selection.
+- **Restore backup** lists the newest copies first with the date, contents, reason and size. Check the selection and confirm. Embercade verifies the archive, saves the current eligible files and replaces only matching files. Additional files stay in place. To go back, select the copy marked **Before restore**. Only restore trusted archives.
+- **Backup options** lets you keep 3, 5 (default) or 10 copies per type and reason, change the destination, or turn off automatic backups before emulator updates. The first Xbox 360 switch and the safety copy before restore remain protected.
+
+The default location is `~/.local/share/embercade/backups` with standard Linux paths. A custom destination uses an **Embercade Backups** subfolder. Choose a trusted drive with private file permissions and enough free space. ZIP files are unencrypted and use roughly the original file sizes. A different destination leaves old copies where they were. Select that drive again to see them. Reconnect a missing drive or change the location if a required backup blocks an update or a switch.
+
 ## Updating emulators
 
 Open **Embercade Settings → Software Updates → Emulator Updates**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
 
-1. Choose **Xenia Edge** or **shadPS4**. Start with **Choose local file** if you have yet to import your copy. Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
+1. Choose **Xenia Edge**, **Xenia Canary** or **shadPS4**. Start with **Choose local file** if you have yet to import your copy. Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
 2. Select **Check now** or **Check all emulators**. Open **View changes** to see release notes. An unknown installed version needs manual review. Check the version and source before continuing.
 3. Choose **Download update**. You can pause, resume or cancel. **Download all updates** leaves skipped versions and installations needing review alone.
 4. Choose **Install and reopen library** or **Install on exit**. For the latter, select **Quit Embercade** when finished. No Steam restart is needed. A running game or open emulator settings can postpone a switch.
-5. If a new build causes problems, choose **Restore previous version**. Confirm to reopen your library with the previous program. This skips the returned build. A program backup cannot undo changes an emulator makes to its settings or saves. Back up important saves before accepting a migration inside the emulator.
+5. If a new build causes problems, choose **Restore previous version**. Confirm to reopen your library with the previous program. This skips the returned build. A program backup cannot undo changes an emulator makes to its settings or saves. Use [Backups](#backups) to recover saved data separately. By default Embercade protects the affected system before it replaces a managed emulator.
 
 **Update mode** can be changed at any time for each emulator. **Notify me only** checks daily and asks before downloading. **Download automatically** lets you choose when to install. **Install automatically on exit** downloads eligible builds in the background and activates them on a normal exit. **Manual** checks only when asked. Embercade's own update policy is separate.
 
@@ -420,7 +441,7 @@ To update manually, follow these steps.
 
 1. Close Embercade completely.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
-3. [Verify the 1.0.8 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+3. [Verify the 1.0.9 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
 4. Open the **new download** with the [setup wizard](#optional-using-the-terminal) using the `wizard` argument. To keep the current layout, choose **Update local AppImage** on the welcome page (1.0.5 or later). **Check existing setup** runs checks only. The full setup also offers **Keep a stable local AppImage copy** under **Desktop integration**.
 5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Embercade Settings → Software Updates**.
 
@@ -464,23 +485,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.8. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.9. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.8-x86_64.AppImage
-./Embercade-1.0.8-x86_64.AppImage
+chmod +x Embercade-1.0.9-x86_64.AppImage
+./Embercade-1.0.9-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.8-x86_64.AppImage wizard
+./Embercade-1.0.9-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.8-x86_64.AppImage doctor
+./Embercade-1.0.9-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).
