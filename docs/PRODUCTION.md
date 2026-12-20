@@ -212,9 +212,10 @@ Gamescope continues to require an unoccupied external-overlay plane. See
 The 1.0 PS4 route extends the existing AppImage backend used by Xenia; it is
 not a second installer/provider framework. `embercade setup --shadps4-from`
 accepts a user-selected file or folder containing one distinct shadPS4 build.
-The graphical wizard has its own optional PlayStation 4 step, validates the
-source before import, retains Back/Forward selections and shows the existing
-selection on later visits. Skipping it never blocks ordinary setup.
+The graphical wizard offers shadPS4 on the optional Install emulators page.
+It accepts a trusted local Linux AppImage, the official SDL ZIP or an explicit
+[GitHub download](SOFTWARE_UPDATES.md#external-emulator-updates). It retains
+selections on back navigation. Skipping this page leaves existing files intact.
 
 Recognition checks bounded ELF64/x86-64/type-2 AppImage/SquashFS metadata and
 `usr/share/applications/net.shadps4.shadPS4.desktop`: Name `shadPS4`, Exec
@@ -225,8 +226,8 @@ overwriting. The source is never executed by inspection or modified by import.
 The executable managed copy is
 `$XDG_DATA_HOME/embercade/providers/shadps4/shadps4.AppImage`.
 `[emulators.shadps4]` selects that copy with `provider = "appimage"`; PATH and
-native/unknown shadPS4 providers are rejected. No downloads or provider links
-are offered, and the binary is never part of the production payload.
+native/unknown shadPS4 providers are rejected. The binary stays outside the production
+payload, including when the user requests installation from GitHub.
 
 Doctor differentiates managed/external, missing, invalid, unverified,
 ambiguous/unselected and runtime-dependency-missing states. It reads the
@@ -845,11 +846,11 @@ and no package-manager mutation. Packages installed through the optional
 bootstrap remain owned by pacman and are never removed by Embercade uninstall
 or purge.
 
-Xenia Edge remains user-supplied. Setup checks a configured provider first and
+For Xenia Edge, setup checks a configured provider first and
 then `$XDG_DATA_HOME/embercade/providers/xenia/`; an explicit absolute AppImage
 path remains supported. Optional import creates a validated, executable copy
-inside the managed provider directory. Embercade never downloads it or changes
-the external source.
+inside the managed provider directory. The optional GitHub download
+and the existing manual import keep external files unchanged.
 
 An unconfigured start in a graphical desktop opens the wizard; a headless
 start exits with a concise `embercade setup` hint. An invalid existing TOML
@@ -931,7 +932,7 @@ trees are not claimed byte-identical after gameplay.
 
 The current installer is functional private infrastructure, not a stable
 public installer claim. Private AppImage packaging is implemented as described
-above; Embercade does not install into `/usr` or download providers. Its only automated package-manager path is
+above. Optional provider downloads stay in per-user storage. The only automated package-manager path is
 the separate, confirmed Arch/CachyOS/Garuda bootstrap described above.
 Branding resources, desktop icon, native splash and optional native Steam
 shortcut/artwork registration are integrated. Flatpak Steam host-launcher access

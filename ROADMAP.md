@@ -27,10 +27,16 @@ Use Xenia Edge or Canary per game with shared Xbox 360 profiles and saves.
 Manage each emulator independently and recover player data from
 [Backups](docs/GETTING_STARTED.md#backups).
 
+## 1.0.10 — optional emulator installation
+
+Choose Xenia Edge, Xenia Canary and shadPS4 in the [setup wizard](docs/GETTING_STARTED.md#8-install-emulators-optional)
+or install a missing program later in Change Setup. Review GitHub versions
+and sizes before downloading. Local files and offline setup remain available.
+
 ## 1.1.0 — planned distribution support
 
 Debian, Ubuntu, Linux Mint and Fedora are targets for installation and update
-testing. The package installer in 1.0.9 still targets Arch-based systems with
+testing. The package installer in 1.0.10 still targets Arch-based systems with
 Pacman. New targets need verified package sources, a compatible runtime and
 desktop and controller tests before support can be advertised.
 

@@ -1,5 +1,24 @@
 # Embercade Project State
 
+## Optional GitHub installation in 1.0.10
+
+The owner approved first downloads of the three Linux AppImages already
+supported by Emulator Updates. This supersedes the earlier requirement to
+bring the first copy. There are no additional consoles or bundled providers.
+The [installer](GETTING_STARTED.md#8-install-emulators-optional) reuses the
+local host assessment for recommendations. The three existing Change Setup
+editors can also install missing programs. Neither opening a page nor
+skipping it starts a GitHub request.
+
+The preview fixes the exact GitHub releases, assets, sizes and hashes for
+confirmation. An interrupted download discards the temporary batch before
+activation. Each program then installs independently under the profile lock
+with a no-overwrite link, an update receipt and an atomic settings edit.
+Previously configured or ambiguous copies are protected. A fresh setup with
+only Canary initializes the Xbox 360 choice once if no user defaults exist.
+No change to the context menus, shared saves, compatibility evidence or
+supported distribution list.
+
 ## Shared Xbox 360 data and recovery in 1.0.9
 
 Native frontend patch 0023 and launcher patch 0046 use the same Xbox 360

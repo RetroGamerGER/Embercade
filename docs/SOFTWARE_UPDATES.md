@@ -16,12 +16,25 @@ Set each provider to manual to disable its background requests. A check sends
 no collection, game names, local paths or installed file hashes.
 [Controller instructions](GETTING_STARTED.md#updating-emulators)
 
+Version 1.0.10 also offers [first installation](GETTING_STARTED.md#8-install-emulators-optional)
+in the wizard and under **Embercade Settings → Change Setup**. Choose
+**Install selected emulators** in the wizard or **Download and install** for
+a missing emulator in its own setup page. Review the GitHub versions and sizes
+before confirming. The wizard rechecks the selected release and asset before
+downloading into a private temporary directory. It verifies the staged files
+again before installation and records the version against the installed
+AppImage's SHA-256. This lets **Emulator Updates** recognize the installed
+version after the temporary files are gone, including for shadPS4's ZIP.
+First installation never replaces an existing program or changes its update
+mode. You can also supply a trusted local file or skip this step.
+
 The emulator updater pins the repository, release and asset identities.
 It accepts the corresponding Linux Edge or Canary AppImage or the Linux SDL ZIP with a single
 `Shadps4-sdl.AppImage`. It checks GitHub's SHA-256, byte count, internal
 desktop identity, Linux x86-64 binary and direct library requirements.
-It rechecks the release and local files before installation. Internet access
-is required for that final online check. Local files rely on the user's own
+When replacing a managed copy with an update, Embercade rechecks the release
+and local files before installation. Internet access is required for that
+final online check. Local files rely on the user's own
 source verification. The GitHub digest checks file integrity. Embercade's
 Ed25519 release signature covers Embercade only.
 
@@ -33,8 +46,7 @@ from the active managed folder. The host checks for open profiles and
 library sessions, stages a verified executable in the destination directory
 and atomically switches the configured name. An interrupted switch is
 reconciled on the next launch. A rollback consumes the single backup.
-No emulator is bundled, installed for the first time from the network,
-or chosen as a replacement for another emulator.
+Embercade bundles no emulators. Updates stay with the selected emulator.
 
 Program rollback is independent of [data backups](GETTING_STARTED.md#backups).
 By default, the host snapshots the affected saves and eligible settings
@@ -46,7 +58,9 @@ Rolling a program back leaves the current player data in place.
 
 Use a trusted copy of the following SHA-256 fingerprint for the stable Ed25519
 public key (exact PEM file). Keep this fingerprint independently of the files
-being checked. Use the stable release key for official AppImages. The examples below use 1.0.9.
+being checked. Use the stable release key for official Embercade AppImages.
+The example below uses 1.0.10. Replace the filename and version in the
+verification script with the exact ones from your release.
 
 ```text
 44dad14edfa3bf5a282ebe8759daf0c8469f4e29a23029d981677fcef5636637
@@ -54,7 +68,7 @@ being checked. Use the stable release key for official AppImages. The examples b
 
 Download the AppImage, `embercade-update-key.pem`, `BUILD_INFO.json` and
 `BUILD_INFO.json.sig` to an empty folder. Run these commands there and stop on
-any failure. For 1.0.9 the final check reads the expected hash from the signed
+any failure. The final check reads the expected hash from the signed
 metadata and compares it with the local AppImage.
 
 ```sh
@@ -65,11 +79,11 @@ metadata and compares it with the local AppImage.
   python -I - <<'PY'
 import hashlib, json, pathlib
 info = json.loads(pathlib.Path("BUILD_INFO.json").read_bytes())
-image = pathlib.Path("Embercade-1.0.9-x86_64.AppImage")
+image = pathlib.Path("Embercade-1.0.10-x86_64.AppImage")
 with image.open("rb") as stream:
     identity = dict(filename=image.name, size=image.stat().st_size,
                     sha256=hashlib.file_digest(stream, "sha256").hexdigest())
-if info["channel"] != "stable" or info["version"] != "1.0.9" or info["image"] != identity:
+if info["channel"] != "stable" or info["version"] != "1.0.10" or info["image"] != identity:
     raise SystemExit("Incorrect release or image")
 print("Verified", image)
 PY
@@ -245,12 +259,12 @@ requires a planned manual migration.
 
 1. Set the release version in `src/embercade/version.py`. Use a clean,
    reviewed source revision and matching [production Stage and build inputs](APPIMAGE.md#local-public-preparation).
-   Keep the output directory separate from earlier releases. For 1.0.9 the
+   Keep the output directory separate from earlier releases. For 1.0.10 the
    local preparation commands are
 
 ```sh
 pub=/path/to/embercade-update-key.pem
-image=dist/Embercade-1.0.9-x86_64.AppImage
+image=dist/Embercade-1.0.10-x86_64.AppImage
 ./scripts/appimage-build --public-candidate --update-public-key "$pub"
 ./scripts/update-release "$image" --public-key "$pub"
 ```
@@ -276,8 +290,8 @@ openssl pkeyutl -sign -inkey /protected/embercade-signing-key.pem -rawin \
 ./scripts/update-release "$image" --public-key "$pub" --verify
 ```
 
-5. Prepare a stable release tagged `v1.0.9` for this example. Attach exactly
-   one `Embercade-1.0.9-x86_64.AppImage`, `BUILD_INFO.json` and
+5. Prepare a stable release tagged `v1.0.10` for this example. Attach exactly
+   one `Embercade-1.0.10-x86_64.AppImage`, `BUILD_INFO.json` and
    `BUILD_INFO.json.sig` using these exact names. Also supply the matching
    `embercade-update-key.pem` for first-time verification. Include the usual
    build manifest, checksums, [sources and notices](SOURCE_ACCESS.md). Put

@@ -56,7 +56,11 @@ Start Embercade from your desktop or add it to Steam, complete with library artw
 
 ### 🛠️ Guided setup
 
-The English/German setup wizard helps you configure game and BIOS folders, controller shortcuts, optional host software and desktop integration. You supply your own legally obtained games, firmware, emulators and Libretro cores; Embercade does not bundle them.
+The English/German setup wizard helps you configure game and BIOS folders, controller shortcuts, optional host software and desktop integration. Bring your own legally obtained games and system files. Embercade bundles no games, BIOS files, firmware, emulators or Libretro cores.
+
+**Version 1.0.10** adds an optional [Install emulators](docs/GETTING_STARTED.md#8-install-emulators-optional) step for Xenia Edge, Xenia Canary and shadPS4. Choose with your controller, review the GitHub versions and download sizes, then confirm. You can also use your own files or add a missing emulator later under **Embercade Settings → Change Setup**. Existing installations stay in place.
+
+Embercade focuses on older systems. Consoles still sold new at retail are outside its scope.
 
 ### Check a system before playing
 
@@ -120,11 +124,11 @@ The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Hand
 
 The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
 
-Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.9. Substitute the exact filename you downloaded.
+Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.10. Substitute the exact filename you downloaded.
 
 ```sh
-chmod +x Embercade-1.0.9-x86_64.AppImage
-./Embercade-1.0.9-x86_64.AppImage
+chmod +x Embercade-1.0.10-x86_64.AppImage
+./Embercade-1.0.10-x86_64.AppImage
 ```
 
 See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.

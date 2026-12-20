@@ -4,7 +4,7 @@ Welcome to Embercade!
 
 This guide will help you download, set up and start Embercade on your Linux desktop.
 
-**You don't need to be a Linux expert.** Most steps can be completed using your mouse and the built-in setup wizard.
+**You don't need to be a Linux expert.** You can use a controller or mouse for most steps in the setup wizard.
 
 We'll use KDE Plasma and the Dolphin file manager for the examples. Other desktop environments have similar options.
 
@@ -28,17 +28,17 @@ Embercade also needs some Linux system libraries. Graphical setup needs GTK3/PyG
 
 **Important:** Python 3.14 is required to start the current AppImage. If your system has a different Python version, Embercade may not launch. Python is not included in the AppImage.
 
-You provide your own legally obtained games, BIOS/firmware files and compatible emulators. They are not bundled with Embercade.
+Bring your own legally obtained games, BIOS files and firmware. Emulators are separate programs. You can [install Xenia Edge, Xenia Canary and shadPS4](#8-install-emulators-optional) directly from the wizard.
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.9, the filename is `Embercade-1.0.9-x86_64.AppImage`.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.10-x86_64.AppImage`. Use the version shown on your release page.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
 An AppImage is a portable Linux application. You don't have to extract it or run a traditional installer before opening it.
 
-To [verify your download](ADVANCED_USAGE.md#verify-a-download), save the matching `.AppImage.sha256` file in the same folder. You can leave the source archives and manifests on GitHub.
+For your first installation, follow the [signed download verification steps](SOFTWARE_UPDATES.md#verifying-the-first-download). The matching `.AppImage.sha256` file also lets you [check for download errors](ADVANCED_USAGE.md#verify-a-download).
 
 ## 3. Allow the AppImage to run
 
@@ -108,23 +108,9 @@ Embercade won't rewrite your ROM or BIOS contents. However, its scraping feature
 
 Click **Continue**.
 
-## 6. Additional emulator files (optional)
+## 6. RetroArch cores (optional)
 
-[![Optional RetroArch cores and emulator AppImage sources](images/getting-started/extra-emulator-files.png)](images/getting-started/extra-emulator-files.png)
-
-You may see options to import additional RetroArch cores or emulator AppImages.
-
-These are **optional**.
-
-If you've already installed compatible emulators through your Linux package manager, you may not need to import anything.
-
-If you have additional supported emulator files, select their folder. Embercade can manage its own copy while preserving the original files.
-
-You may also see an optional **shadPS4 AppImage** selection.
-
-[![Optional shadPS4 AppImage selection](images/getting-started/optional-shadps4.png)](images/getting-started/optional-shadps4.png)
-
-If you don't use shadPS4 or don't have its AppImage, leave the field empty and click **Continue**.
+On **More emulator files**, select a folder of trusted RetroArch cores if you want to import them. Embercade keeps existing cores and leaves your original files in place. Otherwise, leave the field empty and choose **Continue**.
 
 ## 7. PSP and Xbox system files (optional)
 
@@ -146,7 +132,26 @@ Otherwise, select **Skip for now**.
 
 You can add the missing files later. Skipping this step doesn't prevent you from playing games on other systems or remove existing settings.
 
-## 8. Check your system software
+## 8. Install emulators (optional)
+
+In 1.0.10, **Install emulators** follows **Additional system files**. Existing installations stay in place. To move on without installing anything, choose **Skip for now** or **Continue** if no boxes are checked.
+
+On a new setup, the wizard preselects **Xenia Edge** for Xbox 360 games and **shadPS4** for PlayStation 4 games when it finds them in your collection. **Xenia Canary** is optional. If you already chose Canary as your Xbox 360 default, the wizard respects that choice.
+
+1. Use **↑/↓** on the D-pad to move and **A** to check or uncheck each emulator. Selecting a checkbox starts no download.
+2. If you already have a trusted copy, choose **Use own file** for that emulator. Select the matching Linux x86-64 AppImage or, for shadPS4, the official Linux SDL ZIP. Embercade extracts the ZIP and keeps your original file. Choose **Use GitHub** to switch back.
+3. Choose **Install selected emulators**. Review your local files, GitHub versions and download sizes. Confirm to start. Press **B** to cancel while checking GitHub or downloading.
+4. Review the result for each emulator. After a successful installation, the wizard moves on to host software. You can retry a failed installation later.
+
+**Adding one later?** Open **Embercade Settings → Change Setup**, choose **Xenia Edge**, **Xenia Canary** or **shadPS4**, then select **Download and install**. That option is available for a missing emulator. To change an existing copy, use [Emulator Updates](#updating-emulators) or confirm a manual replacement.
+
+If the wizard cannot inspect AppImages, skip this step and check **Host software**.
+Embercade can use an existing 7-Zip tool or `unsquashfs`. On supported hosts
+it can offer [squashfs-tools](https://archlinux.org/packages/extra/x86_64/squashfs-tools/files/)
+when your package sources provide it. Review the proposed packages before
+confirming. Press **B** to return and retry.
+
+## 9. Check your system software
 
 [![Checks for available host software and emulators](images/getting-started/host-software.png)](images/getting-started/host-software.png)
 
@@ -178,7 +183,7 @@ Packages unavailable through your configured sources will be reported instead of
 
 Click **Continue** when you're ready.
 
-## 9. Set up your controller
+## 10. Set up your controller
 
 [![Controller and exit-button combination settings](images/getting-started/controller-hotkeys.png)](images/getting-started/controller-hotkeys.png)
 
@@ -201,7 +206,7 @@ You can change this setting later.
 
 Click **Continue**.
 
-## 10. Xbox and PlayStation 3 setup (optional)
+## 11. Xbox and PlayStation 3 setup (optional)
 
 These pages are only important if you want to play games for those systems.
 
@@ -225,7 +230,7 @@ You don't need to complete these optional system-specific steps to use Embercade
 
 Click **Continue**.
 
-## 11. Desktop and Steam integration
+## 12. Desktop and Steam integration
 
 [![Desktop, application-menu and Steam integration](images/getting-started/desktop-integration.png)](images/getting-started/desktop-integration.png)
 
@@ -255,7 +260,7 @@ For most desktop users, keeping the application-menu entry and stable local copy
 
 Click **Continue**.
 
-## 12. Choose how Embercade updates
+## 13. Choose how Embercade updates
 
 The **Software Updates** page is new in the 1.0.3 release. Users of v1.0.2 or earlier can skip to the next step. On newer builds, choose how Embercade handles stable releases from GitHub.
 
@@ -268,7 +273,7 @@ Automatic updates require a managed local copy of the official AppImage. Other i
 
 Select **Continue** to save. You can change your choice anytime in **Embercade Settings → Software Updates**. If you already set a custom schedule there, the wizard offers **Keep my custom settings**.
 
-## 13. Review your setup
+## 14. Review your setup
 
 [![Final Embercade setup and host checks](images/getting-started/system-checks.png)](images/getting-started/system-checks.png)
 
@@ -282,7 +287,7 @@ Don't worry if optional systems such as Xbox, PSP or PlayStation 3 still show mi
 
 If something required for your setup is missing, the wizard will tell you what needs attention.
 
-## 14. Start Embercade!
+## 15. Start Embercade!
 
 [![Completed setup with Start Embercade button](images/getting-started/setup-complete.png)](images/getting-started/setup-complete.png)
 
@@ -296,7 +301,7 @@ Optional systems may need additional files or configuration before their games c
 
 Enjoy your games!
 
-The screenshots show the v1.0.1 setup wizard with empty example folders. Some labels may differ in newer releases.
+The screenshots show the v1.0.1 setup wizard with empty example folders. Older versions showed [emulator file imports](images/getting-started/extra-emulator-files.png) and [shadPS4 selection](images/getting-started/optional-shadps4.png) on separate pages. Some labels may differ in newer releases.
 
 ---
 
@@ -350,7 +355,7 @@ Open **Embercade Settings → Change Setup**. Choose a setting and confirm. Embe
 | Exit combination | **Controller and Hotkeys**. Choose a combination and try **Test Exit Combination** before saving. |
 | A program that is already installed | **Emulator Programs**. Choose **Automatic** to clear a manual selection. |
 | Missing host software | **Install Missing Software**. Review the proposed packages before confirming. |
-| A user-supplied Xenia Edge, Xenia Canary or shadPS4 AppImage | Its own emulator entry. Confirm a replacement to keep the previous managed version as a backup. |
+| Xenia Edge, Xenia Canary or shadPS4 | Choose the emulator's entry. Select **Download and install** if missing, or select a local file. Confirm a replacement to keep the previous managed version as a backup. |
 | BIOS only, RetroArch cores, PSP assets, PS3 firmware or Xbox files and EEPROM | **System Files and Cores** |
 
 Use **↑/↓** to move, **A** to select and **B** to go back. In the controller file chooser, open a folder with **A**, go up one level with **←**, select with **X** and show or hide hidden files with **Y**. If an external games drive is missing at startup, reconnect it and save the current folder choices or select a different location.
@@ -396,8 +401,8 @@ After a successful update, **Restore previous version** lets you return to the l
 
 ## Choosing an Xbox 360 emulator
 
-1. Import a trusted Linux x86-64 Xenia Canary AppImage in setup or later under **Embercade Settings → Change Setup**. You can keep Edge installed. Each has its own update mode and previous version.
-2. To set the default, open the Xbox 360 game list and tap **Select/Back**. In **View Options**, open **Advanced System Options → Choose Emulator**. Edge remains the default until you change it. If you only imported Canary, select it here.
+1. [Install Edge, Canary or both](#8-install-emulators-optional) in the wizard or later under **Embercade Settings → Change Setup**. Each has its own update mode and previous version.
+2. On a fresh setup, Edge is the default unless you install only Canary. Adding an emulator leaves an existing choice unchanged. To change it, open the Xbox 360 game list and tap **Select/Back**. In **View Options**, open **Advanced System Options → Choose Emulator**.
 3. To override the default for one game, highlight it, hold **A** and open **Choose Emulator**. Select **Xenia Edge** or **Xenia Canary**. Choose **System Default** to follow the system setting again. Moving or renaming the game within the Xbox 360 folder changes its selection key.
 4. Start the game normally. If it fails to launch, return to its menu to try the other emulator. To restore a previous program version, open [Emulator Updates](#updating-emulators).
 
@@ -419,7 +424,7 @@ The default location is `~/.local/share/embercade/backups` with standard Linux p
 
 Open **Embercade Settings → Software Updates → Emulator Updates**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
 
-1. Choose **Xenia Edge**, **Xenia Canary** or **shadPS4**. Start with **Choose local file** if you have yet to import your copy. Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
+1. Choose **Xenia Edge**, **Xenia Canary** or **shadPS4**. If the emulator is missing, [install it through Change Setup](#8-install-emulators-optional). Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
 2. Select **Check now** or **Check all emulators**. Open **View changes** to see release notes. An unknown installed version needs manual review. Check the version and source before continuing.
 3. Choose **Download update**. You can pause, resume or cancel. **Download all updates** leaves skipped versions and installations needing review alone.
 4. Choose **Install and reopen library** or **Install on exit**. For the latter, select **Quit Embercade** when finished. No Steam restart is needed. A running game or open emulator settings can postpone a switch.
@@ -441,7 +446,7 @@ To update manually, follow these steps.
 
 1. Close Embercade completely.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
-3. [Verify the 1.0.9 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+3. [Verify your download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
 4. Open the **new download** with the [setup wizard](#optional-using-the-terminal) using the `wizard` argument. To keep the current layout, choose **Update local AppImage** on the welcome page (1.0.5 or later). **Check existing setup** runs checks only. The full setup also offers **Keep a stable local AppImage copy** under **Desktop integration**.
 5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Embercade Settings → Software Updates**.
 
@@ -485,23 +490,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.9. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.10. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.9-x86_64.AppImage
-./Embercade-1.0.9-x86_64.AppImage
+chmod +x Embercade-1.0.10-x86_64.AppImage
+./Embercade-1.0.10-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.9-x86_64.AppImage wizard
+./Embercade-1.0.10-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.9-x86_64.AppImage doctor
+./Embercade-1.0.10-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

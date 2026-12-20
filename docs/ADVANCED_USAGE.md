@@ -33,16 +33,16 @@ session. For a persistent SDL mapping, use **Configuration → HID/SDL**.
 
 ## Verify a download
 
-For the first installation of 1.0.9, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
+Before installing Embercade for the first time, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
 The following checksum is also available for checking a download for corruption.
 
 Download the AppImage and its matching `.AppImage.sha256` file from the
 [same release](https://github.com/RetroGamerGER/Embercade/releases/latest).
 Keep both original filenames. In the download folder, run the command below
-using your checksum filename. This example uses version 1.0.9.
+using your checksum filename. This example uses version 1.0.10.
 
 ```sh
-sha256sum -c Embercade-1.0.9-x86_64.AppImage.sha256
+sha256sum -c Embercade-1.0.10-x86_64.AppImage.sha256
 ```
 
 Wait for `OK` before launching the AppImage. If verification fails, check
@@ -121,11 +121,16 @@ describes those steps and their limits.
   general BIOS folder is not automatically used as a PSP/Xbox source.
 - For Xemu, supply your flash/MCPX and HDD files. A pre-existing EEPROM is not
   required; Xemu can initialize Embercade's isolated copy.
-- Xenia Edge, Xenia Canary and shadPS4 start with your own AppImages.
-  [Emulator Updates](GETTING_STARTED.md#updating-emulators) can then update
-  each managed copy independently. Edge and Canary share the Xbox 360
-  content folder. [Backups](GETTING_STARTED.md#backups) covers this folder
-  and selected settings for both programs.
+- In 1.0.10, [Install emulators](GETTING_STARTED.md#8-install-emulators-optional)
+  offers direct GitHub downloads for Xenia Edge, Xenia Canary and shadPS4.
+  You can also use a trusted Linux x86-64 AppImage or the official shadPS4
+  Linux SDL ZIP. To install one later, open **Embercade Settings → Change Setup**,
+  select the missing emulator and choose **Download and install**.
+- [Emulator Updates](GETTING_STARTED.md#updating-emulators) handles each managed
+  copy independently. A first installation leaves existing programs and
+  preferences alone. Edge and Canary share the Xbox 360 content folder.
+  [Backups](GETTING_STARTED.md#backups) covers that folder and selected
+  settings for both programs.
 - Enter an optional personal ScreenScraper account in the frontend Accounts
   menu. Installation and game launch do not require an account or developer file.
 - Close Steam fully before registering or retargeting its shortcut. See
