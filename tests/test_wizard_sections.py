@@ -401,7 +401,7 @@ class FirstDownloadTests(unittest.TestCase):
             save(path, data)
             raise OSError("directory sync failed")
 
-        with patch.object(updates, "_save", side_effect=interrupted), self.assertRaises(SectionError):
+        with patch.object(updates, "_save", side_effect=interrupted), self.assertRaisesRegex(SectionError, "disk space"):
             self.install("xenia")
         self.assertFalse(receipt.exists())
         self.assertTrue(self.available())

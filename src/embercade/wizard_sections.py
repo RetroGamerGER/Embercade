@@ -176,6 +176,9 @@ def install_download(path, original, section, source: Path, release, environment
     except SectionError:
         raise
     except (OSError, ValueError, KeyError, SetupError, ExecutableResolutionError, files.InstallError) as error:
+        # The profile lock wraps low-level copy and receipt errors in InstallError.
+        if isinstance(error, OSError) or isinstance(error.__cause__, OSError):
+            raise SectionError("Check folder permissions and available disk space.") from error
         raise SectionError("Embercade could not verify this AppImage. Select the matching emulator file.") from error
 
 
