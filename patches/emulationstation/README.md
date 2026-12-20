@@ -71,3 +71,10 @@ to Software Updates. The overview, per-emulator status and notifications
 share a single asynchronous poll. The host accepts fixed action and provider
 names. Online release text is only displayed. File selection hands control
 to the existing section editor after the frontend closes.
+
+Patch 0023 adds the Xbox 360 default and game choice, Xenia Canary updates
+and the backup editor. Hold **A** on an Xbox 360 game to choose an emulator
+or return to the system default. Failed launches offer recovery actions.
+The settings writer checks the temporary file before replacing the target
+of the desktop compatibility link. The frontend never installs an emulator
+or restores player files directly.

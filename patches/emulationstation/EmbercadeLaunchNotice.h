@@ -8,7 +8,8 @@ namespace EmbercadeLaunchNotice
 {
 enum class Reason {
     None, ShaderIncompatible, ShaderUnavailable,
-    Game, Emulator, Core, Bios, Firmware, Busy, Controller, Config, Runtime, Failed
+    Game, Emulator, Core, Bios, Firmware, Busy, Controller, Config, Runtime, Failed,
+    XeniaProfile, Backup
 };
 
 inline void clear(const char* path)
@@ -43,6 +44,8 @@ inline Reason consume(const char* path)
     if (std::string(message) == "start-controller") return Reason::Controller;
     if (std::string(message) == "start-config") return Reason::Config;
     if (std::string(message) == "start-runtime") return Reason::Runtime;
+    if (std::string(message) == "start-xenia-profile") return Reason::XeniaProfile;
+    if (std::string(message) == "start-backup") return Reason::Backup;
     if (std::string(message) == "start-failed") return Reason::Failed;
     return Reason::None;
 }

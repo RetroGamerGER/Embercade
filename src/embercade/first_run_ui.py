@@ -177,6 +177,7 @@ class Wizard:
         self.hotkey = self.state.exit_hotkey
         self.cores, self.providers = "", ""
         self.shadps4 = ""
+        self.canary = ""
         self.ppsspp, self.xemu = self.state.ppsspp_assets, ""
         interface_language = frontend_language() if section else None
         self.language = interface_language or self.state.language or system_language()
@@ -482,6 +483,8 @@ class Wizard:
 
     def _back(self) -> None:
         if self.section:
+            if self.section == "backups" and self.backup_page.back():
+                return
             if self.section == "software" and self.page == "programs":
                 self._go("host")
             else:
@@ -512,6 +515,7 @@ class Wizard:
             self.ppsspp, self.xemu = self.ppsspp_entry.get_text().strip(), self.xemu_entry.get_text().strip()
         elif self.page == "shadps4":
             self.shadps4 = self.shadps4_entry.get_text().strip()
+            self.canary = self.canary_entry.get_text().strip()
         elif self.page == "xbox":
             self.eeprom_source = self.eeprom_entry.get_text().strip()
             self.xbox_choices = {key: combo.get_active_id() for key, combo in self.xbox_combos.items()}
@@ -527,12 +531,14 @@ class Wizard:
         pages = {"welcome": 'Welcome', "paths": 'Your games and system files',
                  "controller": 'Controller & Hotkeys', "sources": 'More emulator files',
                  "assets": 'Additional system files',
-                 "shadps4": 'PlayStation 4 (optional)',
+                 "shadps4": 'Xbox 360 and PlayStation 4 (optional)' if not self.section else 'PlayStation 4 (optional)',
                  "checks": 'Check and set up', "finish": 'Complete', "image_done": 'Complete'}
         pages.update(language="Language", host="Host software", xbox="Xbox console settings",
                      ps3="PlayStation 3 firmware", desktop="Desktop integration", updates="Software Updates")
         pages.update(folders="Games and BIOS", bios="BIOS folder", programs="Emulator programs",
-                     cores="RetroArch cores", xenia="Xbox 360 · Xenia Edge", psp="PSP system files", xemu="Xbox system files")
+                     cores="RetroArch cores", xenia="Xbox 360 · Xenia Edge", canary="Xbox 360 · Xenia Canary",
+                     psp="PSP system files", xemu="Xbox system files")
+        pages["backups"] = "Backups"
         groups = () if self.section else STEPS
         current = next((index for index, (_, group) in enumerate(groups) if self.page in group), 0)
         self.step_progress.set_fraction(self._step_fraction())
@@ -547,7 +553,12 @@ class Wizard:
         title = pages[self.page] if self.section else "Setup"
         self.window.set_title(f"{FRONTEND_PRODUCT_LABEL} – {self._t(title)}")
         self._header(pages[self.page])
-        if self.section and self.page in FIELD_SECTIONS:
+        if self.page == "backups":
+            from embercade.backups_ui import BackupPage
+            if not hasattr(self, "backup_page"):
+                self.backup_page = BackupPage(self)
+            self.backup_page.render()
+        elif self.section and self.page in FIELD_SECTIONS:
             self._render_fields()
         elif self.page == "language":
             self._label("Choose your language before setup. You can change it at any time.")
@@ -594,12 +605,15 @@ class Wizard:
             if self.state.managed_xenia:
                 self._label('The Xenia AppImage has already been imported and configured.', muted=True)
             self.core_entry = self._field('Import another folder of RetroArch cores (optional)', self.cores, directory=True)
-            self.provider_entry = self._field('Import another folder of emulator AppImages (optional)', self.providers, directory=True)
+            self.provider_entry = self._field('Xenia Edge AppImage folder (optional)', self.providers, directory=True)
             self._button('Continue', self._save_sources)
             self._button('Back', self._back)
         elif self.page == "shadps4":
-            self._label('If you already have shadPS4, select your AppImage. Embercade imports its own copy and preserves your source.')
-            self._label('Nothing is downloaded. You can skip this and use the rest of Embercade.', muted=True)
+            self._label("Choose your own AppImages or skip these fields. Embercade keeps your originals.")
+            self._label("Edge and Canary share Xbox 360 saves. Edge is the default. Change it in the Xbox 360 settings or for a single game.", muted=True)
+            if self.state.canary:
+                self._label(self._t("Xenia Canary: {path}", path=self.state.canary), muted=True)
+            self.canary_entry = self._field("Xenia Canary AppImage (optional)", self.canary, file=True)
             if self.state.shadps4:
                 self._label(self._t("Already configured: {path}", path=self.state.shadps4), muted=True)
             self.shadps4_entry = self._field('shadPS4 AppImage (optional)', self.shadps4, file=True)
@@ -701,6 +715,7 @@ class Wizard:
             self._label(self._t("BIOS: {path}", path=self.bios or self._t("not selected")))
             self._label(self._t("PSP assets: {path}", path=self.ppsspp or self._t("not selected")), muted=True)
             self._label(self._t("Xemu system files: {path}", path=self.xemu or self._t("not selected")), muted=True)
+            self._label(self._t("Xenia Canary: {path}", path=self.canary or self.state.canary or self._t("not selected")), muted=True)
             self._label(self._t("shadPS4: {path}", path=self.shadps4 or self.state.shadps4 or self._t("not selected")), muted=True)
             self._label('The check also examines firmware, emulators, controllers and additional system files.', muted=True)
             if self.last_report:
@@ -770,6 +785,7 @@ class Wizard:
                 self.section_entries[key] = entry
         else:
             title = {"cores": "RetroArch cores folder", "xenia": "Xenia Edge AppImage",
+                     "canary": "Xenia Canary AppImage",
                      "shadps4": "shadPS4 AppImage", "psp": "PPSSPP assets folder", "xemu": "Xbox system files"}[self.page]
             if self.page == "cores":
                 self._label(self._t("RetroArch cores already imported: {count}", count=self.state.managed_cores), muted=True)
@@ -778,6 +794,8 @@ class Wizard:
                 self._label("Select a trusted AppImage. Embercade keeps a backup when you replace the installed copy.")
                 if self.page == "shadps4":
                     self._label("You can also select the official Linux SDL ZIP file.", muted=True)
+                else:
+                    self._label("Edge and Canary share Xbox 360 saves. Edge is the default. Change it in the Xbox 360 settings or for a single game.", muted=True)
             elif self.page == "psp":
                 self._label("PSP games require the complete official PPSSPP assets folder with ppge_atlas.zim, lang/ and flash0/. PSP games cannot start reliably without it.")
             elif self.page == "xemu":
@@ -1067,9 +1085,15 @@ class Wizard:
         self._go("shadps4")
 
     def _save_shadps4(self) -> None:
-        self.shadps4 = self.shadps4_entry.get_text().strip()
+        from embercade.imports import ImportError as ManagedImportError, inspect_provider
+        self._remember_visible_fields()
+        if self.canary:
+            try:
+                inspect_provider(Path(self.canary), provider="xenia-canary")
+            except ManagedImportError:
+                self._message("Check Xenia Canary file", "Select the Linux AppImage for Xenia Canary or clear the field to skip it.", error=True)
+                return
         if self.shadps4:
-            from embercade.imports import ImportError as ManagedImportError, inspect_provider
             try:
                 inspect_provider(Path(self.shadps4), provider="shadps4")
             except ManagedImportError as error:
@@ -1255,7 +1279,7 @@ class Wizard:
         unchanged = (self.state.configured and self.roms == self.state.roms
                      and self.bios == self.state.bios and self.hotkey == self.state.exit_hotkey
                      and self.ppsspp == self.state.ppsspp_assets
-                     and not self.cores and not self.providers and not self.xemu and not self.shadps4)
+                     and not self.cores and not self.providers and not self.xemu and not self.shadps4 and not self.canary)
         if unchanged:
             self._after_setup()
             return
@@ -1267,6 +1291,7 @@ class Wizard:
                 ppsspp_assets_from=(self.ppsspp if self.ppsspp != self.state.ppsspp_assets else ""),
                 xemu_files_from=self.xemu,
                 shadps4_from=self.shadps4,
+                canary_from=self.canary,
             )
         except FirstRunError as error:
             self._message("Please check your folders", "Choose readable games and BIOS folders. Optional source folders must exist and contain the required files listed on the previous pages.", error=True)
@@ -1282,7 +1307,7 @@ class Wizard:
         except FirstRunError as error:
             self._message("Setup needs attention", "Your settings file could not be read. It has not been changed. Please check it or use terminal setup.", error=True)
             return
-        self.cores = self.providers = self.xemu = self.shadps4 = ""
+        self.cores = self.providers = self.xemu = self.shadps4 = self.canary = ""
         self._after_setup()
 
     def _after_setup(self):
@@ -1321,11 +1346,14 @@ class Wizard:
         eeprom = report.get("eeprom", {"missing": not report["xemu_eeprom"]})
         category = "Error" if eeprom.get("invalid") else "Setup required" if eeprom.get("missing") and "xbox" in active else "Optional" if eeprom.get("missing") else "Ready"
         lines.append(t("Xbox EEPROM: {status}", status=self._badge(category)))
-        for key, label, system in (("xenia", "Xenia", "xbox360"), ("shadps4", "shadPS4", "ps4")):
-            status = report[key]
+        selected = report.get("xbox360_default", "xenia")
+        for key, label, system in (("xenia", "Xenia Edge", "xbox360"), ("canary", "Xenia Canary", "xbox360"),
+                                   ("shadps4", "shadPS4", "ps4")):
+            status = report.get(key, "OPTIONAL")
+            required = system in active and (system != "xbox360" or selected == key)
             category = ("Ready" if status in {"MANAGED", "OVERRIDE", "FOUND"} else
                         "Error" if status in {"INVALID", "AMBIGUOUS", "RUNTIME_DEPENDENCY_MISSING"} else
-                        "Setup required" if system in active else "Optional")
+                        "Setup required" if required else "Optional")
             lines.append(f"{label}: " + self._badge(category))
         return "\n".join(lines)
 
@@ -1340,7 +1368,7 @@ class Wizard:
         healthy = healthy and ("ps3" not in active or report["rpcs3"])
         healthy = healthy and ("xbox" not in active or (report["xemu_firmware"] and report["xemu_hdd"] and not report.get("eeprom", {}).get("invalid")))
         healthy = healthy and ("3do" not in active or report.get("opera_bios") == "OK")
-        for system, provider in (("ps4", "shadps4"), ("xbox360", "xenia")):
+        for system, provider in (("ps4", "shadps4"), ("xbox360", report.get("xbox360_default", "xenia"))):
             healthy = healthy and (system not in active or report[provider] in {"MANAGED", "OVERRIDE", "FOUND"})
         self.finish_text = ("Your setup checks passed. Start Embercade to check each game and its BIOS requirements." if healthy else
                             "Your basic configuration is saved. Some components still need attention.")

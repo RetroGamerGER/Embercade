@@ -21,10 +21,10 @@ from embercade.xemu import prepare_xemu_files_from
 
 PROGRAMS = {"retroarch": "RetroArch", "dolphin": "Dolphin", "pcsx2": "PCSX2",
             "rpcs3": "RPCS3", "xemu": "xemu"}
-PROVIDERS = {"xenia": "xenia-edge", "shadps4": "shadps4"}
+PROVIDERS = {"xenia": "xenia-edge", "canary": "xenia-canary", "shadps4": "shadps4"}
 FIELD_SECTIONS = {
     "folders": ("roms", "bios"), "bios": ("bios",), "programs": tuple(PROGRAMS),
-    "cores": ("cores",), "xenia": ("xenia",), "shadps4": ("shadps4",),
+    "cores": ("cores",), **{section: (section,) for section in PROVIDERS},
     "psp": ("psp",), "xemu": ("xemu",),
 }
 
@@ -98,6 +98,8 @@ def _select_image(paths, config, key, source, replace_managed):
                 return selected
         except files.Busy as error:
             raise SectionError("Close the game, library and emulator settings before updating.") from error
+        except files.BackupFailed as error:
+            raise SectionError("Backup failed. Check the backup folder and free space.") from error
         except SectionError:
             raise
         except (OSError, InvalidImage, ValueError, files.InstallError) as error:

@@ -1,0 +1,677 @@
+diff --git a/es-app/src/EmbercadeUpdates.h b/es-app/src/EmbercadeUpdates.h
+--- a/es-app/src/EmbercadeUpdates.h
++++ b/es-app/src/EmbercadeUpdates.h
+@@ -82,6 +82,13 @@
+ 	return row;
+ }
+ 
++inline std::string providerName(const std::string& id)
++{
++	if (id == "canary") return "Xenia Canary";
++	if (id == "edge") return "Xenia Edge";
++	return "shadPS4";
++}
++
+ inline bool busyState(const std::string& state)
+ {
+ 	return state == "checking" || state == "downloading";
+@@ -115,7 +122,7 @@
+ 
+ 	bool busy() const
+ 	{
+-		for (auto key : { "state", "edge_state", "ps_state" })
++		for (auto key : { "state", "edge_state", "canary_state", "ps_state" })
+ 			if (data.count(key) && busyState(data.at(key))) return true;
+ 		return false;
+ 	}
+diff --git a/es-app/src/EmbercadeXenia.h b/es-app/src/EmbercadeXenia.h
+new file mode 100644
+--- /dev/null
++++ b/es-app/src/EmbercadeXenia.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++#include <string>
++
++namespace EmbercadeXenia
++{
++// Mirror the Xbox 360 rule in batocera-launch's SystemConfig. Keep the
++// relative path to distinguish equally named discs or default.xex files.
++// Encode every byte so a filename cannot introduce a configuration line.
++inline std::string section(const std::string& rom)
++{
++	static const std::string root = "/userdata/roms/xbox360/";
++	if (rom.compare(0, root.size(), root) || rom.size() == root.size()) return {};
++	for (auto start = root.size(); ; )
++	{
++		const auto end = rom.find('/', start);
++		const auto part = rom.substr(start, end - start);
++		if (part.empty() || part == "." || part == "..") return {};
++		if (end == std::string::npos) break;
++		start = end + 1;
++	}
++
++	static const char digits[] = "0123456789abcdef";
++	std::string key = "xbox360[\"";
++	for (auto i = root.size(); i < rom.size(); ++i)
++	{
++		const unsigned char byte = rom[i];
++		key += digits[byte >> 4];
++		key += digits[byte & 15];
++	}
++	return key + "\"]";
++}
++
++// Keep the emulator and core in sync. Clearing a game's pair restores
++// inheritance; it must never change the user's Xbox 360 default.
++template<typename Settings>
++bool select(Settings& config, const std::string& rom, const std::string& id)
++{
++	if (id != "xenia-edge" && id != "xenia-canary" && (!id.empty() || rom.empty())) return false;
++	const auto scope = rom.empty() ? std::string("xbox360") : section(rom);
++	if (scope.empty()) return false;
++	const auto emu = scope + ".emulator";
++	const auto core = scope + ".core";
++	const auto oldEmu = config.get(emu);
++	const auto oldCore = config.get(core);
++	if (id == oldEmu && id == oldCore) return true;
++	config.set(emu, id);
++	config.set(core, id);
++	if (config.saveSystemConf()) return true;
++	config.set(emu, oldEmu);
++	config.set(core, oldCore);
++	return false;
++}
++}
+diff --git a/es-app/src/FileData.cpp b/es-app/src/FileData.cpp
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -1,6 +1,7 @@
+ #include "FileData.h"
+ #include "EmbercadeLaunchNotice.h"
+ #include "EmbercadeUpdates.h"
++#include "EmbercadeXenia.h"
+ #include "guis/GuiEmbercadeSystemCheck.h"
+ #include <cstdlib>
+ 
+@@ -1404,12 +1405,24 @@
+ 	}	
+ }
+ 
++// Keep unrelated options and all other platforms on their original keys.
++static std::string emulatorSection(FileData* file)
++{
++	auto source = file->getSourceFileData();
++	if (source->getSystem()->getName() == "xbox360" && source->getType() == GAME)
++	{
++		auto section = EmbercadeXenia::section(source->getPath());
++		if (!section.empty()) return section;
++	}
++	return file->getConfigurationName();
++}
++
+ const std::string FileData::getCore(bool resolveDefault)
+ {
+ #if WIN32 && !_DEBUG
+ 	std::string core = getMetadata(MetaDataId::Core);
+ #else
+-	std::string core = SystemConf::getInstance()->get(getConfigurationName() + ".core");	
++	std::string core = SystemConf::getInstance()->get(emulatorSection(this) + ".core");	
+ #endif
+ 
+ 	if (core == "auto")
+@@ -1459,7 +1472,7 @@
+ #if WIN32 && !_DEBUG
+ 	std::string emulator = getMetadata(MetaDataId::Emulator);
+ #else
+-	std::string emulator = SystemConf::getInstance()->get(getConfigurationName() + ".emulator");
++	std::string emulator = SystemConf::getInstance()->get(emulatorSection(this) + ".emulator");
+ #endif
+ 
+ 	if (emulator == "auto")
+@@ -1488,7 +1501,7 @@
+ #if WIN32 && !_DEBUG
+ 	setMetadata(MetaDataId::Core, value == "auto" ? "" : value);
+ #else
+-	SystemConf::getInstance()->set(getConfigurationName() + ".core", value);
++	SystemConf::getInstance()->set(emulatorSection(this) + ".core", value);
+ #endif
+ }
+ 
+@@ -1497,7 +1510,7 @@
+ #if WIN32 && !_DEBUG
+ 	setMetadata(MetaDataId::Emulator, value == "auto" ? "" : value);
+ #else
+-	SystemConf::getInstance()->set(getConfigurationName() + ".emulator", value);
++	SystemConf::getInstance()->set(emulatorSection(this) + ".emulator", value);
+ #endif
+ }
+ 
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -1,5 +1,9 @@
+ #include "guis/GuiEmbercadeSystemCheck.h"
+ #include "EmbercadeSystemCheck.h"
++#include "EmbercadeXenia.h"
++#include "SystemConf.h"
++#include "guis/GuiEmbercadeUpdates.h"
++#include "views/UIModeController.h"
+ #include "FileData.h"
+ #include "SystemData.h"
+ #include "Settings.h"
+@@ -162,6 +166,8 @@
+ 	{ "software", "INSTALL MISSING SOFTWARE", false },
+ 	{ "programs", "EMULATOR PROGRAMS", false },
+ 	{ "xenia", "XENIA EDGE (XBOX 360)", false },
++	{ "canary", "XENIA CANARY (XBOX 360)", false },
++	{ "backups", "BACKUPS", false },
+ 	{ "shadps4", "SHADPS4 (PLAYSTATION 4)", false },
+ 	{ "bios", "BIOS FOLDER", true },
+ 	{ "cores", "IMPORT RETROARCH CORES", true },
+@@ -476,9 +482,80 @@
+ };
+ }
+ 
+-void chooseEmulatorFile(Window* window, bool playstation)
+-{
+-	requestSetup(window, playstation ? "shadps4" : "xenia");
++void chooseEmulatorFile(Window* window, const std::string& id)
++{
++	if (id == "canary") requestSetup(window, "canary");
++	else if (id == "edge") requestSetup(window, "xenia");
++	else if (id == "ps") requestSetup(window, "shadps4");
++}
++
++void openBackups(Window* window)
++{
++	requestSetup(window, "backups");
++}
++
++void openXboxChoice(Window* window, const std::string& rom)
++{
++	if (!UIModeController::getInstance()->isUIModeFull()) return;
++	const auto scope = rom.empty() ? std::string("xbox360") : EmbercadeXenia::section(rom);
++	if (scope.empty())
++	{
++		window->pushGui(new GuiMsgBox(window, tr("Could not save this emulator choice.")));
++		return;
++	}
++	const auto catalog = EmbercadeEmulatorMenu::readCatalog(EmbercadeEmulatorMenu::launcher);
++	if (!catalog.loaded)
++	{
++		window->pushGui(new GuiMsgBox(window, _("Could not load the list of emulators.")));
++		return;
++	}
++	auto config = SystemConf::getInstance();
++	const bool defaultCanary = config->get("xbox360.emulator") == "xenia-canary";
++	std::string selected = config->get(scope + ".emulator");
++	if (selected != "xenia-edge" && selected != "xenia-canary")
++		selected = rom.empty() ? "xenia-edge" : "";
++
++	auto menu = new GuiSettings(window, rom.empty() ? tr("XBOX 360 EMULATOR") : tr("EMULATOR FOR THIS GAME"));
++	menu->setSubTitle(tr("Edge and Canary share your Xbox 360 saves."));
++	auto option = [window, menu, rom, selected](const std::string& id, const std::string& label,
++		const std::string& detail, bool installed)
++	{
++		const auto description = id == selected ? tr("SELECTED") + "   " + detail : detail;
++		menu->addWithDescription(label, description, nullptr,
++			[window, menu, rom, id, installed, label] {
++				if (!installed)
++				{
++					chooseEmulatorFile(window, id == "xenia-canary" ? "canary" : "edge");
++					return;
++				}
++				if (!EmbercadeXenia::select(*SystemConf::getInstance(), rom, id))
++				{
++					window->pushGui(new GuiMsgBox(window, tr("Could not save this emulator choice.")));
++					return;
++				}
++				window->displayNotificationMessage(tr("EMULATOR SAVED") + "   " + label, 3000);
++				menu->close();
++			}, "", id == selected, true);
++	};
++	if (!rom.empty())
++		option("", _("SYSTEM DEFAULT"), defaultCanary ? "Xenia Canary" : "Xenia Edge", true);
++	for (const std::string id : { "edge", "canary" })
++	{
++		const auto key = "xenia-" + id;
++		bool installed = false;
++		for (const auto& emulator : catalog.emulators)
++			if (emulator.id == key && emulator.supports("xbox360")) installed = true;
++		auto data = EmbercadeUpdates::emulator(EmbercadeUpdates::monitor().data, id);
++		const auto detail = !installed ? tr("Set up this emulator first.") :
++			data["version"].empty() ? tr("AVAILABLE") : data["version"];
++		option(key, EmbercadeUpdates::providerName(id), detail, installed);
++	}
++	const std::string active = selected.empty() ? (defaultCanary ? "canary" : "edge") :
++		selected == "xenia-canary" ? "canary" : "edge";
++	if (GuiEmbercadeUpdates::hasBackup(active))
++		menu->addEntry(_("RESTORE PREVIOUS VERSION") + "   " + EmbercadeUpdates::providerName(active), false,
++			[window, active] { GuiEmbercadeUpdates::confirmRestore(window, active); });
++	window->pushGui(menu);
+ }
+ 
+ void openSettings(Window* window)
+@@ -561,19 +638,37 @@
+ 	case Reason::Busy: message = tr("The emulator profile is in use. Close the other session."); break;
+ 	case Reason::Controller: message = tr("Check your controller connection and settings."); break;
+ 	case Reason::Config: message = tr("Check the emulator configuration."); break;
++	case Reason::Backup: message = tr("Save backup failed. Check the backup folder and free space."); break;
++	case Reason::XeniaProfile: message = tr("Check for a second Xbox 360 profile folder in the emulator settings. No saves were moved."); break;
+ 	case Reason::Runtime: message = tr("Check the Embercade runtime and required libraries."); break;
+ 	default:
+ 		if (reason != Reason::Failed && code != 1 && code != 2 && (code < 200 || code > 300)) return;
+ 		message = code == 204 ? tr("The selected emulator is unavailable.") :
+ 			code == 205 ? tr("The selected core is unavailable.") : tr("The emulator exited unexpectedly.");
+ 	}
+-	window->pushGui(new GuiMsgBox(window, tr("GAME START FAILED") + "\n" + message,
+-		tr("SYSTEM CHECK"), [window, system, rom] {
+-			// A game-specific retry must never reuse the system-wide result.
+-			session.worker.shutdown();
+-			session.worker.phase = Phase::Idle;
+-			session.check(system, rom);
+-			window->pushGui(new Page(window, system, rom));
+-		}, _("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
+-}
+-}
++	auto check = [window, system, rom] {
++		// A game-specific retry must never reuse the system-wide result.
++		session.worker.shutdown();
++		session.worker.phase = Phase::Idle;
++		session.check(system, rom);
++		window->pushGui(new Page(window, system, rom));
++	};
++	const auto title = tr("GAME START FAILED") + "\n" + message;
++	const bool canEdit = UIModeController::getInstance()->isUIModeFull() &&
++		reason != Reason::Game && reason != Reason::Busy && reason != Reason::Controller;
++	if (canEdit && reason == Reason::Backup)
++		window->pushGui(new GuiMsgBox(window, title, tr("BACKUPS"), [window] { openBackups(window); },
++			_("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
++	else if (canEdit && system == "xbox360" && !EmbercadeXenia::section(rom).empty())
++		window->pushGui(new GuiMsgBox(window, title, tr("SYSTEM CHECK"), check,
++			tr("CHOOSE EMULATOR"), [window, rom] { openXboxChoice(window, rom); },
++			_("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
++	else if (canEdit && system == "ps4" && GuiEmbercadeUpdates::hasBackup("ps"))
++		window->pushGui(new GuiMsgBox(window, title, tr("SYSTEM CHECK"), check,
++			tr("PREVIOUS VERSION"), [window] { GuiEmbercadeUpdates::confirmRestore(window, "ps"); },
++			_("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
++	else
++		window->pushGui(new GuiMsgBox(window, title, tr("SYSTEM CHECK"), check,
++			_("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
++}
++}
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.h b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -8,7 +8,9 @@
+ {
+ 	void open(Window* window);
+ 	void openSettings(Window* window);
+-	void chooseEmulatorFile(Window* window, bool playstation);
++	void chooseEmulatorFile(Window* window, const std::string& id);
++	void openBackups(Window* window);
++	void openXboxChoice(Window* window, const std::string& rom = {});
+ 	void openHistory(Window* window);
+ 	void openInformation(Window* window);
+ 	void openEmulators(Window* window, const std::string& system);
+diff --git a/es-app/src/guis/GuiEmbercadeUpdates.h b/es-app/src/guis/GuiEmbercadeUpdates.h
+--- a/es-app/src/guis/GuiEmbercadeUpdates.h
++++ b/es-app/src/guis/GuiEmbercadeUpdates.h
+@@ -85,7 +85,7 @@
+ 
+ 	static std::string nameOf(const std::string& id)
+ 	{
+-		return id == "edge" ? "Xenia Edge" : "shadPS4";
++		return EmbercadeUpdates::providerName(id);
+ 	}
+ 
+ 	static std::string statusText(EmbercadeUpdates::Status& row)
+@@ -120,7 +120,7 @@
+ 	void overview(const EmbercadeUpdates::Status& data)
+ 	{
+ 		bool check = false, fetch = false;
+-		for (const std::string id : { "edge", "ps" })
++		for (const std::string id : { "edge", "canary", "ps" })
+ 		{
+ 			auto row = EmbercadeUpdates::emulator(data, id);
+ 			if (row["state"].empty()) continue;
+@@ -174,6 +174,8 @@
+ 		if (state.empty()) { addEntry(_("UPDATE SERVICE UNAVAILABLE")); return; }
+ 		std::string message = statusText(row);
+ 		if (row["error"] == "network") message = _("Could not reach GitHub. Try again later.");
++		else if (row["error"] == "backup")
++			message = pgettext("embercade-check", "Save backup failed. Check the backup folder and free space.");
+ 		else if (row["error"] == "storage") message = _("Check free space and write permissions.");
+ 		else if (row["error"] == "busy") message = tr("Close the game or emulator settings and try again.");
+ 		else if (row["error"] == "changed") message = tr("The file changed. Check for updates again.");
+@@ -227,11 +229,12 @@
+ 					tr("Restore the previous emulator and reopen the library?"));
+ 			}
+ 			details(_("LAST CHECK"), row["last_check"].empty() ? _("NEVER") : row["last_check"]);
+-			details(tr("SOURCE"), page == "edge" ? "GitHub   has207/xenia-edge" : "GitHub   shadps4-emu/shadPS4");
++			details(tr("SOURCE"), page == "edge" ? "GitHub   has207/xenia-edge" :
++				page == "canary" ? "GitHub   xenia-canary/xenia-canary" : "GitHub   shadps4-emu/shadPS4");
+ 		}
+ 		if (!EmbercadeUpdates::busyState(state) && state != "external")
+-			mMenu.addEntry(tr("CHOOSE LOCAL FILE"), true, [window = mWindow, ps = page == "ps"] {
+-				EmbercadeChecks::chooseEmulatorFile(window, ps);
++			mMenu.addEntry(tr("CHOOSE LOCAL FILE"), true, [window = mWindow, id = page] {
++				EmbercadeChecks::chooseEmulatorFile(window, id);
+ 			}, "", false, false, "local");
+ 	}
+ 
+@@ -327,6 +330,19 @@
+ 	}
+ 
+ public:
++	static bool hasBackup(const std::string& id)
++	{
++		auto data = EmbercadeUpdates::emulator(EmbercadeUpdates::monitor().data, id);
++		return !data["previous"].empty() && !EmbercadeUpdates::busyState(data["state"]);
++	}
++
++	static void confirmRestore(Window* window, const std::string& id)
++	{
++		auto question = nameOf(id) + "\n" + tr("Restore the previous emulator and reopen the library?");
++		window->pushGui(new GuiMsgBox(window, question, _("NO"), nullptr,
++			_("YES"), [window, id] { send(window, "emu-restore", id); }));
++	}
++
+ 	explicit GuiEmbercadeUpdates(Window* window, const std::string& id = {}) :
+ 		GuiSettings(window, id.empty() ? _("SOFTWARE UPDATES") :
+ 			id == "all" ? tr("EMULATOR UPDATES") : nameOf(id)), page(id)
+diff --git a/es-app/src/guis/GuiGameOptions.cpp b/es-app/src/guis/GuiGameOptions.cpp
+--- a/es-app/src/guis/GuiGameOptions.cpp
++++ b/es-app/src/guis/GuiGameOptions.cpp
+@@ -1,4 +1,5 @@
+ #include "GuiGameOptions.h"
++#include "guis/GuiEmbercadeSystemCheck.h"
+ #include "guis/GuiGamelistFilter.h"
+ #include "scrapers/Scraper.h"
+ #include "views/gamelist/IGameListView.h"
+@@ -49,6 +50,15 @@
+ 
+ 	addChild(&mMenu);
+ 
++	if (game->getType() == GAME && !game->isPlaceHolder() &&
++		game->getSourceFileData()->getSystem()->getName() == "xbox360" &&
++		UIModeController::getInstance()->isUIModeFull())
++	{
++		const auto rom = game->getSourceFileData()->getPath();
++		mMenu.addEntry(pgettext("embercade-check", "CHOOSE EMULATOR"), true,
++			[window, rom] { EmbercadeChecks::openXboxChoice(window, rom); });
++	}
++
+ 	bool isImageViewer = game->getSourceFileData()->getSystem()->hasPlatformId(PlatformIds::IMAGEVIEWER);
+ 	bool hasManual = ApiSystem::getInstance()->isScriptingSupported(ApiSystem::ScriptId::PDFEXTRACTION) && Utils::FileSystem::exists(game->getMetadata(MetaDataId::Manual));
+ 	bool hasMagazine = ApiSystem::getInstance()->isScriptingSupported(ApiSystem::ScriptId::PDFEXTRACTION) && Utils::FileSystem::exists(game->getMetadata(MetaDataId::Magazine));
+diff --git a/es-app/src/guis/GuiMenu.cpp b/es-app/src/guis/GuiMenu.cpp
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -216,6 +216,8 @@
+ 	if (EmbercadeUpdates::enabled())
+ 		s->addEntry(_("SOFTWARE UPDATES"), true, [window] { window->pushGui(new GuiEmbercadeUpdates(window)); });
+ 	s->addEntry(pgettext("embercade-check", "SYSTEM CHECK"), true, [window] { EmbercadeChecks::open(window); });
++	s->addEntry(pgettext("embercade-check", "BACKUPS"), true, [window] { EmbercadeChecks::openBackups(window); });
++	s->addEntry(pgettext("embercade-check", "XBOX 360 EMULATOR"), true, [window] { EmbercadeChecks::openXboxChoice(window); });
+ 	s->addEntry(pgettext("embercade-check", "CHANGE SETUP"), true, [window] { EmbercadeChecks::openSettings(window); });
+ 	s->addEntry(pgettext("embercade-check", "RECENT LAUNCH ERRORS"), true, [window] { EmbercadeChecks::openHistory(window); });
+ 	s->addEntry(pgettext("embercade-check", "SYSTEM INFORMATION"), true, [window] { EmbercadeChecks::openInformation(window); });
+@@ -4960,7 +4962,13 @@
+ 	std::string currentEmulator = fileData != nullptr ? fileData->getEmulator(false) : systemData->getEmulator(false);
+ 	std::string currentCore = fileData != nullptr ? fileData->getCore(false) : systemData->getCore(false);
+ 
+-	if (systemData->hasEmulatorSelection())
++	if (systemData->getName() == "xbox360")
++	{
++		const auto rom = fileData ? fileData->getSourceFileData()->getPath() : std::string();
++		systemConfiguration->addEntry(pgettext("embercade-check", "CHOOSE EMULATOR"), true,
++			[mWindow, rom] { EmbercadeChecks::openXboxChoice(mWindow, rom); });
++	}
++	else if (systemData->hasEmulatorSelection())
+ 	{
+ 		auto emulChoice = std::make_shared<OptionListComponent<std::string>>(mWindow, _("Emulator"), false);
+ 		emulChoice->add(_("AUTO"), "", false);
+diff --git a/es-app/src/main.cpp b/es-app/src/main.cpp
+--- a/es-app/src/main.cpp
++++ b/es-app/src/main.cpp
+@@ -910,7 +910,7 @@
+ 			if (!ready.valid() && !screensaver.isScreenSaverActive() && monitor.poll(SDL_GetTicks()))
+ 			{
+ 				auto& status = monitor.data;
+-				for (const std::string id : { "edge", "ps" })
++				for (const std::string id : { "edge", "canary", "ps" })
+ 				{
+ 					auto row = EmbercadeUpdates::emulator(status, id);
+ 					if (row["notify"] != "1") continue;
+@@ -927,7 +927,7 @@
+ 						if (!text.empty()) text += "  " + row["available"];
+ 					}
+ 					if (text.empty()) continue;
+-					window.displayNotificationMessage((id == "edge" ? "Xenia Edge   " : "shadPS4   ") + text, 6000);
++					window.displayNotificationMessage(EmbercadeUpdates::providerName(id) + "   " + text, 6000);
+ 					EmbercadeUpdates::command("emu-ack", id);
+ 				}
+ 				if (status.count("notify") && status.at("notify") == "1")
+diff --git a/locale/lang/de/LC_MESSAGES/emulationstation2.po b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4752,3 +4752,59 @@
+ msgctxt "embercade-emulators"
+ msgid "VERSION SKIPPED"
+ msgstr "VERSION ÜBERSPRUNGEN"
++
++msgctxt "embercade-check"
++msgid "AVAILABLE"
++msgstr "VERFÜGBAR"
++
++msgctxt "embercade-check"
++msgid "BACKUPS"
++msgstr "DATENSICHERUNG"
++
++msgctxt "embercade-check"
++msgid "CHOOSE EMULATOR"
++msgstr "EMULATOR AUSWÄHLEN"
++
++msgctxt "embercade-check"
++msgid "Check for a second Xbox 360 profile folder in the emulator settings. No saves were moved."
++msgstr "Prüfe in den Emulator-Einstellungen, ob es einen zweiten Xbox 360-Profilordner gibt. Deine Spielstände blieben unverändert."
++
++msgctxt "embercade-check"
++msgid "Could not save this emulator choice."
++msgstr "Die Emulator-Auswahl konnte nicht gespeichert werden."
++
++msgctxt "embercade-check"
++msgid "EMULATOR FOR THIS GAME"
++msgstr "EMULATOR FÜR DIESES SPIEL"
++
++msgctxt "embercade-check"
++msgid "EMULATOR SAVED"
++msgstr "EMULATOR GESPEICHERT"
++
++msgctxt "embercade-check"
++msgid "Edge and Canary share your Xbox 360 saves."
++msgstr "Edge und Canary nutzen dieselben Xbox 360-Spielstände."
++
++msgctxt "embercade-check"
++msgid "PREVIOUS VERSION"
++msgstr "VORHERIGE VERSION"
++
++msgctxt "embercade-check"
++msgid "SELECTED"
++msgstr "AUSGEWÄHLT"
++
++msgctxt "embercade-check"
++msgid "Save backup failed. Check the backup folder and free space."
++msgstr "Sicherung fehlgeschlagen. Prüfe den Sicherungsordner und den freien Speicherplatz."
++
++msgctxt "embercade-check"
++msgid "Set up this emulator first."
++msgstr "Emulator zuerst einrichten."
++
++msgctxt "embercade-check"
++msgid "XBOX 360 EMULATOR"
++msgstr "XBOX 360-STANDARDEMULATOR"
++
++msgctxt "embercade-check"
++msgid "XENIA CANARY (XBOX 360)"
++msgstr "XENIA CANARY (XBOX 360)"
+diff --git a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4718,3 +4718,59 @@
+ msgctxt "embercade-emulators"
+ msgid "VERSION SKIPPED"
+ msgstr "VERSION SKIPPED"
++
++msgctxt "embercade-check"
++msgid "AVAILABLE"
++msgstr "AVAILABLE"
++
++msgctxt "embercade-check"
++msgid "BACKUPS"
++msgstr "BACKUPS"
++
++msgctxt "embercade-check"
++msgid "CHOOSE EMULATOR"
++msgstr "CHOOSE EMULATOR"
++
++msgctxt "embercade-check"
++msgid "Check for a second Xbox 360 profile folder in the emulator settings. No saves were moved."
++msgstr "Check for a second Xbox 360 profile folder in the emulator settings. No saves were moved."
++
++msgctxt "embercade-check"
++msgid "Could not save this emulator choice."
++msgstr "Could not save this emulator choice."
++
++msgctxt "embercade-check"
++msgid "EMULATOR FOR THIS GAME"
++msgstr "EMULATOR FOR THIS GAME"
++
++msgctxt "embercade-check"
++msgid "EMULATOR SAVED"
++msgstr "EMULATOR SAVED"
++
++msgctxt "embercade-check"
++msgid "Edge and Canary share your Xbox 360 saves."
++msgstr "Edge and Canary share your Xbox 360 saves."
++
++msgctxt "embercade-check"
++msgid "PREVIOUS VERSION"
++msgstr "PREVIOUS VERSION"
++
++msgctxt "embercade-check"
++msgid "SELECTED"
++msgstr "SELECTED"
++
++msgctxt "embercade-check"
++msgid "Save backup failed. Check the backup folder and free space."
++msgstr "Save backup failed. Check the backup folder and free space."
++
++msgctxt "embercade-check"
++msgid "Set up this emulator first."
++msgstr "Set up this emulator first."
++
++msgctxt "embercade-check"
++msgid "XBOX 360 EMULATOR"
++msgstr "XBOX 360 EMULATOR"
++
++msgctxt "embercade-check"
++msgid "XENIA CANARY (XBOX 360)"
++msgstr "XENIA CANARY (XBOX 360)"
+diff --git a/es-core/src/EmbercadeSystemFile.h b/es-core/src/EmbercadeSystemFile.h
+new file mode 100644
+--- /dev/null
++++ b/es-core/src/EmbercadeSystemFile.h
+@@ -0,0 +1,49 @@
++#pragma once
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <vector>
++
++namespace EmbercadeSystemFile
++{
++// The compatibility link lives on the runtime volume. Stage beside the
++// actual settings file so an incomplete write never truncates the original.
++inline bool save(const std::string& path, const std::vector<std::string>& lines, const std::string& removed)
++{
++	char* resolved = realpath(path.c_str(), nullptr);
++	if (!resolved) return false;
++	const std::string target(resolved);
++	free(resolved);
++	if (path == "/userdata/system/batocera.conf" &&
++		target != "/userdata/system/xdg/config/embercade/batocera.conf") return false;
++	struct stat before{}, current{};
++	if (lstat(target.c_str(), &before) || !S_ISREG(before.st_mode) ||
++		before.st_uid != geteuid() || before.st_nlink != 1) return false;
++	std::string temp = target + ".XXXXXX";
++	const int fd = mkstemp(&temp[0]);
++	if (fd < 0) return false;
++	auto file = fdopen(fd, "wb");
++	bool ok = file != nullptr;
++	if (file)
++	{
++		for (const auto& line : lines)
++		{
++			if (line == removed) continue;
++			if (fwrite(line.data(), 1, line.size(), file) != line.size() || fputc('\n', file) == EOF)
++			{
++				ok = false;
++				break;
++			}
++		}
++		if (fflush(file) || fsync(fd)) ok = false;
++		if (fclose(file)) ok = false;
++	}
++	else close(fd);
++	if (ok && !lstat(target.c_str(), &current) && before.st_dev == current.st_dev &&
++		before.st_ino == current.st_ino && !rename(temp.c_str(), target.c_str())) return true;
++	unlink(temp.c_str());
++	return false;
++}
++}
+diff --git a/es-core/src/SystemConf.cpp b/es-core/src/SystemConf.cpp
+--- a/es-core/src/SystemConf.cpp
++++ b/es-core/src/SystemConf.cpp
+@@ -1,3 +1,4 @@
+ #include "SystemConf.h"
++#include "EmbercadeSystemFile.h"
+ #include <iostream>
+ #include <fstream>
+@@ -127,4 +128,5 @@
+ 			fileLines.push_back(line);
+ 
++		if (filein.bad()) return false;
+ 		filein.close();
+ 	}
+@@ -185,24 +187,7 @@
+ 	LOG(LogDebug) << "saveSystemConf :  " << lastTime;
+ 
+-	std::ofstream fileout(mSystemConfFileTmp); //Temporary file
+-	if (!fileout)
+-	{
+-		LOG(LogError) << "Unable to open for saving :  " << mSystemConfFileTmp << "\n";
+-		return false;
+-	}
+-	for (int i = 0; i < fileLines.size(); i++) 
+-	{
+-		if (fileLines[i] != removeID)
+-			fileout << fileLines[i] << "\n";
+-	}
+-
+-	fileout.close();
+-	
+-	std::ifstream  src(mSystemConfFileTmp, std::ios::binary);
+-	std::ofstream  dst(mSystemConfFile, std::ios::binary);
+-	dst << src.rdbuf();
+-
+-	remove(mSystemConfFileTmp.c_str());
++	if (!EmbercadeSystemFile::save(mSystemConfFile, fileLines, removeID))
++		return false;
+ 	changedConf.clear();
+ 
+ 	return true;

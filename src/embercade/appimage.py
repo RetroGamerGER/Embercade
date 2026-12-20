@@ -441,11 +441,15 @@ def _check_packaged_launchers(appdir: Path) -> None:
             "EMBERCADE_EXTERNAL_PROVIDER_HOME": "/profile", "EMBERCADE_EXTERNAL_PROVIDER_TMPDIR": "/tmp",
             "EMBERCADE_EXTERNAL_PROVIDER_EXECUTABLE": "/probe/Test Provider",
         })
-        # Xenia's game route uses the default provider ID. Settings and
-        # shadPS4 pass it explicitly. No emulator or game file is involved.
+        # Keep coverage of the legacy implicit Edge ID and exercise the
+        # distinct managed routes. No emulator or game file is involved.
+        canary = ["--log_file=/tmp/test.log", "--storage_root=/profile/config/emulators/XeniaCanary",
+                  "--content_root=/profile/data/saves/xbox360", "--cache_root=/profile/cache/xenia-canary"]
         for label, provider, args in (
             ("Xenia Edge game", None, ["--log_file=/tmp/test.log", "/tmp/Test Game.iso"]),
             ("Xenia Edge settings", "xenia-edge", ["--log_file=/tmp/test.log"]),
+            ("Xenia Canary game", "xenia-canary", [*canary, "/tmp/Test Game.iso"]),
+            ("Xenia Canary settings", "xenia-canary", canary),
             ("shadPS4 game", "shadps4", ["-g", "/tmp/Test Game/eboot.bin", "--fullscreen", "true"]),
             ("shadPS4 settings", "shadps4", ["-b"]),
         ):
@@ -453,7 +457,8 @@ def _check_packaged_launchers(appdir: Path) -> None:
                 env.pop("EMBERCADE_EXTERNAL_PROVIDER_ID", None)
             else:
                 env["EMBERCADE_EXTERNAL_PROVIDER_ID"] = provider
-            cwd = "/profile/config/emulators" + ("" if provider == "shadps4" else "/Xenia")
+            directory = {"shadps4": "", "xenia-canary": "/XeniaCanary"}.get(provider, "/Xenia")
+            cwd = "/profile/config/emulators" + directory
             check(label, ["/image/usr/bin/embercade-provider-runner", *args], cwd=cwd,
                   status=73, expected=json.dumps([provider, *args]))
 

@@ -104,7 +104,12 @@ int main(int argc, char** argv)
     def test_native_editors_match_cli_allowlist_and_catalogs(self):
         from embercade.first_run import WIZARD_SECTIONS
         source, = PATCHES.glob("0021-*.patch")
-        text = source.read_text()
+        additions, = PATCHES.glob("0023-*.patch")
+        # 0023 also changes the update page. Only the system-check catalog
+        # uses the local tr() shorthand in GuiEmbercadeSystemCheck.cpp.
+        sections = additions.read_text().split("diff --git ")
+        text = source.read_text() + "\n".join(section for section in sections
+                                            if not section.startswith("a/es-app/src/guis/GuiEmbercadeUpdates.h"))
         destinations = re.findall(r'^\+\s*\{ "(\w+)", "([^"]+)", (?:false|true) \},?$', text, re.M)
         self.assertCountEqual([row[0] for row in destinations], WIZARD_SECTIONS)
         labels = {row[1] for row in destinations}
@@ -151,7 +156,7 @@ int main(int argc, char** argv)
     def test_launch_failures_are_single_use_whitelisted_codes(self):
         path = self.root / "launch notice"
         for reason in ("game", "emulator", "core", "bios", "firmware", "busy", "controller",
-                       "config", "runtime", "failed", "unrecognized", "x" * 256):
+                       "config", "runtime", "failed", "backup", "xenia-profile", "unrecognized", "x" * 256):
             path.write_text("start-" + reason + "\n")
             result = subprocess.run([self.probe, "notice", path], timeout=3)
             self.assertEqual(result.returncode, int(reason in ("unrecognized", "x" * 256)))

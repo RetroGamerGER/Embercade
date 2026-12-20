@@ -118,9 +118,12 @@ class AppImageTests(unittest.TestCase):
                 self.assertNotIn("PYTHONPATH", env)
                 self.assertNotIn("SteamAppId", env)
                 actions.append(cmd[cmd.index("--") + 2:])
+            canary = ["--log_file=/tmp/test.log", "--storage_root=/profile/config/emulators/XeniaCanary",
+                      "--content_root=/profile/data/saves/xbox360", "--cache_root=/profile/cache/xenia-canary"]
             self.assertEqual(actions, [
                 ["--version"], ["emulator-settings", "--list"],
                 ["--log_file=/tmp/test.log", "/tmp/Test Game.iso"], ["--log_file=/tmp/test.log"],
+                [*canary, "/tmp/Test Game.iso"], canary,
                 ["-g", "/tmp/Test Game/eboot.bin", "--fullscreen", "true"], ["-b"],
             ])
             self.assertEqual(verify_appdir(appdir), before)

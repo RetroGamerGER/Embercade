@@ -5,6 +5,8 @@ import os
 
 SUPPORTED_LANGUAGES = ("de", "en")
 GERMAN = {
+    "Another Xbox 360 save folder exists in {folder}/content. Back up both folders and check saves/xbox360 before continuing.": "Unter {folder}/content gibt es einen weiteren Xbox-360-Speicherordner. Sichere beide Ordner und prüfe saves/xbox360, bevor du fortfährst.",
+    "Cannot open the shared Xbox 360 profile. Check the Xenia settings and the saves/xbox360 folder.": "Das gemeinsame Xbox-360-Profil lässt sich nicht öffnen. Prüfe die Xenia-Einstellungen und den Ordner saves/xbox360.",
     "Setup could not finish (exit {code}). Check the selected folders, permissions and free space. Completed file imports may already be present when you retry.": "Die Einrichtung konnte nicht abgeschlossen werden (Exit {code}). Prüfe die ausgewählten Ordner, Zugriffsrechte und den freien Speicherplatz. Bereits importierte Dateien können beim nächsten Versuch vorhanden sein.",
  'Pacman unavailable': 'Pacman nicht verfügbar',
  'Pacman is not available. Install host software manually or make pacman available on your Arch-based system. No packages have been installed.': 'Pacman ist nicht verfügbar. Installiere Host-Software manuell oder stelle pacman auf deinem Arch-basierten System bereit. Es wurden keine Pakete installiert.',
@@ -1097,6 +1099,21 @@ GERMAN.update({
     "RetroArch cores": "RetroArch-Kerne",
     "RetroArch cores folder": "Ordner mit RetroArch-Kernen",
     "Xbox 360 · Xenia Edge": "Xbox 360 · Xenia Edge",
+    "Xbox 360 · Xenia Canary": "Xbox 360 · Xenia Canary",
+    "Xenia Canary AppImage": "Xenia-Canary-AppImage",
+    "Backup failed. Check the backup folder and free space.":
+        "Sicherung fehlgeschlagen. Prüfe den Sicherungsordner und den freien Speicherplatz.",
+    "Xbox 360 and PlayStation 4 (optional)": "Xbox 360 und PlayStation 4 (optional)",
+    "Xenia Edge AppImage folder (optional)": "Ordner mit der Xenia-Edge-AppImage (optional)",
+    "Xenia Canary AppImage (optional)": "Xenia-Canary-AppImage (optional)",
+    "Xenia Canary: {path}": "Xenia Canary: {path}",
+    "Choose your own AppImages or skip these fields. Embercade keeps your originals.":
+        "Wähle deine AppImages aus oder überspringe diese Felder. Deine Originaldateien bleiben erhalten.",
+    "Edge and Canary share Xbox 360 saves. Edge is the default. Change it in the Xbox 360 settings or for a single game.":
+        "Edge und Canary nutzen dieselben Xbox-360-Spielstände. Edge ist voreingestellt. Du kannst den Emulator für die Xbox 360 oder für ein einzelnes Spiel ändern.",
+    "Check Xenia Canary file": "Xenia-Canary-Datei prüfen",
+    "Select the Linux AppImage for Xenia Canary or clear the field to skip it.":
+        "Wähle die Linux-AppImage von Xenia Canary oder leere das Feld, um diesen Schritt zu überspringen.",
     "Use this emulator file?": "Diese Emulator-Datei verwenden?",
     "Only continue if you trust this file. If it replaces a managed copy, you can restore the old version in Emulator Updates.":
         "Fahre nur fort, wenn du der Datei vertraust. Eine ersetzte Kopie kannst du unter „Emulator-Updates“ wiederherstellen.",
@@ -1149,6 +1166,54 @@ GERMAN.update({
         "Es konnten keine passenden RetroArch-Kerne importiert werden. Vorhandene Dateien bleiben erhalten.",
     "Choose readable folders outside Embercade's writable directories.":
         "Wähle lesbare Ordner außerhalb der Verzeichnisse, in denen Embercade Daten speichert.",
+})
+
+
+GERMAN.update({
+    "Backups": "Datensicherung",
+    "Saves and settings": "Spielstände und Einstellungen",
+    "Emulator settings": "Emulator-Einstellungen",
+    "Saved games": "Spielstände",
+    "Manual backup": "Manuelle Sicherung",
+    "Before switching": "Vor dem Wechsel",
+    "Before update": "Vor dem Update",
+    "Before restore": "Vor der Wiederherstellung",
+    "Backup preferences could not be read. Check the options and save them again.":
+        "Die Sicherungseinstellungen sind nicht lesbar. Prüfe die Optionen und speichere sie erneut.",
+    "Choose what to back up.": "Was möchtest du sichern?",
+    "Saves include both Xenia versions. Emulator settings include game choices. ROMs, BIOS folders and Embercade account files are excluded.":
+        "Beide Xenia-Versionen nutzen dieselben Spielstände. Die Einstellungen enthalten auch die Emulatorwahl pro Spiel. ROMs, BIOS-Ordner und Embercade-Kontodateien bleiben außen vor.",
+    "The backup folder is unavailable. Reconnect the drive or change the folder in Backup options.":
+        "Sicherungsordner nicht erreichbar. Verbinde das Laufwerk erneut oder ändere den Ordner unter Sicherungsoptionen.",
+    "Choose a backup to restore.": "Welche Sicherung möchtest du wiederherstellen?",
+    "No backups in this folder yet.": "In diesem Ordner gibt es noch keine Sicherungen.",
+    "Latest backup · {info}": "Letzte Sicherung · {info}",
+    "Create backup": "Sicherung erstellen",
+    "Restore backup": "Sicherung wiederherstellen",
+    "Backup options": "Sicherungsoptionen",
+    "Before emulator updates · {status}": "Sicherung vor Emulator-Updates · {status}",
+    "Enabled": "Ein",
+    "Disabled": "Aus",
+    "Backup folder · {folder}": "Sicherungsordner · {folder}",
+    "Back up saves and settings before emulator updates": "Spielstände und Einstellungen vor Emulator-Updates sichern",
+    "Keep {count} backups per type": "{count} Sicherungen pro Art behalten",
+    "Storage location": "Speicherort",
+    "Default Embercade folder": "Standardordner von Embercade",
+    "Use default folder": "Standardordner verwenden",
+    "Choose a trusted folder outside your game and BIOS folders. Backups are private ZIP files without encryption. Changing the location leaves existing copies where they are.":
+        "Wähle einen vertrauenswürdigen Ordner außerhalb deiner Spiele- und BIOS-Ordner. Die privaten ZIP-Dateien sind unverschlüsselt. Vorhandene Sicherungen bleiben beim Wechsel am bisherigen Ort.",
+    "Nothing to back up": "Nichts zu sichern",
+    "This selection contains no eligible files yet.": "Für diese Auswahl gibt es noch keine Dateien.",
+    "Backup verified": "Sicherung erstellt und geprüft",
+    "Restore this backup?": "Diese Sicherung wiederherstellen?",
+    "Embercade will first back up the current files, then replace matching files. Other files stay in place. Only restore trusted backups.":
+        "Embercade sichert zuerst den aktuellen Stand. Danach werden gleichnamige Dateien ersetzt. Andere Dateien bleiben erhalten. Stelle nur vertrauenswürdige Sicherungen wieder her.",
+    "Backup restored": "Sicherung wiederhergestellt",
+    "Previous files saved · {info}": "Vorheriger Stand gesichert · {info}",
+    "No previous files needed a safety copy.": "Es waren keine vorhandenen Dateien zu sichern.",
+    "Backup action unavailable": "Datensicherung nicht möglich",
+    "Close other games and settings. Check the backup folder, file permissions, available space and backup integrity.":
+        "Schließe andere Spiele und Einstellungen. Prüfe den Sicherungsordner, die Dateirechte, den freien Speicherplatz und die Sicherungsdatei.",
 })
 
 

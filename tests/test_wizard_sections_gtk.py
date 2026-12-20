@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 import tomllib
 import unittest
 from unittest.mock import Mock, patch
@@ -62,6 +63,64 @@ class SectionGtkTests(unittest.TestCase):
         self.pad.poll.return_value = {button} if button is not None else set()
         self.wizard._poll_gamepad()
         self.pad.poll.return_value = set()
+
+    def press(self, button):
+        self.button(button)
+        self.flush()
+        until = time.monotonic() + 6
+        while self.wizard.busy and time.monotonic() < until:
+            time.sleep(.01)
+            self.flush()
+        self.assertFalse(self.wizard.busy)
+
+    def test_backup_creation_cancel_and_restore_from_controller(self):
+        from embercade import backups
+        wizard = self.open("backups")
+        page = wizard.backup_page
+        path = page.paths.saves / "xbox360/Player/save.bin"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"test progress")
+        self.assertEqual(wizard._focused_control().get_label(), "Sicherung erstellen")
+        self.press("a")
+        self.assertEqual(page.view, "create")
+        self.press("a")
+        self.assertEqual(page.view, "home")
+        self.assertEqual(len(backups.snapshots(page.paths)), 1)
+        path.write_bytes(b"next level")
+        self.press("down")
+        self.press("a")
+        self.assertEqual(page.view, "restore")
+        with patch.object(wizard, "_question", return_value=False) as confirm:
+            self.press("a")
+            confirm.assert_called_once()
+            self.assertEqual(path.read_bytes(), b"next level")
+        with patch.object(wizard, "_question", return_value=True):
+            self.press("a")
+        self.assertEqual(path.read_bytes(), b"test progress")
+        self.assertEqual(backups.snapshots(page.paths)[0].reason, "safety")
+        self.assertEqual(self.config.read_text(), self.original)
+        self.press("b")
+        self.assertTrue(wizard.closed)
+
+    def test_backup_controller_preferences_cancel_then_save(self):
+        from embercade import backups
+        wizard = self.open("backups")
+        page = wizard.backup_page
+        for action in ("down", "down", "a", "a", "b"):
+            self.press(action)
+        self.assertEqual(page.view, "home")
+        self.assertTrue(backups.preferences(page.paths).automatic)
+        for action in ("a", "a", "down", "a"):
+            self.press(action)
+        self.assertEqual(page.view, "options")
+        self.assertFalse(page.auto.get_active())
+        self.assertEqual(page.count.get_active_id(), "10")
+        page.folder.set_text(str(self.root))
+        for action in ("down", "down", "down", "a"):
+            self.press(action)
+        self.assertEqual(page.view, "home")
+        self.assertEqual(backups.preferences(page.paths), backups.Preferences(self.root, False, 10))
+        self.assertEqual(self.config.read_text(), self.original)
 
     def test_back_from_every_page_preserves_the_original_profile_in_both_languages(self):
         for language in ("de", "en"):

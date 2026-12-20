@@ -25,18 +25,59 @@ class NativeUpdateTests(unittest.TestCase):
         cls.addClassCleanup(cls.work.cleanup)
         root = Path(cls.work.name)
         for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0018", "EmbercadeUpdates"),
-                             ("0022", "EmbercadeUpdates")):
+                             ("0022", "EmbercadeUpdates"), ("0023", "EmbercadeUpdates"),
+                             ("0023", "EmbercadeXenia")):
             source, = (PROJECT / "patches/emulationstation").glob(number + "-*.patch")
             subprocess.run(["git", "apply", "--no-index", "--include=es-app/src/" + name + ".h",
                             source], cwd=root, check=True,
                            env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent)))
+        subprocess.run(["git", "apply", "--no-index", "--include=es-core/src/EmbercadeSystemFile.h",
+                        source], cwd=root, check=True,
+                       env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(root.parent)))
         probe = root / "probe.cpp"
         probe.write_text(r'''
 #include "EmbercadeUpdates.h"
+#include "EmbercadeXenia.h"
+#include "es-core/src/EmbercadeSystemFile.h"
+#include <csignal>
+#include <sys/resource.h>
 #include <iostream>
+
+struct Settings {
+    std::map<std::string, std::string> values;
+    bool writable = true;
+    std::string get(const std::string& key) { return values[key]; }
+    void set(const std::string& key, const std::string& value) { values[key] = value; }
+    bool saveSystemConf() { return writable; }
+};
 
 int main(int argc, char** argv)
 {
+    if (argc == 5 && std::string(argv[2]) == "save")
+    {
+        if (std::string(argv[4]) == "full") {
+            signal(SIGXFSZ, SIG_IGN);
+            const struct rlimit limit = {5, 5};
+            if (setrlimit(RLIMIT_FSIZE, &limit)) return 3;
+        }
+        const std::string value = "xbox360.emulator=xenia-canary";
+        return EmbercadeSystemFile::save(argv[3], {"removed", value}, "removed") ? 0 : 1;
+    }
+    if (argc == 5 && std::string(argv[2]) == "xbox")
+    {
+        Settings conf;
+        if (!EmbercadeXenia::select(conf, "", "xenia-edge")) return 1;
+        const auto key = EmbercadeXenia::section(argv[3]);
+        if (key.empty() || !EmbercadeXenia::select(conf, argv[3], "xenia-canary")) return 2;
+        const auto original = conf.values;
+        conf.writable = std::string(argv[4]) != "refuse";
+        const auto option = conf.writable ? argv[4] : "xenia-edge";
+        if (EmbercadeXenia::select(conf, argv[3], option) != conf.writable) return 3;
+        if (!conf.writable && original != conf.values) return 4;
+        for (const auto& pair : conf.values)
+            if (!pair.second.empty()) std::cout << pair.first << "=" << pair.second << "\n";
+        return 0;
+    }
     if (argc > 2 && std::string(argv[2]) != "inspect-emulators")
         return EmbercadeUpdates::command(argv[2], argc > 3 ? argv[3] : "", argv[1]) ? 0 : 1;
     auto status = EmbercadeUpdates::readStatus(argv[1]);
@@ -47,9 +88,10 @@ int main(int argc, char** argv)
         EmbercadeUpdates::Monitor monitor;
         monitor.data = status;
         std::cout << monitor.automatic() << " " << monitor.busy() << "\n";
-        for (auto id : { "edge", "ps" })
+        for (auto id : { "edge", "ps", "canary" })
         {
             auto row = EmbercadeUpdates::emulator(status, id);
+            if (row.empty()) continue;
             std::cout << id << " " << row["version"] << " "
                       << EmbercadeUpdates::canCheck(row["state"]) << " "
                       << EmbercadeUpdates::batchDownload(row) << "\n";
@@ -82,6 +124,19 @@ int main(int argc, char** argv)
     def run_client(self, *args):
         return subprocess.run([self.probe, self.client, *args], env=self.env, text=True,
                               capture_output=True, timeout=10)
+
+    def test_choice_writer_keeps_compatibility_link_and_survives_full_disk(self):
+        target = self.client.parent / "config/batocera.conf"
+        target.parent.mkdir()
+        target.write_text("xbox360.emulator=xenia-edge\n")
+        link = self.client.parent / "batocera.conf"
+        link.symlink_to(target)
+        self.assertEqual(self.run_client("save", link, "full").returncode, 1)
+        self.assertEqual(target.read_text(), "xbox360.emulator=xenia-edge\n")
+        self.assertEqual(self.run_client("save", link, "ok").returncode, 0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(target.read_text(), "xbox360.emulator=xenia-canary\n")
+        self.assertEqual(list(target.parent.iterdir()), [target])
 
     def test_native_presets_and_custom_settings_use_real_host_without_network(self):
         save_preferences(preset("manual"), self.env)
@@ -138,6 +193,8 @@ int main(int argc, char** argv)
              ["0 0", "edge 77f2cca 1 0", "ps 0.19.0 1 0"]),
             ("emulator_auto\t1\nedge_state\tavailable\nps_state\texternal\n",
              ["1 0", "edge 77f2cca 1 0", "ps 0.19.0 0 0"]),
+            ("emulator_auto\t1\ncanary_state\tdownloading\ncanary_version\tabc1234\n",
+             ["1 1", "edge 77f2cca 0 0", "ps 0.19.0 0 0", "canary abc1234 0 0"]),
         ):
             with self.subTest(extra=extra):
                 self.script("printf '%s' '" + base + extra + "'")
@@ -149,10 +206,30 @@ int main(int argc, char** argv)
         self.script('test "$1" = updates && test "$#" -eq 3 || exit 9\nprintf "%s %s" "$2" "$3"')
         for command, value in (("check", "all"), ("fetch", "edge"), ("pause", "ps"),
                                ("restart", "edge"), ("exit", "ps"), ("restore", "ps"),
-                               ("mode", "ps-manual"), ("mode", "edge-automatic")):
+                               ("mode", "ps-manual"), ("mode", "edge-automatic"),
+                               ("mode", "canary-automatic"), ("fetch", "canary")):
             with self.subTest(command=command, value=value):
                 result = self.run_client("emu-" + command, value)
                 self.assertEqual((result.returncode, result.stdout), (0, f"emu-{command} {value}"))
+
+    def test_xbox_selection_persists_paired_keys_and_inherits_after_reset(self):
+        standard = {"xbox360.emulator=xenia-edge", "xbox360.core=xenia-edge"}
+        for rel in ('Disc 1/default.xex', 'Disc 2/default.xex', 'Ä 😀 #=\n"[]/Title.iso', 'a' * 244 + '.iso'):
+            path = '/userdata/roms/xbox360/' + rel
+            prefix = f'xbox360["{rel.encode().hex()}"]'
+            for value in ("xenia-canary", "xenia-edge", "", "refuse"):
+                with self.subTest(path=path, value=value):
+                    result = self.run_client("xbox", path, value)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    selected = "xenia-canary" if value == "refuse" else value
+                    overrides = {f"{prefix}.{k}={selected}" for k in ("emulator", "core")} if selected else set()
+                    self.assertEqual(set(result.stdout.splitlines()), standard | overrides)
+
+    def test_xbox_selection_rejects_non_games_and_unknown_emulators(self):
+        for path in ("", "outside.iso", "/userdata/roms/ps4/X", "/userdata/roms/xbox360/",
+                     "/userdata/roms/xbox360/../X", "/userdata/roms/xbox360//X"):
+            self.assertEqual(self.run_client("xbox", path, "xenia-edge").returncode, 2)
+        self.assertEqual(self.run_client("xbox", "/userdata/roms/xbox360/X", "shadps4").returncode, 3)
 
     def test_no_helper_is_spawned_if_the_service_is_not_present(self):
         self.env.pop("EMBERCADE_UPDATE_SOCKET")

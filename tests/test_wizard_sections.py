@@ -45,7 +45,7 @@ class WizardSectionTests(unittest.TestCase):
         return save_fields(self.config, self.config.read_text(), section, values, self.env)
 
     def test_api_forwards_section_and_separates_cancel_save_and_regular_setup(self):
-        self.assertEqual(set(WIZARD_SECTIONS), set(FIELD_SECTIONS) | {"software", "controller", "ps3", "xbox"})
+        self.assertEqual(set(WIZARD_SECTIONS), set(FIELD_SECTIONS) | {"software", "controller", "ps3", "xbox", "backups"})
         for section in (*WIZARD_SECTIONS, None):
             with self.subTest(section=section), patch("embercade.first_run_ui._gtk", return_value=(Mock(), Mock())), \
                     patch("embercade.first_run_ui.Wizard") as cls:
@@ -127,6 +127,7 @@ class WizardSectionTests(unittest.TestCase):
     def test_xenia_and_shadps4_use_verified_copies_and_never_overwrite(self):
         for page, key, identity in (
             ("xenia", "xenia-edge", XENIA_METADATA),
+            ("canary", "xenia-canary", {"Name": "Xenia Canary", "Exec": "xenia_canary %f", "StartupWMClass": "xenia_canary"}),
             ("shadps4", "shadps4", {"Name": "shadPS4", "Exec": "shadps4", "StartupWMClass": "shadps4;"}),
         ):
             with self.subTest(section=page), patch("embercade.imports._provider_metadata", return_value=identity):
@@ -147,7 +148,7 @@ class WizardSectionTests(unittest.TestCase):
                     self.save(page, **{page: str(source)})
                 self.assertEqual(stored.read_bytes(), data)
                 self.assertEqual(tomllib.loads(self.config.read_text()), parsed)
-        self.assertEqual(set(parsed["emulators"]), {"xenia-edge", "shadps4"})
+        self.assertEqual(set(parsed["emulators"]), {"xenia-edge", "xenia-canary", "shadps4"})
 
     def test_provider_override_and_invalid_file_leave_no_import(self):
         self.config.write_text(self.original + '[executables]\nxenia-edge="/some/executable"\n')
