@@ -9,6 +9,19 @@ Embercade is not positioned as a replacement for consoles still sold as current
 products. This is project philosophy, not a legal judgment. Existing systems
 and compatibility evidence are retained.
 
+## 1.0.7 — settings and diagnostics
+
+Individual settings are accessible from the controller menu. A local error
+history links to the affected system. Graphics, launch helper and packaged
+launcher checks extend the existing system checks. See [the user guide](docs/GETTING_STARTED.md#change-one-setting).
+
+## 1.1.0 — planned distribution support
+
+Debian, Ubuntu, Linux Mint and Fedora are targets for installation and update
+testing. The package installer in 1.0.7 still targets Arch-based systems with
+Pacman. New targets need verified package sources, a compatible runtime and
+desktop and controller tests before support can be advertised.
+
 ## 0.1 — first public release
 
 **Historical status:** implemented initial release-candidate scope under private

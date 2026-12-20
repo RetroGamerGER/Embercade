@@ -23,6 +23,10 @@ from embercade.imports import ImportError as ManagedImportError, inspect_provide
 from embercade.installer_preferences import saved_language
 
 
+WIZARD_SECTIONS = ("folders", "bios", "controller", "software", "programs", "cores",
+                   "xenia", "shadps4", "psp", "xemu", "xbox", "ps3")
+
+
 class FirstRunError(RuntimeError):
     """A wizard action cannot be performed safely."""
 
@@ -40,6 +44,7 @@ class FirstRunState:
     xemu_prepared: bool = False
     shadps4: str = ""
     language: str | None = None
+    xenia: str = ""
 
 
 def read_state(config_path: Path, environment: Mapping[str, str] | None = None) -> FirstRunState:
@@ -75,6 +80,7 @@ def read_state(config_path: Path, environment: Mapping[str, str] | None = None) 
         ppsspp_assets=ppsspp_assets,
         managed_cores=managed_cores,
         managed_xenia=managed_xenia,
+        xenia=str(xenia) if xenia else "",
         xemu_prepared=xemu_prepared,
         shadps4=shadps4.executable or "" if shadps4 else "",
         language=saved_language(config),

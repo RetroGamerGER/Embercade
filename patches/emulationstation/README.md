@@ -58,3 +58,10 @@ can open the matching check with that game's effective settings. The existing
 one-shot notice file carries only recognized reason codes. Neither raw logs
 nor user-supplied error messages are displayed. Opening setup requires a
 separate confirmation.
+
+`0021-embercade-settings-diagnostics.patch` builds on the system check worker
+and adds controller access to individual setup sections, the last launch
+failure per system and system information. Display values never become
+commands. The host validates section names again after a normal frontend
+exit. Removing one entry or the complete history needs a separate confirmed
+action. Independent readers leave the library check and its results intact.

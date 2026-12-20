@@ -32,7 +32,7 @@ You provide your own legally obtained games, BIOS/firmware files and compatible 
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.6, the filename is `Embercade-1.0.6-x86_64.AppImage`.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. For version 1.0.7, the filename is `Embercade-1.0.7-x86_64.AppImage`.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -340,6 +340,23 @@ Other themes, console decorations and compatible shaders can also be selected th
 
 ---
 
+# Change one setting
+
+Open **Embercade Settings → Change Setup**. Choose a setting and confirm. Embercade closes the library while you edit. **Save and Return** applies the change and reopens the library. **Back** leaves unsaved choices alone. A completed install or import stays in place. Choose **Full Setup Wizard** if you want to go through the entire process again.
+
+| To change | Choose |
+| --- | --- |
+| Games or BIOS location | **Games and BIOS Folders** |
+| Exit combination | **Controller and Hotkeys**. Choose a combination and try **Test Exit Combination** before saving. |
+| A program that is already installed | **Emulator Programs**. Choose **Automatic** to clear a manual selection. |
+| Missing host software | **Install Missing Software**. Review the proposed packages before confirming. |
+| A user-supplied Xenia Edge or shadPS4 AppImage | Its own emulator entry. An existing different managed copy is protected from replacement. |
+| BIOS only, RetroArch cores, PSP assets, PS3 firmware or Xbox files and EEPROM | **System Files and Cores** |
+
+Use **↑/↓** to move, **A** to select and **B** to go back. In the controller file chooser, open a folder with **A**, go up one level with **←**, select with **X** and show or hide hidden files with **Y**. If an external games drive is missing at startup, reconnect it and save the current folder choices or select a different location.
+
+Interface language, emulator settings and software updates are still in **Embercade Settings**. The language you chose for the interface also applies to the individual editors. The full wizard keeps its own language preference.
+
 # System Check
 
 From version 1.0.4 onward, open **Embercade Settings → System Check**. The first visit in a session checks the general installation and systems with games in your library. You can leave the page while Embercade checks. The scan runs locally. It leaves files and settings in place.
@@ -355,11 +372,15 @@ Change **View** with left or right on your controller. **My Systems** puts probl
 
 Select an item for details. Check the exact filename, including upper and lower case. Some systems accept alternatives. For example, 3DO with Opera needs one supported system BIOS. Xemu creates a missing EEPROM on first launch. A PS3 firmware package still needs installation. The page can also identify an existing RPCS3 installation that Embercade can import.
 
-Choose **Open Setup** when offered to leave Embercade and return to the wizard after confirmation. **Open Emulator Settings** opens the selected emulator's configuration when available. Supply your own firmware and system files. The check never downloads them.
+Choose a suggested action, such as **BIOS Folder** or **Import RetroArch Cores**, to open the relevant setting after confirmation. **Open Emulator Settings** opens the selected emulator's configuration when available. Supply your own firmware and system files. The check never downloads them.
 
 Use **Check This Item Again** after a fix, or **Check List Again** to repeat the scan. **Cancel Check** keeps the last completed results. Under **Run Check**, choose **When Opened** (default), **On Startup** or **Manually**. Startup notifications are optional. In manual mode use **Check Now** to begin.
 
 If a game fails to launch, choose **System Check** in the message to inspect the selected game, including its launch file and individual emulator or core settings. This result is separate from the rest of the system.
+
+From 1.0.7 onward, **Embercade Settings → Recent Launch Errors** shows the last failed launch for each system, newest first. Select an entry for its time, possible cause and suggestions. **Check System** runs a new check without starting a game. **Delete Entry** and **Clear History** both ask for confirmation. The local history contains a system ID, a time and a reason code. It omits filenames, paths and log output. A later successful launch leaves the record available until you delete it or a new error replaces it.
+
+**Embercade Settings → System Information** shows Embercade, Linux and Python versions where available, the desktop session, Gamescope, graphics devices and drivers, controller access and the update launcher. Use **Refresh** after reconnecting a device. Optional Vulkan and OpenGL tools can be unavailable. An unverified graphics check alone does not establish that a game will fail. For configured Xenia Edge and shadPS4 AppImages, System Check also tests the Embercade helper in the desktop user service without starting an emulator.
 
 From 1.0.5 onward, System Check also flags damaged frontend settings and conflicting PS3 save folders. If saving is disabled, close Embercade and back up your settings file before repairing it. Keep both PS3 folders until you have checked which one contains your saves. [More on the 1.0.5 changes](RELEASE_1_0_5.md)
 
@@ -383,7 +404,7 @@ To update manually, follow these steps.
 
 1. Close Embercade completely.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
-3. [Verify the 1.0.6 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
+3. [Verify the 1.0.7 download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
 4. Open the **new download** with the [setup wizard](#optional-using-the-terminal) using the `wizard` argument. To keep the current layout, choose **Update local AppImage** on the welcome page (1.0.5 or later). **Check existing setup** runs checks only. The full setup also offers **Keep a stable local AppImage copy** under **Desktop integration**.
 5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Embercade Settings → Software Updates**.
 
@@ -427,23 +448,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.6. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.7. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.6-x86_64.AppImage
-./Embercade-1.0.6-x86_64.AppImage
+chmod +x Embercade-1.0.7-x86_64.AppImage
+./Embercade-1.0.7-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.6-x86_64.AppImage wizard
+./Embercade-1.0.7-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.6-x86_64.AppImage doctor
+./Embercade-1.0.7-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

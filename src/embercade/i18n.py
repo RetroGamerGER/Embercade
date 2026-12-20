@@ -1085,6 +1085,65 @@ GERMAN.update({
 })
 
 
+GERMAN.update({
+    "↑/↓ Select · A Open · ← Parent · X Use · Y Hidden files · B Cancel":
+        "↑/↓ Auswahl · A Öffnen · ← Überordner · X Übernehmen · Y Versteckte Dateien · B Abbrechen",
+    "Save and return": "Speichern und zurück",
+    "↑/↓ Select  ·  A Change selection  ·  B Back": "↑/↓ Auswählen  ·  A Auswahl ändern  ·  B Zurück",
+    "↑/↓ Select  ·  A Confirm  ·  B Back": "↑/↓ Auswählen  ·  A Bestätigen  ·  B Zurück",
+    "Emulator programs": "Emulator-Programme",
+    "Choose installed programs": "Installierte Programme auswählen",
+    "Install missing software": "Fehlende Software installieren",
+    "RetroArch cores": "RetroArch-Kerne",
+    "RetroArch cores folder": "Ordner mit RetroArch-Kernen",
+    "Xbox 360 · Xenia Edge": "Xbox 360 · Xenia Edge",
+    "Xenia Edge AppImage": "Xenia-Edge-AppImage",
+    "shadPS4 AppImage": "shadPS4-AppImage",
+    "PSP system files": "PSP-Systemdateien",
+    "PPSSPP assets folder": "Ordner mit PPSSPP-Assets",
+    "Xbox system files": "Xbox-Systemdateien",
+    "Choose trusted programs already installed on this device. Reset a selection to use automatic detection.":
+        "Wähle vertrauenswürdige Programme auf diesem Gerät. Mit „Automatisch“ setzt du die Auswahl zurück.",
+    "Automatic": "Automatisch",
+    "Automatic · {path}": "Automatisch · {path}",
+    "Select the folder containing your trusted *_libretro.so files. Existing cores are kept.":
+        "Wähle den Ordner mit deinen vertrauenswürdigen *_libretro.so-Dateien. Vorhandene Kerne bleiben erhalten.",
+    "Select a trusted AppImage. Embercade verifies the file format and saves its own copy. Existing copies are kept.":
+        "Wähle eine vertrauenswürdige AppImage. Embercade prüft das Dateiformat und speichert eine eigene Kopie. Bestehende Kopien bleiben erhalten.",
+    "Apply these settings?": "Einstellungen übernehmen?",
+    "Embercade will use the selected programs to start games. Only continue if you trust these files.":
+        "Embercade nutzt die gewählten Programme für den Spielstart. Fahre nur fort, wenn du diesen Dateien vertraust.",
+    "Copy missing Xbox files into Embercade? Existing working files and your sources will be kept.":
+        "Fehlende Xbox-Dateien in Embercade kopieren? Bestehende Arbeitskopien und deine Quelldateien bleiben erhalten.",
+    "Check the selected files, folder permissions and available space. Completed imports can be reused.":
+        "Prüfe die ausgewählten Dateien, die Ordnerrechte und den freien Speicherplatz. Bereits importierte Dateien kannst du weiterverwenden.",
+    "Imported {new} · Already present {present} · Skipped {skipped}":
+        "Importiert {new} · Bereits vorhanden {present} · Übersprungen {skipped}",
+    "Create the missing EEPROM in Embercade's Xbox profile? Existing files are kept.":
+        "Fehlendes EEPROM im Xbox-Profil von Embercade erstellen? Vorhandene Dateien bleiben erhalten.",
+    "Settings changed while this page was open. Reopen it and try again.":
+        "Die Einstellungen haben sich zwischenzeitlich geändert. Öffne diese Seite erneut und versuche es noch einmal.",
+    "Select an existing file or folder first.": "Wähle zuerst eine vorhandene Datei oder einen Ordner.",
+    "A saved folder is unavailable. Reconnect your drive or choose another folder, then save.":
+        "Ein gespeicherter Ordner ist nicht verfügbar. Verbinde das Laufwerk erneut oder wähle einen anderen Ordner und speichere die Auswahl.",
+    "A launch setting overrides this folder. Change that setting first.":
+        "Eine Starteinstellung gibt diesen Ordner vor. Ändere zuerst diese Einstellung.",
+    "Choose a readable, executable program with an absolute path.":
+        "Wähle ein lesbares und ausführbares Programm mit vollständigem Pfad.",
+    "An explicit executable takes priority. The current program has been kept.":
+        "Ein fest vorgegebenes Programm hat Vorrang. Das aktuelle Programm bleibt ausgewählt.",
+    "Select the emulator's AppImage file.": "Wähle die AppImage-Datei des Emulators.",
+    "Another AppImage is already stored. Embercade kept it and did not replace any files.":
+        "Eine andere AppImage ist bereits gespeichert. Embercade hat sie beibehalten und keine Dateien ersetzt.",
+    "Embercade could not verify this AppImage. Select the matching emulator file.":
+        "Embercade konnte die AppImage nicht bestätigen. Wähle die passende Emulator-Datei.",
+    "No matching RetroArch cores could be imported. Existing files were kept.":
+        "Es konnten keine passenden RetroArch-Kerne importiert werden. Vorhandene Dateien bleiben erhalten.",
+    "Choose readable folders outside Embercade's writable directories.":
+        "Wähle lesbare Ordner außerhalb der Verzeichnisse, in denen Embercade Daten speichert.",
+})
+
+
 def system_language(environment: Mapping[str, str] | None = None) -> str:
     env = os.environ if environment is None else environment
     locale = next((env[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if env.get(key)), "en")

@@ -47,6 +47,23 @@ def run_checks(
     check = SystemCheck(paths=paths, config=config, runtime=runtime, catalog_root=catalog_root,
                         environment=environment, locale=language)
     catalog = check.catalog
+    if scope in ("history", "information") and rom is None:
+        history = scope == "history"
+        name = (("Letzte Startfehler" if german else "Recent launch errors") if history else
+                ("Systeminformationen" if german else "System information"))
+        send("plan", "1")
+        send("progress", scope, name)
+        if history:
+            from embercade.launch_history import history_rows
+            for sid, when, reason, advice in history_rows(paths, language):
+                if sid in catalog:
+                    send("check", "bad", catalog[sid].fullname, f"{when} · {reason}", advice, sid)
+        else:
+            for item in check.information():
+                send("check", item.state, item.label, item.detail, item.advice, "")
+        send("result", scope, name, "good", "", "1")
+        send("done")
+        return
     if scope not in {"mine", "all", "general"} and scope not in catalog:
         raise ValueError("Unknown system")
     if rom is not None and (scope not in catalog or not rom.is_absolute()):

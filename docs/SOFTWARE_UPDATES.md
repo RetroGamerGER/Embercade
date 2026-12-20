@@ -8,8 +8,7 @@ download size and release notes. The product label remains EMBERCADE 1.0.
 
 Use a trusted copy of the following SHA-256 fingerprint for the stable Ed25519
 public key (exact PEM file). Keep this fingerprint independently of the files
-being checked. It identifies the public key embedded in the official 1.0.6
-AppImage.
+being checked. Use the stable release key for official AppImages. The examples below use 1.0.7.
 
 ```text
 44dad14edfa3bf5a282ebe8759daf0c8469f4e29a23029d981677fcef5636637
@@ -17,7 +16,7 @@ AppImage.
 
 Download the AppImage, `embercade-update-key.pem`, `BUILD_INFO.json` and
 `BUILD_INFO.json.sig` to an empty folder. Run these commands there and stop on
-any failure. For 1.0.6 the final check reads the expected hash from the signed
+any failure. For 1.0.7 the final check reads the expected hash from the signed
 metadata and compares it with the local AppImage.
 
 ```sh
@@ -28,11 +27,11 @@ metadata and compares it with the local AppImage.
   python -I - <<'PY'
 import hashlib, json, pathlib
 info = json.loads(pathlib.Path("BUILD_INFO.json").read_bytes())
-image = pathlib.Path("Embercade-1.0.6-x86_64.AppImage")
+image = pathlib.Path("Embercade-1.0.7-x86_64.AppImage")
 with image.open("rb") as stream:
     identity = dict(filename=image.name, size=image.stat().st_size,
                     sha256=hashlib.file_digest(stream, "sha256").hexdigest())
-if info["channel"] != "stable" or info["version"] != "1.0.6" or info["image"] != identity:
+if info["channel"] != "stable" or info["version"] != "1.0.7" or info["image"] != identity:
     raise SystemExit("Incorrect release or image")
 print("Verified", image)
 PY
@@ -208,12 +207,12 @@ requires a planned manual migration.
 
 1. Set the release version in `src/embercade/version.py`. Use a clean,
    reviewed source revision and matching [production Stage and build inputs](APPIMAGE.md#local-public-preparation).
-   Keep the output directory separate from earlier releases. For 1.0.6 the
+   Keep the output directory separate from earlier releases. For 1.0.7 the
    local preparation commands are
 
 ```sh
 pub=/path/to/embercade-update-key.pem
-image=dist/Embercade-1.0.6-x86_64.AppImage
+image=dist/Embercade-1.0.7-x86_64.AppImage
 ./scripts/appimage-build --public-candidate --update-public-key "$pub"
 ./scripts/update-release "$image" --public-key "$pub"
 ```
@@ -239,8 +238,8 @@ openssl pkeyutl -sign -inkey /protected/embercade-signing-key.pem -rawin \
 ./scripts/update-release "$image" --public-key "$pub" --verify
 ```
 
-5. Prepare a stable release tagged `v1.0.6` for this example. Attach exactly
-   one `Embercade-1.0.6-x86_64.AppImage`, `BUILD_INFO.json` and
+5. Prepare a stable release tagged `v1.0.7` for this example. Attach exactly
+   one `Embercade-1.0.7-x86_64.AppImage`, `BUILD_INFO.json` and
    `BUILD_INFO.json.sig` using these exact names. Also supply the matching
    `embercade-update-key.pem` for first-time verification. Include the usual
    build manifest, checksums, [sources and notices](SOURCE_ACCESS.md). Put

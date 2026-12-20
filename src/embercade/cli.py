@@ -158,6 +158,7 @@ def _project_runtime(project_root: Path) -> ProjectRuntime:
 
 
 def _parser() -> argparse.ArgumentParser:
+    from embercade.first_run import WIZARD_SECTIONS
     parser = argparse.ArgumentParser(prog="embercade")
     parser.add_argument("--version", action="version", version=f"Embercade {__version__}")
     parser.add_argument("--config", type=Path, help="TOML configuration file")
@@ -166,9 +167,16 @@ def _parser() -> argparse.ArgumentParser:
     updates.add_argument("arguments", nargs="+")
     checks = subparsers.add_parser("system-check", help="check the selected desktop systems without launching games")
     check_commands = checks.add_subparsers(dest="check_command", required=True)
-    check_commands.add_parser("setup", help="request the setup wizard after a confirmed frontend exit")
+    edit = check_commands.add_parser("setup", help="open setup after a confirmed frontend exit")
+    edit.add_argument("--section", choices=WIZARD_SECTIONS)
+    clear = check_commands.add_parser("clear-history", help="remove selected launch errors and show the remaining ones")
+    target = clear.add_mutually_exclusive_group(required=True)
+    target.add_argument("--all", action="store_true")
+    target.add_argument("--system")
+    clear.add_argument("--language", choices=("de", "en"), default="en")
+    clear.set_defaults(scope="history", systems="", rom=None)
     run = check_commands.add_parser("run", help="stream read-only results to the frontend")
-    run.add_argument("--scope", default="mine", metavar="mine|all|general|SYSTEM")
+    run.add_argument("--scope", default="mine", metavar="mine|all|general|information|history|SYSTEM")
     run.add_argument("--systems", help="comma-separated library system IDs supplied by EmulationStation")
     run.add_argument("--language", choices=("de", "en"), default="en")
     run.add_argument("--rom", type=Path, help="check the chosen game's settings for a single system")
@@ -229,7 +237,8 @@ def _parser() -> argparse.ArgumentParser:
         choices=("back-start", "guide-start"),
         help="controller chord used to leave emulators",
     )
-    subparsers.add_parser("wizard", help="open the graphical first-run setup")
+    wizard = subparsers.add_parser("wizard", help="open the graphical first-run setup")
+    wizard.add_argument("--section", choices=WIZARD_SECTIONS, help="edit a single setting")
     install = subparsers.add_parser("install", help=argparse.SUPPRESS)
     install.add_argument("--payload", required=True, type=Path)
     install.add_argument("--dry-run", action="store_true")
@@ -431,8 +440,11 @@ def _suggest_core_source(resolver: LibretroCoreResolver) -> Path | None:
     return best
 
 
-def _launch_notice(paths: EmbercadePaths, reason: str) -> None:
-    """Deliver one code to the native menu, never an exception or a log line."""
+def _launch_notice(paths: EmbercadePaths, system: str, reason: str, **diagnostic) -> None:
+    """Keep the last failure and deliver a single code to the current menu."""
+    from embercade.launch_history import record_failure
+
+    record_failure(paths, system, reason, **diagnostic)
     location = paths.logs / "launch-notice.txt"
     if os.environ.get("EMBERCADE_LAUNCH_NOTICE_PATH") != str(location):
         return
@@ -543,7 +555,7 @@ def main(argv: list[str] | None = None) -> int:
     config_path = args.config
     if args.command == "system-check" and args.check_command == "setup":
         from embercade.production import request_setup
-        return request_setup(base_paths)
+        return request_setup(base_paths, args.section)
     if config_path is None and args.command in ("launch", "emulator-settings", "system-check"):
         session_config = os.environ.get("EMBERCADE_SESSION_CONFIG")
         if session_config:
@@ -561,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             result = subprocess.run(
                 ["/usr/bin/python", "-B", "-m", "embercade.first_run_ui",
-                 "--config", str(config_path)],
+                 "--config", str(config_path), *(["--section", args.section] if args.section else [])],
                 env=environment, check=False,
             )
         except OSError as error:
@@ -756,19 +768,22 @@ def main(argv: list[str] | None = None) -> int:
             print("Then: embercade start")
         return 0
 
+    # Diagnostics should still explain a failed launch when the configuration
+    # that caused it is broken. These pages use only the profile and catalog.
+    diagnostics = args.command == "system-check" and args.scope in ("history", "information")
     try:
-        config = load_config(config_path)
+        config = {} if diagnostics else load_config(config_path)
     except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
         if args.command in (None, "start") and (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
             return main(["--config", str(config_path), "wizard"])
         if args.command == "launch" and not args.dry_run:
-            _launch_notice(base_paths, "config")
+            _launch_notice(base_paths, args.system, "config")
         parser.error(f"invalid Embercade configuration {config_path}: {error}")
     try:
         paths = EmbercadePaths.from_environment(config=config)
     except ValueError as error:
         if args.command == "launch" and not args.dry_run:
-            _launch_notice(base_paths, "config")
+            _launch_notice(base_paths, args.system, "config")
         parser.error(f"invalid Embercade configuration {config_path}: {error}")
 
     if args.command is None:
@@ -779,6 +794,9 @@ def main(argv: list[str] | None = None) -> int:
         from embercade.system_check_ui import run_checks
         project = _project_root()
         try:
+            if args.check_command == "clear-history":
+                from embercade.launch_history import clear_history
+                clear_history(paths, args.system)
             run_checks(paths=paths, config=config, runtime=_project_runtime(project),
                        catalog_root=_systems_config(project).parent, environment=os.environ,
                        language=args.language, scope=args.scope, systems=args.systems,
@@ -920,26 +938,41 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(error))
 
     if args.command == "start":
-        if any(not item.ok for item in paths.validate_collection_roots()):
-            if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
-                return main(["--config", str(config_path), "wizard"])
-            print("Embercade is not configured yet.", file=sys.stderr)
-            print("Run: embercade setup", file=sys.stderr)
-            return 2
-        layout = ProductionLayout.from_environment()
-        if layout is None:
-            parser.error(
-                "production prefix is unknown; run the staged/installed bin/embercade entry point"
-            )
+        def open_setup(section: str | None = None) -> int:
+            nonlocal reopen
+            reopen = section is not None
+            options = ["--section", section] if section else []
+            return main(["--config", str(config_path), "wizard", *options])
+
         try:
-            return run_production(
-                layout,
-                paths,
-                config,
-                config_path=config_path,
-                frontend_arguments=("--windowed",) if args.windowed else (),
-                open_setup=lambda: main(["--config", str(config_path), "wizard"]),
-            )
+            while True:
+                reopen = False
+                roots = paths.validate_collection_roots()
+                if not all(item.ok for item in roots):
+                    if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+                        print("Embercade is not configured yet.\nRun: embercade setup", file=sys.stderr)
+                        return 2
+                    if not all(item.configured for item in roots):
+                        return open_setup()
+                    # A disconnected library drive shouldn't restart first run.
+                    status = open_setup("folders")
+                    if status:
+                        return 0 if status == 3 else status
+                else:
+                    layout = ProductionLayout.from_environment()
+                    if layout is None:
+                        parser.error("production prefix is unknown; run the staged/installed bin/embercade entry point")
+                    status = run_production(
+                        layout, paths, config, config_path=config_path,
+                        frontend_arguments=("--windowed",) if args.windowed else (),
+                        open_setup=open_setup,
+                    )
+                    # Section editors return 3 on Back. Only the complete wizard
+                    # owns its own launch button. Never nest frontend sessions.
+                    if not reopen or status not in (0, 3):
+                        return status
+                config = load_config(config_path)
+                paths = EmbercadePaths.from_environment(config=config)
         except (OSError, ProductionError, ValueError) as error:
             parser.error(str(error))
 
@@ -1402,7 +1435,7 @@ def main(argv: list[str] | None = None) -> int:
                     # startup diagnoses. Unknown failures get no guessed cause.
                     reason = {201: "config", 202: "config", 203: "emulator",
                               204: "emulator", 205: "core"}.get(status, "failed")
-                    _launch_notice(paths, reason)
+                    _launch_notice(paths, args.system, reason, status=status, plan=plan)
                 return status
         except (
             ProfileBusy,
@@ -1415,6 +1448,6 @@ def main(argv: list[str] | None = None) -> int:
             ValueError,
         ) as error:
             if not args.dry_run:
-                _launch_notice(paths, _launch_error_reason(error))
+                _launch_notice(paths, args.system, _launch_error_reason(error), error=error)
             parser.error(str(error))
     return 2

@@ -16,6 +16,12 @@ No setup, import, emulator or host-installation backend changes.
 
 ## Selection contract
 
+- In **Change Setup**, a controller opens the standard in-process GTK
+  chooser so that the D-pad can select files without a desktop pointer.
+  Up and down select a row. The shoulder buttons move ten rows at a time.
+  A opens a folder, left moves up, X accepts the selection, Y toggles hidden
+  files and B cancels. A desktop click retains the portal preference below.
+  Gamescope uses the in-process chooser for both input methods.
 - `Gtk.FileChooserNative` uses the session FileChooser portal. The wizard sets
   `GTK_USE_PORTAL=1` only when absent, before GTK initializes, without changing
   global session settings. An explicit override remains respected.

@@ -62,7 +62,7 @@ The English/German setup wizard helps you configure game and BIOS folders, contr
 
 Open **Embercade Settings → System Check** to find missing emulators, cores, libraries and system files. Start with systems in your library, show only issues or include all supported systems. Select a result for the expected file and suggested next step. If a game fails to start, open the check from the error message to include that game's settings. [How to use System Check](docs/GETTING_STARTED.md#system-check)
 
-**Version 1.0.6** restores game launches and emulator settings for Xenia Edge and shadPS4 AppImages. If you're running 1.0.5, open **Embercade Settings → Software Updates → Check Now**.
+**Version 1.0.7** adds [Change Setup](docs/GETTING_STARTED.md#change-one-setting), **Recent Launch Errors** and **System Information** to Embercade Settings. Use your controller to change a folder or exit shortcut and return to the library. You can also check an affected system directly from its last error.
 
 [Changes in 1.0.5](docs/RELEASE_1_0_5.md) cover profile recovery, controller reconnection, display changes and catalog corrections. Older installations can [switch to the update starter](docs/SOFTWARE_UPDATES.md#one-time-setup-for-older-installations) once and keep their Steam shortcuts.
 
@@ -116,11 +116,11 @@ The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Hand
 
 The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
 
-Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.6. Substitute the exact filename you downloaded.
+Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.7. Substitute the exact filename you downloaded.
 
 ```sh
-chmod +x Embercade-1.0.6-x86_64.AppImage
-./Embercade-1.0.6-x86_64.AppImage
+chmod +x Embercade-1.0.7-x86_64.AppImage
+./Embercade-1.0.7-x86_64.AppImage
 ```
 
 See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.

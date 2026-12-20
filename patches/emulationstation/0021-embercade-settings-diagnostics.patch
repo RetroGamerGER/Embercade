@@ -1,0 +1,519 @@
+diff --git a/es-app/src/EmbercadeSystemCheck.h b/es-app/src/EmbercadeSystemCheck.h
+--- a/es-app/src/EmbercadeSystemCheck.h
++++ b/es-app/src/EmbercadeSystemCheck.h
+@@ -1,6 +1,6 @@
+ #pragma once
+ 
+-// A single short-lived, read-only CLI in the same environment as game launches.
++// A single short-lived CLI in the same environment as game launches.
+ // The frame loop drains a bounded amount of its nonblocking pipe. Display text
+ // is never interpreted as an action, file path, shell command or launch option.
+ #include "EmbercadeEmulatorMenu.h"
+@@ -177,7 +177,7 @@
+ 
+ 	void start(unsigned now, const std::string& language, const std::string& scope,
+ 		const std::string& systems, const std::string& rom = {},
+-		const char* executable = EmbercadeEmulatorMenu::launcher)
++		const char* executable = EmbercadeEmulatorMenu::launcher, const std::string& clearTarget = {})
+ 	{
+ 		if (busy()) return;
+ 		phase = Phase::Failed;
+@@ -187,6 +187,7 @@
+ 		last = now;
+ 		canceled = false;
+ 		int fds[2];
++		if (!clearTarget.empty() && (scope != "history" || (clearTarget != "*" && !validId(clearTarget)))) return;
+ 		if (!validId(scope) || pipe2(fds, O_CLOEXEC) != 0) return;
+ 		input = fds[0];
+ 		posix_spawn_file_actions_t actions;
+@@ -198,10 +199,13 @@
+ 				const char* args[] = { executable, "system-check", "run", "--language", language.c_str(),
+ 					"--scope", scope.c_str(), "--systems", systems.c_str(),
+ 					rom.empty() ? nullptr : "--rom", rom.c_str(), nullptr };
++				// Only an explicit confirmation can issue a separate write command.
++				const char* clearArgs[] = { executable, "system-check", "clear-history", "--language", language.c_str(),
++					clearTarget == "*" ? "--all" : "--system", clearTarget == "*" ? nullptr : clearTarget.c_str(), nullptr };
+ 				if (posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO) == 0 &&
+ 					posix_spawnattr_setpgroup(&attrs, 0) == 0 &&
+ 					posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP) == 0 &&
+-					posix_spawn(&child, executable, &actions, &attrs, const_cast<char* const*>(args), environ) == 0)
++					posix_spawn(&child, executable, &actions, &attrs, const_cast<char* const*>(clearTarget.empty() ? args : clearArgs), environ) == 0)
+ 					phase = Phase::Running;
+ 				posix_spawnattr_destroy(&attrs);
+ 			}
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -132,16 +132,48 @@
+ 
+ Session session;
+ 
+-void requestSetup(Window* window)
+-{
+-	window->pushGui(new GuiMsgBox(window, tr("Close Embercade and open the setup wizard?"),
+-		_("YES"), [window] {
++void requestSetup(Window* window, const std::string& section = {})
++{
++	auto message = section.empty() ? tr("Close Embercade and open the setup wizard?") :
++		tr("Open this setting? Your library will reopen after saving or going back.");
++	window->pushGui(new GuiMsgBox(window, message,
++		_("YES"), [window, section] {
+ 			if (session.setup > 0) return;
+-			const char* args[] = { EmbercadeEmulatorMenu::launcher, "system-check", "setup", nullptr };
++			const char* args[] = { EmbercadeEmulatorMenu::launcher, "system-check", "setup",
++				section.empty() ? nullptr : "--section", section.c_str(), nullptr };
+ 			session.setup = EmbercadeEmulatorMenu::start(args[0], args);
+ 			if (session.setup <= 0)
+ 				window->pushGui(new GuiMsgBox(window, tr("Could not open setup. Start the Embercade wizard from your desktop.")));
+ 		}, _("NO"), nullptr));
++}
++
++// Only named destinations can leave the frontend. Never pass a display
++// string, an arbitrary finding action or a path to the host wizard.
++struct Destination
++{
++	const char* id;
++	const char* label;
++	bool advanced;
++};
++
++const Destination destinations[] = {
++	{ "folders", "GAMES AND BIOS FOLDERS", false },
++	{ "controller", "CONTROLLER AND HOTKEYS", false },
++	{ "software", "INSTALL MISSING SOFTWARE", false },
++	{ "programs", "EMULATOR PROGRAMS", false },
++	{ "xenia", "XENIA EDGE (XBOX 360)", false },
++	{ "shadps4", "SHADPS4 (PLAYSTATION 4)", false },
++	{ "bios", "BIOS FOLDER", true },
++	{ "cores", "IMPORT RETROARCH CORES", true },
++	{ "psp", "PSP ASSETS", true },
++	{ "ps3", "PLAYSTATION 3 FIRMWARE", true },
++	{ "xemu", "XBOX SYSTEM FILES", true },
++	{ "xbox", "XBOX EEPROM", true }
++};
++
++void addDestination(Window* window, GuiSettings* menu, const Destination& item)
++{
++	menu->addEntry(tr(item.label), true, [window, id = item.id] { requestSetup(window, id); });
+ }
+ 
+ // The list applies the theme's text color to every child on every frame.
+@@ -205,12 +237,23 @@
+ 	{
+ 		setTitle(row.name);
+ 		setSubTitle((rom.empty() ? "" : tr("SELECTED GAME") + "    ") + stateLabel(row.state));
+-		bool setup = false, emulator = false;
++		std::set<std::string> actions;
+ 		for (const auto& check : row.checks)
+ 		{
+-			setup |= check.action == "setup" || check.action == "folders" ||
+-				check.action == "core" || check.action == "bios";
+-			emulator |= check.action == "emulator";
++			if (check.action == "core") actions.insert("cores");
++			else actions.insert(check.action);
++			if (check.action == "software") actions.insert("programs");
++		}
++		for (const auto& item : destinations)
++			if (actions.count(item.id)) addDestination(mWindow, this, item);
++		if (actions.count("setup"))
++			addEntry(tr("CHANGE SETUP"), true, [window = mWindow] { openSettings(window); });
++		if (actions.count("emulator"))
++			addEntry(_("OPEN EMULATOR SETTINGS"), true, [window = mWindow, id = row.id] {
++				openEmulators(window, id == "general" ? "" : id);
++			});
++		for (const auto& check : row.checks)
++		{
+ 			auto text = check.detail;
+ 			if (!check.advice.empty())
+ 				text += (text.empty() ? "" : "\n") + check.advice;
+@@ -227,12 +270,6 @@
+ 				[window = mWindow, check] { showFinding(window, check); }, "", false, true, "", false);
+ 		}
+ 		mMenu.updateSize();
+-		if (setup)
+-			addEntry(tr("OPEN SETUP"), true, [window = mWindow] { requestSetup(window); });
+-		if (emulator)
+-			addEntry(_("OPEN EMULATOR SETTINGS"), true, [window = mWindow, id = row.id] {
+-				openEmulators(window, id == "general" ? "" : id);
+-			});
+ 	}
+ 
+ 	void overview()
+@@ -323,6 +360,7 @@
+ 				tr("CHECK NOW") : tr("CHECK LIST AGAIN"), false, [this] {
+ 					session.check(filter == "all" ? "all" : "mine");
+ 				});
++			addEntry(tr("RECENT LAUNCH ERRORS"), true, [window = mWindow] { openHistory(window); });
+ 			choose(tr("RUN CHECK"), timing(), {
+ 				{ tr("WHEN OPENED"), "open" }, { tr("ON STARTUP"), "startup" }, { tr("MANUALLY"), "manual" } },
+ 				[window = mWindow](const std::string& value) { savePreference(window, timingKey, value); });
+@@ -349,7 +387,112 @@
+ 		if (mWindow->peekGui() == this && (dirty || seen != session.revision)) refresh();
+ 	}
+ };
+-}
++
++// Each page owns its own reader. Loading history or system information must
++// not cancel a running library scan or overwrite its results.
++class RecordsPage : public GuiSettings
++{
++	const std::string scope;
++	Worker reader;
++	int cursor = 0;
++	bool refreshRequested = false;
++
++	void load(const std::string& clearTarget = {})
++	{
++		if (reader.busy()) return;
++		reader.start(SDL_GetTicks(), tr("en"), scope, {}, {}, EmbercadeEmulatorMenu::launcher, clearTarget);
++		if (mMenu.size()) cursor = mMenu.getCursorIndex();
++		clear();
++		addEntry(tr("LOADING"));
++	}
++
++	void confirmClear(const std::string& target)
++	{
++		const auto question = target == "*" ? tr("Delete all recorded launch errors?") :
++			tr("Delete this launch error?");
++		mWindow->pushGui(new GuiMsgBox(mWindow, question,
++			_("NO"), nullptr, _("YES"), [this, target] { load(target); }));
++	}
++
++	void details(const Finding& item)
++	{
++		if (scope != "history" || !validId(item.action))
++		{
++			showFinding(mWindow, item);
++			return;
++		}
++		mWindow->pushGui(new GuiMsgBox(mWindow, item.label + "\n" + item.detail + "\n\n" + item.advice,
++			tr("CHECK SYSTEM"), [window = mWindow, id = item.action] {
++				session.worker.shutdown();
++				session.worker.phase = Phase::Idle;
++				session.check(id);
++				window->pushGui(new Page(window, id));
++			}, tr("DELETE ENTRY"), [this, id = item.action] { confirmClear(id); }, _("BACK"), nullptr));
++	}
++
++	void display()
++	{
++		clear();
++		if (reader.phase != Phase::Complete || !reader.report.results.count(scope))
++			addEntry(tr("COULD NOT LOAD DATA"));
++		else
++		{
++			const auto& rows = reader.report.results.at(scope).checks;
++			for (const auto& item : rows)
++				mMenu.addWithDescription(item.label, item.detail, nullptr,
++					[this, item] { details(item); }, "", false, true, "", false);
++			mMenu.updateSize();
++			if (scope == "history")
++			{
++				if (rows.empty()) addEntry(tr("NO LAUNCH ERRORS RECORDED"));
++				else addEntry(tr("CLEAR HISTORY"), false, [this] { confirmClear("*"); });
++			}
++		}
++		addEntry(tr("REFRESH"), false, [this] { refreshRequested = true; });
++		mMenu.getList()->setCursorIndex(std::min(cursor, int(mMenu.size()) - 1), true);
++		reader.phase = Phase::Idle;
++	}
++
++public:
++	RecordsPage(Window* window, bool history) :
++		GuiSettings(window, history ? tr("RECENT LAUNCH ERRORS") : tr("SYSTEM INFORMATION")),
++		scope(history ? "history" : "information")
++	{
++		load();
++	}
++
++	void update(int elapsed) override
++	{
++		GuiSettings::update(elapsed);
++		// Do not remove the selected row while dispatching its input callback.
++		if (refreshRequested)
++		{
++			refreshRequested = false;
++			load();
++		}
++		if (reader.busy()) reader.poll(SDL_GetTicks());
++		if (reader.phase != Phase::Idle && !reader.busy() && mWindow->peekGui() == this) display();
++	}
++};
++}
++
++void openSettings(Window* window)
++{
++	auto menu = new GuiSettings(window, tr("CHANGE SETUP"));
++	for (const auto& item : destinations)
++		if (!item.advanced) addDestination(window, menu, item);
++	menu->addEntry(tr("SYSTEM FILES AND CORES"), true, [window] {
++		auto advanced = new GuiSettings(window, tr("SYSTEM FILES AND CORES"));
++		for (const auto& item : destinations)
++			if (item.advanced) addDestination(window, advanced, item);
++		window->pushGui(advanced);
++	});
++	menu->addEntry(tr("FULL SETUP WIZARD"), true, [window] { requestSetup(window); });
++	window->pushGui(menu);
++}
++
++void openHistory(Window* window) { window->pushGui(new RecordsPage(window, true)); }
++void openInformation(Window* window) { window->pushGui(new RecordsPage(window, false)); }
+ 
+ void open(Window* window)
+ {
+diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.h b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -7,6 +7,9 @@
+ namespace EmbercadeChecks
+ {
+ 	void open(Window* window);
++	void openSettings(Window* window);
++	void openHistory(Window* window);
++	void openInformation(Window* window);
+ 	void openEmulators(Window* window, const std::string& system);
+ 	void update(Window* window);
+ 	void stop();
+diff --git a/es-app/src/guis/GuiMenu.cpp b/es-app/src/guis/GuiMenu.cpp
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -216,6 +216,9 @@
+ 	if (EmbercadeUpdates::enabled())
+ 		s->addEntry(_("SOFTWARE UPDATES"), true, [window] { window->pushGui(new GuiEmbercadeUpdates(window)); });
+ 	s->addEntry(pgettext("embercade-check", "SYSTEM CHECK"), true, [window] { EmbercadeChecks::open(window); });
++	s->addEntry(pgettext("embercade-check", "CHANGE SETUP"), true, [window] { EmbercadeChecks::openSettings(window); });
++	s->addEntry(pgettext("embercade-check", "RECENT LAUNCH ERRORS"), true, [window] { EmbercadeChecks::openHistory(window); });
++	s->addEntry(pgettext("embercade-check", "SYSTEM INFORMATION"), true, [window] { EmbercadeChecks::openInformation(window); });
+ 	window->pushGui(s);
+ }
+ 
+diff --git a/locale/lang/de/LC_MESSAGES/emulationstation2.po b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4520,3 +4520,111 @@
+ msgctxt "embercade-check"
+ msgid "en"
+ msgstr "de"
++
++msgctxt "embercade-check"
++msgid "CHANGE SETUP"
++msgstr "EINRICHTUNG ÄNDERN"
++
++msgctxt "embercade-check"
++msgid "RECENT LAUNCH ERRORS"
++msgstr "LETZTE STARTFEHLER"
++
++msgctxt "embercade-check"
++msgid "SYSTEM INFORMATION"
++msgstr "SYSTEMINFORMATIONEN"
++
++msgctxt "embercade-check"
++msgid "GAMES AND BIOS FOLDERS"
++msgstr "SPIELE- UND BIOS-ORDNER"
++
++msgctxt "embercade-check"
++msgid "CONTROLLER AND HOTKEYS"
++msgstr "CONTROLLER UND HOTKEYS"
++
++msgctxt "embercade-check"
++msgid "INSTALL MISSING SOFTWARE"
++msgstr "FEHLENDE SOFTWARE INSTALLIEREN"
++
++msgctxt "embercade-check"
++msgid "EMULATOR PROGRAMS"
++msgstr "EMULATOR-PROGRAMME"
++
++msgctxt "embercade-check"
++msgid "XENIA EDGE (XBOX 360)"
++msgstr "XENIA EDGE (XBOX 360)"
++
++msgctxt "embercade-check"
++msgid "SHADPS4 (PLAYSTATION 4)"
++msgstr "SHADPS4 (PLAYSTATION 4)"
++
++msgctxt "embercade-check"
++msgid "BIOS FOLDER"
++msgstr "BIOS-ORDNER"
++
++msgctxt "embercade-check"
++msgid "IMPORT RETROARCH CORES"
++msgstr "RETROARCH-CORES IMPORTIEREN"
++
++msgctxt "embercade-check"
++msgid "PSP ASSETS"
++msgstr "PSP-SYSTEMDATEIEN"
++
++msgctxt "embercade-check"
++msgid "PLAYSTATION 3 FIRMWARE"
++msgstr "PLAYSTATION-3-FIRMWARE"
++
++msgctxt "embercade-check"
++msgid "XBOX SYSTEM FILES"
++msgstr "XBOX-SYSTEMDATEIEN"
++
++msgctxt "embercade-check"
++msgid "XBOX EEPROM"
++msgstr "XBOX-EEPROM"
++
++msgctxt "embercade-check"
++msgid "SYSTEM FILES AND CORES"
++msgstr "SYSTEMDATEIEN UND CORES"
++
++msgctxt "embercade-check"
++msgid "FULL SETUP WIZARD"
++msgstr "VOLLSTÄNDIGE EINRICHTUNG"
++
++msgctxt "embercade-check"
++msgid "Open this setting? Your library will reopen after saving or going back."
++msgstr "Einstellung öffnen? Danach kehrst du zur Spielebibliothek zurück."
++
++msgctxt "embercade-check"
++msgid "LOADING"
++msgstr "WIRD GELADEN"
++
++msgctxt "embercade-check"
++msgid "Delete all recorded launch errors?"
++msgstr "Alle gespeicherten Startfehler löschen?"
++
++msgctxt "embercade-check"
++msgid "Delete this launch error?"
++msgstr "Diesen Startfehler löschen?"
++
++msgctxt "embercade-check"
++msgid "CHECK SYSTEM"
++msgstr "SYSTEM PRÜFEN"
++
++msgctxt "embercade-check"
++msgid "DELETE ENTRY"
++msgstr "EINTRAG LÖSCHEN"
++
++msgctxt "embercade-check"
++msgid "COULD NOT LOAD DATA"
++msgstr "DATEN KONNTEN NICHT GELADEN WERDEN"
++
++msgctxt "embercade-check"
++msgid "NO LAUNCH ERRORS RECORDED"
++msgstr "KEINE STARTFEHLER GESPEICHERT"
++
++msgctxt "embercade-check"
++msgid "CLEAR HISTORY"
++msgstr "VERLAUF LÖSCHEN"
++
++msgctxt "embercade-check"
++msgid "REFRESH"
++msgstr "AKTUALISIEREN"
+diff --git a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4486,3 +4486,111 @@
+ msgctxt "embercade-check"
+ msgid "en"
+ msgstr "en"
++
++msgctxt "embercade-check"
++msgid "CHANGE SETUP"
++msgstr "CHANGE SETUP"
++
++msgctxt "embercade-check"
++msgid "RECENT LAUNCH ERRORS"
++msgstr "RECENT LAUNCH ERRORS"
++
++msgctxt "embercade-check"
++msgid "SYSTEM INFORMATION"
++msgstr "SYSTEM INFORMATION"
++
++msgctxt "embercade-check"
++msgid "GAMES AND BIOS FOLDERS"
++msgstr "GAMES AND BIOS FOLDERS"
++
++msgctxt "embercade-check"
++msgid "CONTROLLER AND HOTKEYS"
++msgstr "CONTROLLER AND HOTKEYS"
++
++msgctxt "embercade-check"
++msgid "INSTALL MISSING SOFTWARE"
++msgstr "INSTALL MISSING SOFTWARE"
++
++msgctxt "embercade-check"
++msgid "EMULATOR PROGRAMS"
++msgstr "EMULATOR PROGRAMS"
++
++msgctxt "embercade-check"
++msgid "XENIA EDGE (XBOX 360)"
++msgstr "XENIA EDGE (XBOX 360)"
++
++msgctxt "embercade-check"
++msgid "SHADPS4 (PLAYSTATION 4)"
++msgstr "SHADPS4 (PLAYSTATION 4)"
++
++msgctxt "embercade-check"
++msgid "BIOS FOLDER"
++msgstr "BIOS FOLDER"
++
++msgctxt "embercade-check"
++msgid "IMPORT RETROARCH CORES"
++msgstr "IMPORT RETROARCH CORES"
++
++msgctxt "embercade-check"
++msgid "PSP ASSETS"
++msgstr "PSP ASSETS"
++
++msgctxt "embercade-check"
++msgid "PLAYSTATION 3 FIRMWARE"
++msgstr "PLAYSTATION 3 FIRMWARE"
++
++msgctxt "embercade-check"
++msgid "XBOX SYSTEM FILES"
++msgstr "XBOX SYSTEM FILES"
++
++msgctxt "embercade-check"
++msgid "XBOX EEPROM"
++msgstr "XBOX EEPROM"
++
++msgctxt "embercade-check"
++msgid "SYSTEM FILES AND CORES"
++msgstr "SYSTEM FILES AND CORES"
++
++msgctxt "embercade-check"
++msgid "FULL SETUP WIZARD"
++msgstr "FULL SETUP WIZARD"
++
++msgctxt "embercade-check"
++msgid "Open this setting? Your library will reopen after saving or going back."
++msgstr "Open this setting? Your library will reopen after saving or going back."
++
++msgctxt "embercade-check"
++msgid "LOADING"
++msgstr "LOADING"
++
++msgctxt "embercade-check"
++msgid "Delete all recorded launch errors?"
++msgstr "Delete all recorded launch errors?"
++
++msgctxt "embercade-check"
++msgid "Delete this launch error?"
++msgstr "Delete this launch error?"
++
++msgctxt "embercade-check"
++msgid "CHECK SYSTEM"
++msgstr "CHECK SYSTEM"
++
++msgctxt "embercade-check"
++msgid "DELETE ENTRY"
++msgstr "DELETE ENTRY"
++
++msgctxt "embercade-check"
++msgid "COULD NOT LOAD DATA"
++msgstr "COULD NOT LOAD DATA"
++
++msgctxt "embercade-check"
++msgid "NO LAUNCH ERRORS RECORDED"
++msgstr "NO LAUNCH ERRORS RECORDED"
++
++msgctxt "embercade-check"
++msgid "CLEAR HISTORY"
++msgstr "CLEAR HISTORY"
++
++msgctxt "embercade-check"
++msgid "REFRESH"
++msgstr "REFRESH"

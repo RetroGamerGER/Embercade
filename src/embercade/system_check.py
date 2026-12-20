@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from typing import NamedTuple
 import xml.etree.ElementTree as ET
 
 from embercade import pcsx2, rpcs3, xemu
@@ -40,15 +39,8 @@ from embercade.production import ProductionLayout
 from embercade.rom_inventory import load_batocera_systems
 from embercade.runtime import ProjectRuntime, emulator_provider_config, executable_config, probe_runtime
 from embercade.system_coverage import inspect_core
+from embercade.system_probes import Check, EnvironmentChecks
 from embercade.wii import discover_wii_hid
-
-
-class Check(NamedTuple):
-    state: str
-    label: str
-    detail: str
-    advice: str = ""
-    action: str = ""
 
 
 def worst_state(checks: Iterable[Check]) -> str:
@@ -129,9 +121,13 @@ class SystemCheck:
         self._choices: dict[str, list[CheckChoice | None]] = {}
         self._providers: dict[str, tuple[Check, ...]] = {}
         self._cores: dict[str, Check] = {}
+        self.probes = EnvironmentChecks(self.env, self.tr)
 
     def tr(self, english: str, german: str) -> str:
         return german if self.german else english
+
+    def information(self) -> tuple[Check, ...]:
+        return self.probes.information()
 
     def general(self) -> tuple[Check, ...]:
         tr = self.tr
@@ -183,6 +179,10 @@ class SystemCheck:
                 result.append(Check("bad", label, ", ".join(report.closure.missing), repair, "setup"))
             else:
                 result.append(Check("unknown", label, tr("Check incomplete", "Prüfung unvollständig"), repair))
+        if self.env.get("DISPLAY") or self.env.get("WAYLAND_DISPLAY"):
+            result.extend((self.probes.vulkan[0], self.probes.opengl[0]))
+        if self.env.get("EMBERCADE_UPDATE_SOCKET"):
+            result.append(self.probes.starter)
         return tuple(result)
 
     def prefetch(self, system_ids: Iterable[str]) -> None:
@@ -290,6 +290,7 @@ class SystemCheck:
         name = PROVIDERS[provider]
         advice = tr(f"Set up {name} or check its executable path.",
                     f"Richte {name} ein oder prüfe den Programmpfad.")
+        action = {"xenia-edge": "xenia", "shadps4": "shadps4"}.get(provider, "software")
         if provider in ("xenia-edge", "shadps4"):
             status = inspect_appimage_provider(self.resolver, self.env, needed=True, provider_name=provider)
             if not status.available:
@@ -302,12 +303,13 @@ class SystemCheck:
                 }.get(status.status, tr("Unavailable", "Nicht verfügbar"))
                 if status.status == "RUNTIME_DEPENDENCY_MISSING":
                     advice = status.detail
+                    action = "software"
                 return (Check("unknown" if status.status == "UNVERIFIED" else "bad", "Emulator",
-                              f"{name} · {detail}", advice, "setup"),)
+                              f"{name} · {detail}", advice, action),)
         try:
             resolved = self.resolver.resolve(provider)
         except ExecutableResolutionError:
-            return (Check("bad", "Emulator", name + tr(" unavailable", " nicht verfügbar"), advice, "setup"),)
+            return (Check("bad", "Emulator", name + tr(" unavailable", " nicht verfügbar"), advice, action),)
         found = Check("good", "Emulator", name)
         if resolved.provider_type == ProviderType.APPIMAGE or resolved.path.suffix.lower() == ".appimage":
             # The shadPS4 provider probe already checks its outer runtime.
@@ -316,9 +318,11 @@ class SystemCheck:
                     missing = appimage_host_dependencies(resolved.path, self.env)
                 except (AppImageError, OSError, subprocess.TimeoutExpired):
                     return (found, Check("unknown", "AppImage", tr("Check incomplete", "Prüfung unvollständig"),
-                                         advice, "setup"))
+                                         advice, action))
                 if missing:
-                    return (found, Check("bad", "AppImage", ", ".join(missing), advice, "setup"))
+                    return (found, Check("bad", "AppImage", ", ".join(missing), advice, "software"))
+            if resolved.provider_type is ProviderType.APPIMAGE and provider in ("xenia-edge", "shadps4"):
+                return (found, self.probes.host_child, self.probes.vulkan[0])
             return (found,)
         # Distribution packages may expose scripts instead of an ELF. Never run
         # a wrapper to inspect it. ldd checks only the resolved native binary.
@@ -332,7 +336,7 @@ class SystemCheck:
         except subprocess.TimeoutExpired:
             closure = None
         if closure and closure.missing:
-            return (found, Check("bad", label, ", ".join(closure.missing), advice, "setup"))
+            return (found, Check("bad", label, ", ".join(closure.missing), advice, "software"))
         if closure is None or closure.error:
             return (found, Check("unknown", label, tr("Check incomplete", "Prüfung unvollständig"), advice))
         return (found, Check("good", label, tr("Available", "Vorhanden")))
@@ -540,7 +544,7 @@ class SystemCheck:
         except PpssppAssetsError:
             return Check("bad", label, tr("Incomplete", "Unvollständig"),
                          tr("Select the folder with ppge_atlas.zim, lang/ and flash0/ in setup.",
-                            "Wähle in der Einrichtung den Ordner mit ppge_atlas.zim, lang/ und flash0/."), "setup")
+                            "Wähle in der Einrichtung den Ordner mit ppge_atlas.zim, lang/ und flash0/."), "psp")
         target = self.paths.isolated_bios / "psp/PPSSPP"
         if target.exists() and not target.is_symlink():
             return Check("bad", label, tr("Target in use", "Ziel bereits belegt"), str(target), "folders")
@@ -576,7 +580,7 @@ class SystemCheck:
             checks.append(Check("good", label, tr("Available", "Vorhanden")))
         else:
             checks.append(Check("bad", label, tr("Incomplete", "Unvollständig"),
-                                f"{resources} · GameIndex.yaml, patches.zip", "setup"))
+                                f"{resources} · GameIndex.yaml, patches.zip", "software"))
         return checks
 
     def _ps3(self) -> Check:
@@ -586,7 +590,7 @@ class SystemCheck:
             return Check("bad", label, tr("Incomplete profile", "Unvollständiges Profil"),
                          tr("Check the existing RPCS3 firmware folders before trying again.",
                             "Prüfe vor einem neuen Versuch die vorhandenen RPCS3-Firmwareordner.")
-                         + f" · {conflict}", "setup")
+                         + f" · {conflict}", "ps3")
         try:
             fw = rpcs3.resolve_rpcs3_runtime(self.paths, self.config, self.env, require_isolated_firmware=False)
         except rpcs3.Rpcs3RuntimeError:
@@ -596,13 +600,13 @@ class SystemCheck:
             return Check("bad", label, detail,
                          tr("Check RPCS3 settings and install your PS3 firmware in setup.",
                             "Prüfe die RPCS3-Einstellungen und installiere deine PS3-Firmware in der Einrichtung."),
-                         "setup")
+                         "ps3")
         current = rpcs3.firmware_version(fw.config_dir)
         if current == fw.firmware_version:
             return Check("good", label, tr("Installed", "Installiert") + f" · {current}")
         if current:
             return Check("bad", label, tr("Version conflict", "Versionskonflikt"),
-                         f"Embercade {current} · " + tr("Source", "Quelle") + f" {fw.firmware_version}", "setup")
+                         f"Embercade {current} · " + tr("Source", "Quelle") + f" {fw.firmware_version}", "ps3")
         return Check("info", label, tr("Ready to import", "Zum Import verfügbar") + f" · {fw.firmware_version}",
                      tr("Embercade can import this firmware on first launch.",
                         "Embercade kann diese Firmware beim ersten Spielstart übernehmen."))
@@ -640,6 +644,7 @@ class SystemCheck:
         checks = []
         for field, label in (("flashrom", "Flash-ROM"), ("bootrom", "MCPX"),
                              ("hdd", tr("Disk image", "Festplattenabbild")), ("eeprom", "EEPROM")):
+            action = "xbox" if field == "eeprom" else "xemu"
             target = getattr(files, field)
             try:
                 present = xemu.existing_workfile(target, field)
@@ -654,7 +659,7 @@ class SystemCheck:
                 checks.append(Check("good", label, tr("Created on first launch", "Wird beim ersten Start angelegt")))
             elif not candidate.is_file() or not os.access(candidate, os.R_OK):
                 checks.append(Check("bad", label, tr("Missing or unreadable", "Fehlt oder nicht lesbar"),
-                                    str(candidate), "setup"))
+                                    str(candidate), action))
             elif field in ("flashrom", "bootrom"):
                 checks.append(self._image("xbox", label, candidate, source=not present))
             elif present:

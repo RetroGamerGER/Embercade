@@ -10,7 +10,7 @@ import subprocess
 import unittest
 
 from embercade.appimage import (
-    APPDIR_MANIFEST, AppImageError, _desktop_text, build_appimage, file_sha256, load_build_lock,
+    APPDIR_MANIFEST, AppImageError, _check_packaged_launchers, _desktop_text, build_appimage, file_sha256, load_build_lock,
     prepare_appdir, prepare_tools, verify_appdir, verify_tools,
 )
 from embercade.cores import LibretroCoreResolver
@@ -50,12 +50,18 @@ def _stage(project: Path, extra: dict[str, bytes] | None = None, *, version: str
             b"#!/bin/sh\nset -eu\nself=$(readlink -f -- \"$0\")\n"
             b"prefix=$(CDPATH= cd -- \"$(dirname -- \"$self\")/..\" && pwd -P)\n"
             b"export EMBERCADE_PREFIX=$prefix\n"
+            b'if [ "$*" = "--version" ]; then echo "Embercade ' + version.encode() + b'"; exit 0; fi\n'
+            b'if [ "$*" = "emulator-settings --list" ]; then exit 0; fi\n'
             b"printf 'prefix=%s\\nappdir=%s\\nhome=%s\\ncwd=%s\\n' \"$prefix\" \"${APPDIR:-}\" \"$HOME\" \"$PWD\"\n"
             b"printf 'arg=%s\\n' \"$@\"\n"
         ),
-        "bin/embercade-provider-runner": b"#!/bin/sh\nexit 0\n",
+        "bin/embercade-provider-runner": (
+            b'#!/bin/sh\nset -eu\napp=$(CDPATH= cd -- "$(dirname "$0")/../share/embercade" && pwd -P)\n'
+            b'export PYTHONPATH=$app/app\n'
+            b'exec "$app/runtime/venv/bin/python" -B -m embercade.provider_runner "$@"\n'
+        ),
         "share/embercade/frontend/emulationstation": b"fixture frontend EMBERCADE_SCREENSCRAPER_EMBEDDED_V1 EMBERCADE_RETROACHIEVEMENTS_USER_WEB_API_V1\n",
-        "share/embercade/runtime/venv/bin/python": b"fixture python\n",
+        "share/embercade/runtime/venv/pyvenv.cfg": b"home = /usr/bin\ninclude-system-site-packages = false\n",
         "share/embercade/resources/defaults/batocera.conf": b"global.bezel=consoles\n",
         "share/embercade/resources/defaults/es_settings.cfg":
             b'<config><string name="ThemeSet" value="es-theme-carbon" /></config>\n',
@@ -64,6 +70,9 @@ def _stage(project: Path, extra: dict[str, bytes] | None = None, *, version: str
         "share/applications/embercade.desktop": b"[Desktop Entry]\nName=Embercade\nExec=embercade\nIcon=embercade\n",
         APP_ICON_RELATIVE.as_posix(): b"fixture generic branding icon\n",
     }
+    # Include the real host child and its imports in the tiny offline build.
+    for module in ("__init__", "version", "provider_runner", "controller_exit", "controller", "exit_hotkey"):
+        files[f"share/embercade/app/embercade/{module}.py"] = (REPOSITORY / f"src/embercade/{module}.py").read_bytes()
     files.update(extra or {})
     frontend=files["share/embercade/frontend/emulationstation"]
     files["share/embercade/frontend/frontend-build.json"] = json.dumps(dict(format=1, software="Embercade", authorization="embedded" if b"EMBERCADE_SCREENSCRAPER_EMBEDDED_V1" in frontend else "development-local", frontend_sha256=sha256(frontend).hexdigest(), retroachievements_authorization="per-user-web-api")).encode()
@@ -74,6 +83,10 @@ def _stage(project: Path, extra: dict[str, bytes] | None = None, *, version: str
         path.write_bytes(data)
         path.chmod(0o755 if relative.startswith("bin/") or path.name in {"emulationstation", "python"} else 0o644)
         entries.append({"path": relative, "type": "file", "size": len(data), "sha256": sha256(data).hexdigest()})
+    python = stage / "share/embercade/runtime/venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to("/usr/bin/python")
+    entries.append({"path": python.relative_to(stage).as_posix(), "type": "symlink", "target": "/usr/bin/python"})
     (stage / STAGE_MANIFEST_RELATIVE).write_text(json.dumps({
         "format": 1, "embercade_version": version, "product_label": FRONTEND_PRODUCT_LABEL,
         "pins": {"test": "pinned"}, "entries": sorted(entries, key=lambda entry: entry["path"]),
@@ -89,6 +102,55 @@ def _prepare(project: Path, stage: Path, name: str = "AppDir with spaces") -> Pa
 
 
 class AppImageTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bwrap"), "Bubblewrap is required for the packaged runner check")
+    def test_isolated_packaged_check_exercises_both_game_and_settings_routes(self):
+        with TemporaryDirectory() as directory:
+            project = _project(Path(directory))
+            appdir = _prepare(project, _stage(project))
+            before = verify_appdir(appdir)
+            with (patch.dict(os.environ, {"PYTHONPATH": str(REPOSITORY / "src"), "SteamAppId": "123"}),
+                  patch("embercade.appimage.subprocess.run", wraps=subprocess.run) as runs):
+                _check_packaged_launchers(appdir)
+            actions = []
+            for call in runs.call_args_list:
+                cmd, env = call.args[0], call.kwargs["env"]
+                self.assertIn("--unshare-all", cmd)
+                self.assertNotIn("PYTHONPATH", env)
+                self.assertNotIn("SteamAppId", env)
+                actions.append(cmd[cmd.index("--") + 2:])
+            self.assertEqual(actions, [
+                ["--version"], ["emulator-settings", "--list"],
+                ["--log_file=/tmp/test.log", "/tmp/Test Game.iso"], ["--log_file=/tmp/test.log"],
+                ["-g", "/tmp/Test Game/eboot.bin", "--fullscreen", "true"], ["-b"],
+            ])
+            self.assertEqual(verify_appdir(appdir), before)
+            self.assertFalse(list(appdir.parent.glob("launch-check-*")))
+
+    @unittest.skipUnless(
+        (REPOSITORY / ".work/tools/appimage/appimagetool-1.9.1-x86_64.AppImage").is_file(),
+        "Explicitly prepared pinned tools are required for tiny-image integration",
+    )
+    def test_host_child_import_error_blocks_activation_and_preserves_previous_files(self):
+        with TemporaryDirectory() as directory:
+            project = _project(Path(directory))
+            stage = _stage(project, {"share/embercade/app/embercade/__init__.py": (
+                b'import sys\nif "--host-child" in sys.argv:\n'
+                b'    raise ModuleNotFoundError("No module named embercade")\n'
+            )})
+            tools = project / ".work/tools/appimage"
+            tools.mkdir(parents=True)
+            for source in verify_tools(REPOSITORY, load_build_lock(REPOSITORY)).values():
+                shutil.copy2(source, tools / source.name)
+            image = project / "dist/Test.AppImage"
+            image.parent.mkdir()
+            previous = [image, image.with_suffix(".manifest.json"), image.with_suffix(".AppImage.sha256")]
+            for path in previous:
+                path.write_bytes(b"keep")
+            with self.assertRaisesRegex(AppImageError, "Xenia Edge game check failed"):
+                build_appimage(project_root=project, stage_root=stage, output=image,
+                               source_commit="a" * 40, source_date_epoch=1700000000)
+            self.assertEqual([p.read_bytes() for p in previous], [b"keep"] * 3)
+
     @unittest.skipUnless(
         (REPOSITORY / ".work/tools/appimage/appimagetool-1.9.1-x86_64.AppImage").is_file(),
         "Explicitly prepared pinned tools are required for tiny-image integration",

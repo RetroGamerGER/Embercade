@@ -1,5 +1,21 @@
 # Embercade Project State
 
+## Controller settings and diagnostics in 1.0.7
+
+Frontend patch 0021 adds **Change Setup**, **Recent Launch Errors** and
+**System Information**. A confirmed editor request carries a single allowed
+section ID. The supervisor closes the library and finishes pending game list
+writes before opening the editor. It reloads the same configuration after
+save or cancellation and keeps the original window mode. A missing configured
+drive opens just the folder editor. First run still begins with language.
+
+Launch history retains one timestamp and diagnostic code per supported system.
+Graphics checks report missing tools separately from unavailable devices.
+For supported AppImage providers, System Check also exercises the isolated
+host helper through a short-lived user service. The build verifies the
+extracted launchers offline before accepting a new AppImage. These probes
+never start a game or change a system's gameplay compatibility status.
+
 ## External emulator launches in 1.0.6
 
 The host process for Xenia Edge and shadPS4 AppImages loads Embercade's

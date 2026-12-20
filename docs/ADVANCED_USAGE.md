@@ -33,16 +33,16 @@ session. For a persistent SDL mapping, use **Configuration → HID/SDL**.
 
 ## Verify a download
 
-For the first installation of 1.0.6, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
+For the first installation of 1.0.7, [verify the signed metadata and image](SOFTWARE_UPDATES.md#verifying-the-first-download).
 The following checksum is also available for checking a download for corruption.
 
 Download the AppImage and its matching `.AppImage.sha256` file from the
 [same release](https://github.com/RetroGamerGER/Embercade/releases/latest).
 Keep both original filenames. In the download folder, run the command below
-using your checksum filename. This example uses version 1.0.6.
+using your checksum filename. This example uses version 1.0.7.
 
 ```sh
-sha256sum -c Embercade-1.0.6-x86_64.AppImage.sha256
+sha256sum -c Embercade-1.0.7-x86_64.AppImage.sha256
 ```
 
 Wait for `OK` before launching the AppImage. If verification fails, check
@@ -156,6 +156,8 @@ tab-separated results. The output may include local paths. Review it before shar
 embercade system-check run --scope mine
 embercade system-check run --scope all --language de
 embercade system-check run --scope general
+embercade system-check run --scope information
+embercade system-check run --scope history
 embercade system-check run --scope nes --rom "/absolute/path/to/game.nes"
 ```
 
@@ -163,6 +165,10 @@ In the menu, EmulationStation supplies the loaded system IDs. The terminal
 uses the game folders when the list is omitted. Individual results describe
 the current host and the selected launch configuration. The separate
 `system-coverage` report records catalog coverage and gameplay evidence.
+
+Open a single editor with `embercade wizard --section folders`. Use `embercade wizard --help` for the other sections. The section editor returns 0 after applying changes and 3 when dismissed without saving. The full wizard keeps its original launch flow.
+
+The optional commands `embercade system-check clear-history --system nes` and `embercade system-check clear-history --all` delete history immediately and print the remaining entries. The menu asks for confirmation. The history file is `$XDG_STATE_HOME/embercade/launch-history.json`, with `~/.local/state` as the default state directory.
 
 The configuration file is `$XDG_CONFIG_HOME/embercade/embercade.toml`, or
 `~/.config/embercade/embercade.toml` when `XDG_CONFIG_HOME` is unset. A minimal

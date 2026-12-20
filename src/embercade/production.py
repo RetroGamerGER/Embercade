@@ -319,18 +319,34 @@ def _nvidia_graphics_mounts(dev: Path = Path("/dev")) -> list[str]:
     return mounts
 
 
-def request_setup(paths: EmbercadePaths) -> int:
+def request_setup(paths: EmbercadePaths, section: str | None = None) -> int:
     """Signal only this frontend's supervisor, never start GTK in the sandbox."""
+    from embercade.first_run import WIZARD_SECTIONS
     name = os.environ.get("EMBERCADE_SETUP_REQUEST", "")
-    if not re.fullmatch(r"setup-[a-f0-9]{32}", name):
+    if not re.fullmatch(r"setup-[a-f0-9]{32}", name) or (
+        section is not None and section not in WIZARD_SECTIONS
+    ):
         return 2
     try:
         # The sandbox runtime is the supervisor's private session directory.
-        with (paths.runtime / name).open("xb"):
-            pass
+        with (paths.runtime / name).open("xb") as stream:
+            stream.write((section or "").encode("ascii"))
     except OSError:
         return 1
     return 0
+
+
+def _setup_target(marker: Path) -> str | None:
+    """Empty means full wizard. An invalid or absent request opens nothing."""
+    from embercade.first_run import WIZARD_SECTIONS
+    if marker.is_symlink() or not marker.is_file():
+        return None
+    try:
+        with marker.open("rb") as stream:
+            section = stream.read(64).decode("ascii")
+    except (OSError, UnicodeError):
+        return None
+    return section if not section or section in WIZARD_SECTIONS else None
 
 
 def production_command(
@@ -590,7 +606,7 @@ def run_production(
     environment: Mapping[str, str] | None = None,
     frontend_arguments: Sequence[str] = (),
     config_path: Path | None = None,
-    open_setup: Callable[[], int] | None = None,
+    open_setup: Callable[..., int] | None = None,
 ) -> int:
     from embercade.update_starter import shared_session
     from embercade.updates import update_service
@@ -608,11 +624,11 @@ def run_production(
             )
             try:
                 status = subprocess.run(command, check=False).returncode
-                requested = open_setup and marker.is_file() and not marker.is_symlink()
+                target = _setup_target(marker) if status == 0 and open_setup else None
             finally:
                 marker.unlink(missing_ok=True)
     # The wizard can save preferences and relaunch Embercade. Release the
     # session locks and finish the gamelist queue before handing off to it.
-    if status == 0 and requested and open_setup:
-        return open_setup()
+    if target is not None and open_setup:
+        return open_setup(target) if target else open_setup()
     return status

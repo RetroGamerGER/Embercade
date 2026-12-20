@@ -370,6 +370,94 @@ def verify_appdir(appdir: Path, *, build_root: Path | None = None) -> dict[str, 
     return manifest
 
 
+_TEST_SERVICE = """#!/usr/bin/python -I
+import os
+import sys
+
+split = sys.argv.index("--")
+options, command = sys.argv[1:split], sys.argv[split+1:]
+env = dict(v.removeprefix("--setenv=").split("=", 1) for v in options if v.startswith("--setenv="))
+base = "/image/usr/share/embercade"
+if not {"--user", "--wait", "--pipe", "--working-directory=" + os.getcwd()} <= set(options):
+    sys.exit(1)
+if command[:3] != [base + "/runtime/venv/bin/python", base + "/app/embercade/provider_runner.py", "--host-child"]:
+    sys.exit(2)
+if "PYTHONPATH" in env or env.get("EMBERCADE_EXTERNAL_PROVIDER_EXECUTABLE") != "/probe/Test Provider":
+    sys.exit(3)
+os.execve(command[0], command, {**env, "PATH": "/probe", "TEST_SERVICE": "1"})
+"""
+
+_TEST_PROVIDER = """#!/usr/bin/python -I
+import json
+import os
+import sys
+
+if "PYTHONPATH" in os.environ or os.environ.get("TEST_SERVICE") != "1":
+    sys.exit(1)
+print(json.dumps([os.environ.get("EMBERCADE_EXTERNAL_PROVIDER_ID"), *sys.argv[1:]]))
+sys.exit(73)
+"""
+
+
+def _check_packaged_launchers(appdir: Path) -> None:
+    """Run only the extracted CLI and provider bridge in an empty offline profile."""
+    with tempfile.TemporaryDirectory(prefix="launch-check-", dir=appdir.parent) as temporary:
+        tools = Path(temporary)
+        for name, script in (("systemd-run", _TEST_SERVICE), ("Test Provider", _TEST_PROVIDER)):
+            (tools / name).write_text(script)
+            (tools / name).chmod(0o700)
+        # Restrict PATH to the wrapper utilities and the service double. Each
+        # invocation gets fresh state, no host profile, session bus or network.
+        for name in ("dirname", "readlink"):
+            (tools / name).symlink_to("/usr/bin/" + name)
+        sandbox = [
+            "/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all",
+            "--ro-bind", "/usr/bin", "/usr/bin", "--ro-bind", "/usr/lib", "/usr/lib",
+            "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
+            "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/profile",
+            "--ro-bind", str(appdir), "/image", "--ro-bind", str(tools), "/probe",
+        ]
+        env = {"HOME": "/profile", "PATH": "/probe", "TMPDIR": "/tmp", "XDG_RUNTIME_DIR": "/profile"}
+
+        def check(label: str, command: list[str], *, cwd: str = "/profile",
+                  status: int = 0, expected: str = "") -> None:
+            try:
+                result = subprocess.run(
+                    [*sandbox, "--dir", cwd, "--chdir", cwd, "--", *command],
+                    env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise AppImageError(f"Cannot run offline AppImage check for {label} with Bubblewrap") from error
+            # The runner's diagnostic line may be flushed after the child.
+            matched = expected.encode() in result.stdout.splitlines() if expected else not result.stdout
+            if result.returncode != status or result.stderr or not matched:
+                raise AppImageError(f"Packaged {label} check failed (exit {result.returncode}). Image not activated.")
+
+        check("version", ["/image/AppRun", "--version"], expected=f"Embercade {__version__}")
+        check("emulator list", ["/image/AppRun", "emulator-settings", "--list"])
+        env.update({
+            "XDG_CONFIG_HOME": "/profile/config", "XDG_DATA_HOME": "/profile/data",
+            "XDG_STATE_HOME": "/profile/state", "XDG_CACHE_HOME": "/profile/cache",
+            "EMBERCADE_EXTERNAL_PROVIDER_HOME": "/profile", "EMBERCADE_EXTERNAL_PROVIDER_TMPDIR": "/tmp",
+            "EMBERCADE_EXTERNAL_PROVIDER_EXECUTABLE": "/probe/Test Provider",
+        })
+        # Xenia's game route uses the default provider ID. Settings and
+        # shadPS4 pass it explicitly. No emulator or game file is involved.
+        for label, provider, args in (
+            ("Xenia Edge game", None, ["--log_file=/tmp/test.log", "/tmp/Test Game.iso"]),
+            ("Xenia Edge settings", "xenia-edge", ["--log_file=/tmp/test.log"]),
+            ("shadPS4 game", "shadps4", ["-g", "/tmp/Test Game/eboot.bin", "--fullscreen", "true"]),
+            ("shadPS4 settings", "shadps4", ["-b"]),
+        ):
+            if provider is None:
+                env.pop("EMBERCADE_EXTERNAL_PROVIDER_ID", None)
+            else:
+                env["EMBERCADE_EXTERNAL_PROVIDER_ID"] = provider
+            cwd = "/profile/config/emulators" + ("" if provider == "shadps4" else "/Xenia")
+            check(label, ["/image/usr/bin/embercade-provider-runner", *args], cwd=cwd,
+                  status=73, expected=json.dumps([provider, *args]))
+
+
 def build_appimage(
     *, project_root: Path, stage_root: Path, output: Path,
     source_commit: str, source_date_epoch: int, source_tree_dirty: bool = False,
@@ -437,6 +525,7 @@ def build_appimage(
     if result.returncode:
         raise AppImageError("Produced image could not be extracted for verification")
     verify_appdir(extraction / "squashfs-root", build_root=project_root)
+    _check_packaged_launchers(extraction / "squashfs-root")
     verify_appdir(appdir, build_root=project_root)
     digest = file_sha256(prepared_image)
     report = {**manifest, "appdir_manifest_sha256": file_sha256(appdir / APPDIR_MANIFEST),

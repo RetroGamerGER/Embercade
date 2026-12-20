@@ -44,6 +44,48 @@ class CheckStreamTests(unittest.TestCase):
                    systems=systems, rom=rom)
         return [line.split("\t") for line in stream.getvalue().splitlines()]
 
+    def test_information_keeps_order_and_cannot_inject_commands_or_trigger_a_library_scan(self):
+        self.engine.information.return_value = (Check("good", "Embercade", "1.0"),
+                                                Check("info", "GPU", "Name\n\tdone", "Details", "xemu"))
+        with patch("embercade.system_check_ui._system_has_content", side_effect=AssertionError):
+            rows = self.run_page("information", systems=None)
+        self.assertEqual(rows[2:4], [["check", "good", "Embercade", "1.0", "", ""],
+                                     ["check", "info", "GPU", "Name  done", "Details", ""]])
+        self.assertEqual(rows[-1], ["done"])
+        self.engine.system.assert_not_called()
+        for scope in ("history", "information"):
+            with self.assertRaises(ValueError):
+                self.run_page(scope, rom=Path("/example.nes"))
+
+    def test_history_is_localized_and_clearing_requires_an_explicit_target(self):
+        from embercade.launch_history import record_failure
+        self.assertEqual(len(self.run_page("history")), 4)
+        record_failure(self.paths, "nes", "core")
+        record_failure(self.paths, "msx2+", "bios")
+        rows = self.run_page("history")
+        self.assertEqual([r[-1] for r in rows if r[0] == "check"], ["msx2+", "nes"])
+        self.assertIn("Core", rows[3][3])
+        self.assertTrue(rows[3][4])
+        broken = self.root / "invalid.toml"
+        broken.write_text("[broken")
+        self.env["EMBERCADE_SESSION_CONFIG"] = str(broken)
+        with patch.dict(os.environ, self.env, clear=True), redirect_stderr(StringIO()):
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(["system-check", "run", "--scope", "history"]), 0)
+            self.assertIn("Nintendo", out.getvalue())
+            for invalid in ([], ["--system", "../nes"], ["--all", "--system", "nes"]):
+                with self.assertRaises(SystemExit):
+                    main(["system-check", "clear-history", *invalid])
+            self.assertEqual(self.run_page("history"), rows)
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(["system-check", "clear-history", "--system", "nes"]), 0)
+            self.assertIn("MSX2+", out.getvalue())
+            self.assertNotIn("Nintendo", out.getvalue())
+            with redirect_stdout(StringIO()) as out:
+                self.assertEqual(main(["system-check", "clear-history", "--all"]), 0)
+            self.assertNotIn("check\t", out.getvalue())
+            self.assertEqual(len(self.run_page("history")), 4)
+
     def test_collection_contains_only_known_deduplicated_systems(self):
         rows = self.run_page(systems="nes,nes,all,favorites,unknown")
         self.assertEqual(rows[0], ["plan", "2"])
@@ -199,6 +241,90 @@ class SetupHandoffTests(unittest.TestCase):
                 else:
                     setup.assert_not_called()
                     self.assertEqual(result, code)
+
+    def test_editor_marker_is_validated_on_both_sides(self):
+        from embercade.first_run import WIZARD_SECTIONS
+        from embercade.production import _setup_target, request_setup
+        with TemporaryDirectory() as home:
+            paths = EmbercadePaths.from_environment({"HOME": home})
+            paths.runtime.mkdir(parents=True)
+            marker = paths.runtime / ("setup-" + "0" * 32)
+            with patch.dict(os.environ, {"EMBERCADE_SETUP_REQUEST": marker.name}, clear=True):
+                for target in WIZARD_SECTIONS:
+                    self.assertEqual(request_setup(paths, target), 0)
+                    self.assertEqual(_setup_target(marker), target)
+                    marker.unlink()
+                for bad in ("--all", "bios\n", "a" * 1000, "../xemu", "ä"):
+                    self.assertEqual(request_setup(paths, bad), 2)
+                    marker.write_bytes(bad.encode())
+                    self.assertIsNone(_setup_target(marker))
+                    marker.unlink()
+                other = Path(home) / "other"
+                other.write_text("bios")
+                marker.symlink_to(other)
+                self.assertIsNone(_setup_target(marker))
+                self.assertNotEqual(request_setup(paths, "controller"), 0)
+                self.assertEqual(other.read_text(), "bios")
+
+    def test_section_save_and_back_reopen_same_library_with_reloaded_settings(self):
+        with TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "DISPLAY": ":1"}, clear=True):
+            root = Path(home)
+            for name in ("roms", "bios", "bios2"):
+                (root / name).mkdir()
+            cfg = root / "custom.toml"
+            cfg.write_text(f'[paths]\nroms="{root}/roms"\nbios="{root}/bios"\n')
+            visits = []
+
+            def frontend(layout, paths, config, *, config_path, frontend_arguments, open_setup):
+                self.assertEqual(config_path, cfg)
+                self.assertEqual(frontend_arguments, ("--windowed",))
+                visits.append(paths.bios.name)
+                if len(visits) == 1:
+                    return open_setup("bios")
+                if len(visits) == 2:
+                    return open_setup("controller")
+                return 0
+
+            def editor(args, **kw):
+                self.assertEqual(args[-4:-1], ["--config", str(cfg), "--section"])
+                if args[-1] == "bios":
+                    cfg.write_text(cfg.read_text().replace('/bios"', '/bios2"'))
+                    return subprocess.CompletedProcess(args, 0)
+                self.assertEqual(args[-1], "controller")
+                return subprocess.CompletedProcess(args, 3)
+
+            with patch("embercade.cli.run_production", side_effect=frontend), \
+                    patch("embercade.cli.ProductionLayout.from_environment"), \
+                    patch("embercade.cli.subprocess.run", side_effect=editor):
+                self.assertEqual(main(["--config", str(cfg), "start", "--windowed"]), 0)
+            self.assertEqual(visits, ["bios", "bios2", "bios2"])
+
+    def test_disconnected_library_only_requests_folders_and_back_leaves_settings_untouched(self):
+        with TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "DISPLAY": ":1"}, clear=True):
+            root = Path(home)
+            (root / "bios").mkdir()
+            cfg = root / "custom.toml"
+            original = f'[paths]\nroms="{root}/external"\nbios="{root}/bios"\n[controller]\nexit_hotkey="guide-start"\n'
+            cfg.write_text(original)
+            calls = []
+
+            def editor(args, **kw):
+                self.assertEqual(args[-2:], ["--section", "folders"])
+                calls.append(args)
+                if len(calls) == 1:
+                    return subprocess.CompletedProcess(args, 3)
+                (root / "external").mkdir()
+                return subprocess.CompletedProcess(args, 0)
+
+            with patch("embercade.cli.run_production", return_value=0) as frontend, \
+                    patch("embercade.cli.ProductionLayout.from_environment"), \
+                    patch("embercade.cli.subprocess.run", side_effect=editor):
+                self.assertEqual(main(["--config", str(cfg), "start"]), 0)
+                frontend.assert_not_called()
+                self.assertEqual(main(["--config", str(cfg), "start"]), 0)
+                frontend.assert_called_once()
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(cfg.read_text(), original)
 
     def test_setup_action_is_unavailable_outside_frontend(self):
         with TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}, clear=True):

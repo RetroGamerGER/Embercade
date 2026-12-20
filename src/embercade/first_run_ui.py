@@ -20,7 +20,7 @@ import threading
 import time
 
 from embercade.first_run import (
-    FirstRunError, action_arguments, branding_icon, launcher_command,
+    FirstRunError, WIZARD_SECTIONS, action_arguments, branding_icon, launcher_command,
     read_state, run_action, setup_arguments, validate_asset_sources,
 )
 from embercade.version import FRONTEND_PRODUCT_LABEL, __version__
@@ -28,9 +28,13 @@ from embercade.i18n import Translator, system_language
 from embercade.paths import EmbercadePaths
 from embercade.host_install import TerminalInstallation
 from embercade.host_requirements import PACMAN_UNAVAILABLE, Pacman, read_os_release
-from embercade.file_chooser import create_chooser, native_portal_available, validate_selection
+from embercade.file_chooser import controller_picker_input, create_chooser, native_portal_available, validate_selection
 from embercade import controller_compat, update_preferences, update_starter
 from embercade.controller_test import ChordTest
+from embercade.setup_flow import SetupDraft, SetupError
+from embercade.wizard_sections import (
+    FIELD_SECTIONS, PROGRAMS, PROVIDERS, SectionError, frontend_language, program_defaults, save_fields, section_values,
+)
 
 
 STEPS = (("Language", {"language"}), ("Welcome", {"welcome"}),
@@ -153,7 +157,19 @@ def _gtk():
 
 
 class Wizard:
-    def __init__(self, config_path: Path, GLib, Gtk) -> None:
+    section: str | None = None
+    section_saved = False
+    _controller_activation = False
+
+    def __init__(self, config_path: Path, GLib, Gtk, *, section: str | None = None) -> None:
+        if section is not None and section not in WIZARD_SECTIONS:
+            raise FirstRunError("Unknown settings section")
+        self.section = section
+        if section:
+            try:
+                self._original = SetupDraft.read(config_path).original
+            except (SetupError, ValueError) as error:
+                raise FirstRunError(str(error)) from error
         self.GLib, self.Gtk = GLib, Gtk
         self.state = read_state(config_path)
         self.command = launcher_command()
@@ -162,9 +178,10 @@ class Wizard:
         self.cores, self.providers = "", ""
         self.shadps4 = ""
         self.ppsspp, self.xemu = self.state.ppsspp_assets, ""
-        self.language = self.state.language or system_language()
+        interface_language = frontend_language() if section else None
+        self.language = interface_language or self.state.language or system_language()
         self._language_return: str | None = None
-        self.page = "language"
+        self.page = "host" if section == "software" else section or "language"
         self.busy = False
         self.folder_dialog = None
         self.message_dialog = None
@@ -181,7 +198,7 @@ class Wizard:
         self.controller_test_result = None
         self.controller_test = None
         self.controller_test_dialog = None
-        self._controller_release_pending = False
+        self._controller_release_pending = bool(section)
         self.pad = Gamepad()
         self.icon = branding_icon()
         self.window = Gtk.Window(title=f"{FRONTEND_PRODUCT_LABEL} – {self._t('Setup')}")
@@ -216,6 +233,9 @@ class Wizard:
             radiobutton:checked label.choice { color: #ffab66; font-weight: bold; }
             radiobutton radio:checked { background-image: none; background-color: #b84324; border-color: #ef7c43; }
             button:focus, entry:focus, combobox:focus, radiobutton:focus { outline: 3px solid #ffa259; outline-offset: 1px; }
+            .current-control, combobox.current-control button {
+                border-color: #ffba72; box-shadow: inset 0 0 0 2px #ffba72;
+            }
             progressbar trough { min-height: 5px; background: #38272b; }
             progressbar progress { background: #f2713c; }
         """)
@@ -251,8 +271,16 @@ class Wizard:
         shell.pack_start(footer, False, False, 0)
         self.window.add(shell)
         self.focusables = []
+        if section:
+            self.steps_box.set_no_show_all(True)
+            self.step_progress.set_no_show_all(True)
+            self.window.set_focus_visible(True)
+            self._marked_control = None
+            self.window.connect("set-focus", self._section_focus)
         self._render()
         self.pad_source = GLib.timeout_add(70, self._poll_gamepad)
+        if section in {"software", "xbox", "ps3"}:
+            self._run("host-status", self._refresh_page)
 
     def _t(self, message: str, **fields) -> str:
         return Translator(getattr(self, "language", "en"))(message, **fields)
@@ -265,7 +293,8 @@ class Wizard:
         self.closed = True
         self.GLib.source_remove(self.pad_source)
         self.pad.close()
-        self.Gtk.main_quit()
+        if self.Gtk.main_level():
+            self.Gtk.main_quit()
 
     def _key(self, _widget, event) -> bool:
         from gi.repository import Gdk
@@ -309,7 +338,10 @@ class Wizard:
                 elif button in {"left", "b"}:
                     self._back()
                 elif button in {"a", "start", "right"}:
-                    focused = self.window.get_focus()
+                    focused = self._focused_control()
+                    if self.section and isinstance(focused, self.Gtk.ComboBox):
+                        focused.set_active((focused.get_active() + 1) % len(focused.get_model()))
+                        return True
                     if isinstance(focused, self.Gtk.CheckButton):
                         focused.set_active(isinstance(focused, self.Gtk.RadioButton) or not focused.get_active())
                     elif isinstance(focused, self.Gtk.Button):
@@ -332,15 +364,41 @@ class Wizard:
         if (not getattr(self, "closed", False) and not self.busy
                 and self.message_dialog is None and self.folder_dialog is None
                 and button.get_toplevel() == self.window):
-            button.clicked()
+            self._controller_activation = True
+            try:
+                button.clicked()
+            finally:
+                self._controller_activation = False
         return False
+
+    def _focused_control(self):
+        focused = self.window.get_focus()
+        if self.section and focused:
+            return focused.get_ancestor(self.Gtk.ComboBox) or focused
+        return focused
+
+    def _section_focus(self, _window, focused) -> None:
+        # Gamescope can suppress GTK's keyboard focus ring when a mouse
+        # cursor is also present. Keep the current controller target visible.
+        if self._marked_control is not None:
+            self._marked_control.get_style_context().remove_class("current-control")
+        self._marked_control = None
+        if focused is None:
+            return
+        control = focused.get_ancestor(self.Gtk.ComboBox) or focused
+        self._marked_control = control
+        control.get_style_context().add_class("current-control")
+        if isinstance(control, self.Gtk.ComboBox):
+            self.controls_hint.set_text(self._t("↑/↓ Select  ·  A Change selection  ·  B Back"))
+        else:
+            self.controls_hint.set_text(self._t("↑/↓ Select  ·  A Confirm  ·  B Back"))
 
     def _focus_step(self, direction: int) -> None:
         if not self.focusables:
             return
         # SDL navigation does not trigger GTK's keyboard focus highlight.
         self.window.set_focus_visible(True)
-        focused = self.window.get_focus()
+        focused = self._focused_control()
         try:
             index = self.focusables.index(focused)
         except ValueError:
@@ -378,7 +436,8 @@ class Wizard:
         name.set_xalign(0)
         name.get_style_context().add_class("title")
         heading.pack_start(name, False, False, 0)
-        subtitle = self.Gtk.Label(label=self._t("Setup  ·  {page}", page=self._t(page_title)))
+        subtitle = self.Gtk.Label(label=self._t(page_title) if self.section else
+                                  self._t("Setup  ·  {page}", page=self._t(page_title)))
         subtitle.set_xalign(0)
         subtitle.get_style_context().add_class("muted")
         heading.pack_start(subtitle, False, False, 0)
@@ -388,9 +447,9 @@ class Wizard:
     def _button(self, text: str, action: Callable, *, focus: bool = True):
         button = self.Gtk.Button(label=self._t(text))
         button.connect("clicked", lambda _button: action())
-        navigation = text in {"Continue", "Back", "Language", "Finish", "Later", "Save language and continue", "Start Embercade"}
+        navigation = text in {"Save and return", "Continue", "Back", "Language", "Finish", "Later", "Save language and continue", "Start Embercade"}
         (self.navigation if navigation else self.root).pack_start(button, False, False, 0)
-        if text in {"Continue", "Save language and continue", "Start Embercade", "Begin setup", "Save and check setup"}:
+        if text in {"Save and return", "Continue", "Save language and continue", "Start Embercade", "Begin setup", "Save and check setup"}:
             button.get_style_context().add_class("primary")
         if focus:
             self.focusables.append(button)
@@ -403,12 +462,15 @@ class Wizard:
         entry.set_text(value)
         entry.set_hexpand(True)
         row.pack_start(entry, True, True, 0)
-        self.focusables.append(entry)
+        if not self.section or not (directory or file):
+            self.focusables.append(entry)
         if directory or file:
             browse = self.Gtk.Button(label=self._t("Choose file" if file else "Choose folder"))
             browse.connect("clicked", lambda _button: self._choose_directory(entry, file=file))
             row.pack_start(browse, False, False, 0)
             self.focusables.append(browse)
+            if self.section:
+                entry.browse_button = browse
         self.root.pack_start(row, False, False, 0)
         return entry
 
@@ -419,6 +481,12 @@ class Wizard:
         self._render()
 
     def _back(self) -> None:
+        if self.section:
+            if self.section == "software" and self.page == "programs":
+                self._go("host")
+            else:
+                self.window.destroy()
+            return
         self._remember_visible_fields()
         pages = {"paths": "welcome", "controller": "host", "sources": "paths",
                  "shadps4": "sources", "assets": "shadps4", "host": "assets", "xbox": "controller",
@@ -463,9 +531,11 @@ class Wizard:
                  "checks": 'Check and set up', "finish": 'Complete', "image_done": 'Complete'}
         pages.update(language="Language", host="Host software", xbox="Xbox console settings",
                      ps3="PlayStation 3 firmware", desktop="Desktop integration", updates="Software Updates")
-        groups = STEPS
-        current = next(index for index, (_, group) in enumerate(groups) if self.page in group)
-        self.step_progress.set_fraction(current / (len(groups)-1))
+        pages.update(folders="Games and BIOS", bios="BIOS folder", programs="Emulator programs",
+                     cores="RetroArch cores", xenia="Xbox 360 · Xenia Edge", psp="PSP system files", xemu="Xbox system files")
+        groups = () if self.section else STEPS
+        current = next((index for index, (_, group) in enumerate(groups) if self.page in group), 0)
+        self.step_progress.set_fraction(self._step_fraction())
         # A wrapping sidebar can make GTK reserve more than 720px of height
         # even when every step fits on a single line at the actual width.
         for index, (title, _) in enumerate(groups):
@@ -474,9 +544,12 @@ class Wizard:
             label.get_style_context().add_class("step")
             if index == current: label.get_style_context().add_class("active")
             self.steps_box.pack_start(label, False, False, 0)
-        self.window.set_title(f"{FRONTEND_PRODUCT_LABEL} – {self._t('Setup')}")
+        title = pages[self.page] if self.section else "Setup"
+        self.window.set_title(f"{FRONTEND_PRODUCT_LABEL} – {self._t(title)}")
         self._header(pages[self.page])
-        if self.page == "language":
+        if self.section and self.page in FIELD_SECTIONS:
+            self._render_fields()
+        elif self.page == "language":
             self._label("Choose your language before setup. You can change it at any time.")
             self.language_choice = self.Gtk.ComboBoxText()
             for code, name in (("de", "Deutsch"), ("en", "English")):
@@ -553,9 +626,14 @@ class Wizard:
                     category = "Ready" if item["available"] else "Setup required" if item.get("required", True) else "Optional"
                     self._label(self._t("{component}: {status}", component=self._t(item["label"]), status=self._badge(category)))
             self._button("Refresh checks", lambda: self._run("host-status", self._refresh_page))
-            self._button("Install optional host software", self._bootstrap)
+            if self.section:
+                self._button("Choose installed programs", lambda: self._go("programs"))
+                self._button("Install missing software", self._bootstrap)
+            else:
+                self._button("Install optional host software", self._bootstrap)
             self._button("Show details", lambda: self._run("host-status", self._host_status))
-            self._button("Continue", lambda: self._go("controller"))
+            if not self.section:
+                self._button("Continue", lambda: self._go("controller"))
             self._button("Back", self._back)
         elif self.page == "xbox":
             self._label("Choose a default EEPROM, import your own, or edit console settings. Settings edits preserve console identity and HDD keys.")
@@ -583,7 +661,8 @@ class Wizard:
                 self.focusables.append(combo)
                 self.xbox_combos[key] = combo
             self._button("Save console settings", lambda: self._xbox_action("xbox-edit"))
-            self._button("Continue", self._continue_xbox)
+            if not self.section:
+                self._button("Continue", self._continue_xbox)
             self._button("Back", self._back)
         elif self.page == "ps3":
             self._label("Install official PS3 firmware in Embercade's isolated RPCS3 profile. You can also select your own PUP or skip this step.")
@@ -595,7 +674,8 @@ class Wizard:
             self._button("Install selected firmware", self._ps3_action)
             if (self.last_report or {}).get("rpcs3_source") and not ready:
                 self._button("Import existing installed firmware", self._firmware)
-            self._button("Continue", self._continue_ps3)
+            if not self.section:
+                self._button("Continue", self._continue_ps3)
             self._button("Back", self._back)
         elif self.page == "desktop":
             self._label("Keep Embercade easy to find in Games, on your desktop or in Steam.")
@@ -655,14 +735,95 @@ class Wizard:
                 self._button('Start Embercade', self._launch)
             self._button('Finish', self.window.destroy)
             self._button('Change settings', lambda: self._go("paths"))
-        if self.page != "language":
+        if not self.section and self.page != "language":
             self._button("Language", self._language_settings)
-        self.controls_hint.set_text(self._t('Controller: ↑/↓ select  ·  A confirm  ·  B back  ·  X use folder'))
+        if not self.section:
+            self.controls_hint.set_text(self._t('Controller: ↑/↓ select  ·  A confirm  ·  B back  ·  X use folder'))
         self.window.show_all()
         if self.page == "updates" and self.update_buttons:
             self.update_buttons[self.update_choice].grab_focus()
         elif self.focusables:
             self.focusables[0].grab_focus()
+
+    def _render_fields(self) -> None:
+        values = section_values(self.page, self.state, self._original)
+        self.section_entries = {}
+        if self.page in {"folders", "bios"}:
+            if self.page == "folders" and not self.state.configured:
+                self._label("A saved folder is unavailable. Reconnect your drive or choose another folder, then save.")
+            else:
+                self._label("Choose your existing folders. Embercade only reads them; nothing is copied.", muted=True)
+            if self.page == "folders":
+                self.section_entries["roms"] = self._field("Games folder", values["roms"], directory=True)
+            self.section_entries["bios"] = self._field("BIOS folder", values["bios"], directory=True)
+        elif self.page == "programs":
+            self._label("Choose trusted programs already installed on this device. Reset a selection to use automatic detection.", muted=True)
+            defaults = program_defaults(self._original)
+            for key, name in PROGRAMS.items():
+                entry = self._field(name, values[key], file=True)
+                entry.default_program = defaults.get(key, "")
+                entry.set_placeholder_text(self._t("Automatic · {path}", path=entry.default_program or self._t("not selected")))
+                reset = self.Gtk.Button(label=self._t("Automatic"))
+                reset.connect("clicked", lambda _button, field=entry: field.set_text(""))
+                entry.get_parent().pack_start(reset, False, False, 0)
+                self.focusables.append(reset)
+                self.section_entries[key] = entry
+        else:
+            title = {"cores": "RetroArch cores folder", "xenia": "Xenia Edge AppImage",
+                     "shadps4": "shadPS4 AppImage", "psp": "PPSSPP assets folder", "xemu": "Xbox system files"}[self.page]
+            if self.page == "cores":
+                self._label(self._t("RetroArch cores already imported: {count}", count=self.state.managed_cores), muted=True)
+                self._label("Select the folder containing your trusted *_libretro.so files. Existing cores are kept.")
+            elif self.page in PROVIDERS:
+                self._label("Select a trusted AppImage. Embercade verifies the file format and saves its own copy. Existing copies are kept.")
+            elif self.page == "psp":
+                self._label("PSP games require the complete official PPSSPP assets folder with ppge_atlas.zim, lang/ and flash0/. PSP games cannot start reliably without it.")
+            elif self.page == "xemu":
+                self._label("Xemu requires Complex_4627.bin, mcpx_1.0.bin and xbox_hdd.qcow2. Embercade creates working copies. Xemu generates its EEPROM on first start; an existing Embercade EEPROM is preserved.")
+                if self.state.xemu_prepared:
+                    self._label("Xemu system files are already prepared. You do not need to select their source folder again.", muted=True)
+            self.section_entries[self.page] = self._field(title, values[self.page], directory=self.page not in PROVIDERS,
+                                                         file=self.page in PROVIDERS)
+        self._button("Save and return", self._save_fields)
+        self._button("Back", self._back)
+
+    def _save_fields(self) -> None:
+        if self.busy or self.message_dialog is not None:
+            return
+        values = {key: entry.get_text().strip() for key, entry in self.section_entries.items()}
+        page = self.page
+        if values == section_values(page, self.state, self._original) and (page != "folders" or self.state.configured):
+            self._back()
+            return
+        if page in {"programs", "cores", "xenia", "shadps4", "xemu"}:
+            prompt = ("Embercade will use the selected programs to start games. Only continue if you trust these files."
+                      if page != "xemu" else
+                      "Copy missing Xbox files into Embercade? Existing working files and your sources will be kept.")
+            if not self._question("Apply these settings?", self._t(prompt)):
+                return
+        self._run_job(lambda: save_fields(self.state.config_path, self._original, page, values), self._fields_saved)
+
+    def _fields_saved(self, result) -> None:
+        if isinstance(result, SectionError):
+            self._message("Setup needs attention", self._t(str(result)), error=True)
+        elif isinstance(result, Exception):
+            self._message("Setup needs attention", "Check the selected files, folder permissions and available space. Completed imports can be reused.", error=True)
+        elif result is None and self.page == "folders" and not self.state.configured:
+            # Saving after a drive was reconnected revalidates both folders
+            # without rewriting their unchanged paths.
+            self._section_done()
+        elif result is None:
+            self._back()
+        else:
+            if isinstance(result, tuple):
+                _, imported, present, skipped = result
+                self._message("RetroArch cores", self._t("Imported {new} · Already present {present} · Skipped {skipped}",
+                                                         new=imported, present=present, skipped=skipped))
+            self._section_done()
+
+    def _section_done(self) -> None:
+        self.section_saved = True
+        self.window.destroy()
 
     def _render_updates(self) -> None:
         self.update_buttons = {}
@@ -766,10 +927,13 @@ class Wizard:
         self.controller_test_summary = self._label("Exit combination detected and released." if tested else "The exit combination has not been tested in this session.", muted=True)
         self._button("Test exit combination", self._start_controller_test)
         self._label("The test checks the controller shown in the dialog. Then test exiting a real game from Player 1.", muted=True)
-        self._button("Continue", self._save_controller)
+        self._button("Save and return" if self.section else "Continue", self._save_controller)
         self._button("Back", self._back)
 
     def _save_controller(self) -> None:
+        if self.section and self.hotkey == self.state.exit_hotkey:
+            self._back()
+            return
         if self.controller_test_result != (self.hotkey, self.pad.generation):
             if not self._question("Continue without a live test?", "The selected exit combination has not been verified. You can test it now or return to Controller & Hotkeys later. Continue anyway?"):
                 return
@@ -779,6 +943,9 @@ class Wizard:
     def _controller_saved(self, result) -> None:
         if result.returncode:
             self._message("Controller settings need attention", "The exit combination could not be saved. Your existing setup is preserved. Check file permissions and try again.", error=True)
+            return
+        if self.section:
+            self._section_done()
             return
         self.state = read_state(self.state.config_path)
         self._go("xbox")
@@ -812,6 +979,8 @@ class Wizard:
         self._go("controller")
         code = result.get("code")
         if result.get("ok"):
+            if self.section:
+                self.section_saved = True
             body = ("The previous driver setting was restored. Test your selected exit combination again."
                     if code == "undone" else
                     "The driver adjustment is active. Controllers were safely reconnected. Test the exit combination now.")
@@ -1036,6 +1205,9 @@ class Wizard:
             self._run_arguments(arguments, callback)
 
     def _run_arguments(self, arguments: tuple[str, ...], callback: Callable, *, command=None) -> None:
+        self._run_job(lambda: run_action(command or self.command, arguments), callback)
+
+    def _run_job(self, action: Callable, callback: Callable) -> None:
         if self.busy:
             return
         self.busy = True
@@ -1047,8 +1219,8 @@ class Wizard:
 
         def worker():
             try:
-                result = run_action(command or self.command, arguments)
-            except OSError as error:
+                result = action()
+            except (OSError, ValueError, RuntimeError) as error:
                 result = error
             self.GLib.idle_add(self._done, result, callback)
 
@@ -1065,7 +1237,7 @@ class Wizard:
         if getattr(self, "progress", None) is not None and self.progress.get_parent() == self.root:
             self.root.remove(self.progress)
         if getattr(self, "step_progress", None) is not None: self.step_progress.set_fraction(self._step_fraction())
-        if isinstance(result, OSError):
+        if isinstance(result, Exception) and callback != self._fields_saved:
             self._message("Action unavailable", self._t("This step could not be completed (exit {code}). Check your folders, file permissions and available disk space, then try again. Your existing setup is preserved.", code=127), error=True)
         else:
             callback(result)
@@ -1282,8 +1454,12 @@ class Wizard:
         if report is not None:
             body += "\n\n" + self._status_text(report)
         self._message("Host software", body, error=outcome in {"failed", "unknown"})
+        if self.section and outcome == "success":
+            self._section_done()
 
     def _step_fraction(self):
+        if self.section:
+            return 0.0
         return next(index / (len(STEPS) - 1) for index, (_, group) in enumerate(STEPS) if self.page in group)
 
     def _refresh_page(self, result, page=None):
@@ -1304,6 +1480,9 @@ class Wizard:
     def _xbox_action(self, action):
         self._remember_visible_fields()
         extra = []
+        if action == "xbox-init" and self.section:
+            if not self._question("Create default EEPROM with Xemu", "Create the missing EEPROM in Embercade's Xbox profile? Existing files are kept."):
+                return
         if action == "xbox-import":
             if not self.eeprom_source:
                 self._message("Choose file", "Select a valid 256-byte EEPROM file first.", error=True)
@@ -1321,6 +1500,9 @@ class Wizard:
             self._message("Xbox setup needs attention", "Close Xemu and check the selected file. Editing requires an authenticated 256-byte EEPROM with valid checksums. Create a default EEPROM or import a valid file, then retry. Existing data is preserved.", error=True)
             return
         self._message("Check complete", "Xbox EEPROM validated and saved. Any replaced EEPROM has a backup beside it.")
+        if self.section:
+            self._section_done()
+            return
         self._run("host-status", self._refresh_page)
 
     def _ps3_action(self, download=False):
@@ -1341,6 +1523,9 @@ class Wizard:
             self._message("PS3 setup needs attention", "Check your connection and PUP file, close RPCS3 and try again. Existing firmware is never replaced. If automatic download fails, select the official PUP downloaded in your browser.", error=True)
         else:
             self._message("Check complete", "PS3 firmware is installed in Embercade's isolated profile.")
+            if self.section:
+                self._section_done()
+                return
         self._run("host-status", self._refresh_page)
 
     def _migration_button(self, *, quick: bool) -> bool:
@@ -1545,6 +1730,9 @@ class Wizard:
     def _firmware_done(self, result) -> None:
         if result.returncode:
             self._message("Setup needs attention", "Firmware is still missing. Install it in RPCS3 and try the check again.", error=True)
+        elif self.section:
+            self._section_done()
+            return
         self._run("host-status", self._refresh_page)
 
     def _steam(self) -> None:
@@ -1576,17 +1764,32 @@ class Wizard:
         Gtk = self.Gtk
         accepted, selected, failed = False, None, False
         parent_closed = False
-        use_native = native_portal_available(file=file)
+        # A portal belongs to the desktop. SDL cannot move its cursor or
+        # navigate its file list, so controller clicks use GTK directly.
+        use_native = not (self.section and self._controller_activation) and native_portal_available(file=file)
         for native in ((True, False) if use_native else (False,)):
             dialog, parent_close = None, None
             try:
                 dialog = create_chooser(
                     Gtk, self.window, title=self._t("Choose file" if file else "Choose folder"),
                     accept_label=self._t("Use this file" if file else "Use this folder"),
-                    cancel_label=self._t("Cancel"), initial=entry.get_text(), file=file,
+                    cancel_label=self._t("Cancel"), file=file,
+                    initial=entry.get_text() or (getattr(entry, "default_program", "") if self.section else ""),
                     use_native=native,
                 )
                 self.folder_dialog = dialog
+                if self.section and isinstance(dialog, Gtk.FileChooserDialog):
+                    hint = Gtk.Label(label=self._t("↑/↓ Select · A Open · ← Parent · X Use · Y Hidden files · B Cancel"))
+                    dialog.set_extra_widget(hint)
+                    hint.show()
+                    # GtkFileChooser may restore a size recorded on a larger screen.
+                    def fit_picker(picker):
+                        x, y = self.window.get_position()
+                        width, height = self.window.get_size()
+                        picker.resize(960, 580)
+                        picker.move(x + (width - 960) // 2, y + (height - 580) // 2)
+
+                    dialog.connect("map", fit_picker)
                 # A portal is not a Gtk.Window and has no destroy-with-parent.
                 def close_with_parent(*_):
                     nonlocal parent_closed
@@ -1610,11 +1813,13 @@ class Wizard:
         elif failed or accepted:
             self._message("Location unavailable", "Choose an available local folder or file. Mount network shares before selecting them. Your previous selection is unchanged.", error=True)
         if not parent_closed:
-            entry.grab_focus()
+            (getattr(entry, "browse_button", entry) if self.section else entry).grab_focus()
 
     def _folder_input(self, button: str) -> None:
         dialog = self.folder_dialog
-        if button == "b":
+        if self.section and isinstance(dialog, self.Gtk.FileChooserDialog):
+            controller_picker_input(self.Gtk, dialog, button)
+        elif button == "b":
             # hide() ends NativeDialog.run without accepting, including portals.
             dialog.hide()
         elif isinstance(dialog, self.Gtk.FileChooserDialog):
@@ -1633,9 +1838,10 @@ class Wizard:
         # never forward their controller events to the wizard underneath them.
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, section: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog="embercade wizard")
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--section", choices=WIZARD_SECTIONS, default=section)
     args = parser.parse_args(argv)
     try:
         GLib, Gtk = _gtk()
@@ -1643,8 +1849,8 @@ def main(argv: list[str] | None = None) -> int:
         print(Translator(system_language())("Graphical setup is unavailable. Check GTK3/PyGObject and your desktop session."), file=sys.stderr)
         return 2
     try:
-        wizard = Wizard(args.config, GLib, Gtk)
-    except (OSError, FirstRunError) as error:
+        wizard = Wizard(args.config, GLib, Gtk, section=args.section)
+    except (OSError, ValueError, FirstRunError) as error:
         dialog = Gtk.MessageDialog(
             modal=True, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.NONE,
             text=Translator(system_language())("Existing Embercade settings need attention"),
@@ -1658,6 +1864,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     wizard.window.show_all()
     Gtk.main()
+    if args.section:
+        return 0 if wizard.section_saved else 3
     if wizard.launch_after_close:
         return subprocess.call([*wizard.command, *action_arguments(args.config, "start")])
     return 0

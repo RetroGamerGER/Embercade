@@ -534,6 +534,78 @@ def _run_host_provider(
     return result.returncode
 
 
+def _service_command(systemd_run: Path, working_directory: Path) -> list[str]:
+    return [
+        str(systemd_run),
+        "--user",
+        "--wait",
+        "--collect",
+        "--quiet",
+        "--pipe",
+        "--service-type=exec",
+        "--property=KillMode=mixed",
+        "--expand-environment=no",
+        f"--working-directory={working_directory}",
+    ]
+
+
+_PROBE_RESPONSE = "embercade-host-child-ready"
+
+
+def probe_host_child(environment: Mapping[str, str]) -> str:
+    """Test the real transient service and isolated Python imports, without a provider.
+
+    The frontend sees /app, but systemd only sees the original installation.
+    Require that both views refer to this package. The probe never accepts an
+    emulator, a game path or an existing service name from the environment.
+    """
+    runner_name = environment.get("EMBERCADE_HOST_PROVIDER_RUNNER")
+    if not runner_name:
+        return "outside"
+    runner = Path(runner_name)
+    application = runner.parent.parent / "share/embercade"
+    python = application / "runtime/venv/bin/python"
+    script = application / "app/embercade/provider_runner.py"
+    try:
+        if (not runner.is_absolute() or not runner.is_file()
+                or not os.access(runner, os.R_OK | os.X_OK)
+                or not script.samefile(__file__) or not python.samefile(sys.executable)):
+            return "runner"
+    except OSError:
+        return "runner"
+    systemd_run = shutil.which("systemd-run", path=environment.get("PATH"))
+    if not systemd_run:
+        return "missing"
+    # Independent service lifetime even when the user closes System Check.
+    command = _service_command(Path(systemd_run), Path("/"))
+    command.extend((
+        "--property=RuntimeMaxSec=3s", "--property=TimeoutStopSec=1s", "--",
+        str(python), "-I", "-B", str(script), "--host-child", "--self-check",
+    ))
+    control = service_control_environment(environment)
+    env = {key: control[key] for key in ("PATH", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS") if control.get(key)}
+    env["LC_ALL"] = "C"
+    try:
+        result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, errors="replace", timeout=5, check=False)
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    except OSError:
+        return "missing"
+    if result.returncode == 0 and result.stdout.strip() == _PROBE_RESPONSE:
+        return "ready"
+    # Return only stable categories to the menu. Never expose a traceback,
+    # service output, user name or installation path.
+    message = result.stderr.lower()
+    if "unrecognized option" in message or "unknown option" in message:
+        return "options"
+    if "failed to connect" in message or "no medium found" in message:
+        return "session"
+    if "importerror" in message or "modulenotfounderror" in message:
+        return "runner"
+    return "failed"
+
+
 def build_host_provider_command(
     arguments: Sequence[str],
     *,
@@ -605,18 +677,7 @@ def build_host_provider_command(
         }
     )
 
-    command = [
-        str(systemd_run),
-        "--user",
-        "--wait",
-        "--collect",
-        "--quiet",
-        "--pipe",
-        "--service-type=exec",
-        "--property=KillMode=mixed",
-        "--expand-environment=no",
-        f"--working-directory={working_directory}",
-    ]
+    command = _service_command(systemd_run, working_directory)
     if unit_name is not None:
         command.append(f"--unit={unit_name}")
     command.extend(f"--setenv={name}={value}" for name, value in sorted(forwarded.items()))
@@ -634,6 +695,11 @@ def build_host_provider_command(
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = tuple(sys.argv[1:] if argv is None else argv)
+    if arguments[:2] == ("--host-child", "--self-check"):
+        if len(arguments) != 2:
+            return 2
+        print(_PROBE_RESPONSE)
+        return 0
     if arguments[:1] == ("--host-child",):
         try:
             return run_host_provider(arguments[1:], environment=os.environ)

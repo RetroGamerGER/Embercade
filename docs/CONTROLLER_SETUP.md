@@ -2,6 +2,10 @@
 
 The bilingual installer has a separate Controller & Hotkeys step after Host
 software. Existing installations can also open it from Welcome or Complete.
+In 1.0.7, open **Embercade Settings → Change Setup → Controller and Hotkeys**
+to edit the shortcut directly. Use the D-pad to move between controls and A
+to cycle the combination. B discards pending changes. After testing, choose
+**Save and Return** to apply the choice and reopen the library.
 The same `back-start` and `guide-start` presets remain authoritative; saving
 changes only `[controller].exit_hotkey`, through the existing atomic writer.
 No emulator profile, ROM, firmware or controller mapping is reset.

@@ -1,6 +1,7 @@
 """Compile the native system check bridge and exercise the real pipe protocol."""
 
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,7 +29,8 @@ class NativeSystemCheckTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         root = Path(temp.name)
-        for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0019", "EmbercadeSystemCheck")):
+        for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0019", "EmbercadeSystemCheck"),
+                             ("0021", "EmbercadeSystemCheck")):
             source, = PATCHES.glob(number + "-*.patch")
             subprocess.run(
                 ["git", "apply", "--no-index", "--include=es-app/src/" + name + ".h", source],
@@ -51,7 +53,8 @@ int main(int argc, char** argv)
         return reason >= EmbercadeLaunchNotice::Reason::Game ? 0 : 1;
     }
     Worker worker;
-    worker.start(0, "de", "msx2+", "msx2+,nes", argc > 3 ? argv[3] : "", argv[2]);
+    if (mode == "clear") worker.start(0, "de", "history", "", "", argv[2], argv[3]);
+    else worker.start(0, "de", "msx2+", "msx2+,nes", argc > 3 ? argv[3] : "", argv[2]);
     for (unsigned tick = 0; tick < 5000 && worker.busy(); ++tick)
     {
         if (mode == "cancel" && worker.report.count) worker.cancel(tick);
@@ -87,6 +90,29 @@ int main(int argc, char** argv)
             [self.probe, mode, self.cli] + ([game] if game else []),
             text=True, capture_output=True, timeout=7, cwd=self.root, env={"PATH": os.defpath},
         )
+
+    def test_history_clear_targets_are_separate_from_read_only_checks(self):
+        body = "printf '%s\\n' \"$@\" > args\nprintf '%s' '" + VALID + "'"
+        self.assertEqual(self.run_worker(body, mode="clear", game="../anything").returncode, 1)
+        self.assertFalse((self.root / "args").exists())
+        for sid, arguments in (("msx2+", ["--system", "msx2+"]), ("*", ["--all"])):
+            result = self.run_worker(body, mode="clear", game=sid)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root / "args").read_text().splitlines(),
+                             ["system-check", "clear-history", "--language", "de", *arguments])
+
+    def test_native_editors_match_cli_allowlist_and_catalogs(self):
+        from embercade.first_run import WIZARD_SECTIONS
+        source, = PATCHES.glob("0021-*.patch")
+        text = source.read_text()
+        destinations = re.findall(r'^\+\s*\{ "(\w+)", "([^"]+)", (?:false|true) \},?$', text, re.M)
+        self.assertCountEqual([row[0] for row in destinations], WIZARD_SECTIONS)
+        labels = {row[1] for row in destinations}
+        labels.update(re.findall(r'^\+.*?(?:tr\(|pgettext\("embercade-check", )"([^"]+)"', text, re.M))
+        previous, = PATCHES.glob("0019-*.patch")
+        catalog = previous.read_text() + text
+        for label in labels:
+            self.assertEqual(catalog.count(f'+msgid "{label}"'), 2, label)
 
     def test_exact_arguments_and_complete_records_including_empty_final_columns(self):
         game = "/userdata/roms/msx2+/A; touch touched $(false).rom"
