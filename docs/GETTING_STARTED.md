@@ -397,9 +397,9 @@ After a successful update, **Restore previous version** lets you return to the l
 ## Choosing an Xbox 360 emulator
 
 1. Import a trusted Linux x86-64 Xenia Canary AppImage in setup or later under **Embercade Settings → Change Setup**. You can keep Edge installed. Each has its own update mode and previous version.
-2. Open **Embercade Settings → Xbox 360 Emulator** to choose the default. Existing installations keep Edge unless you change it. If you only import Canary, select it here.
-3. For an exception, highlight the Xbox 360 game, hold **A** and choose **Choose Emulator**. Select **Xenia Edge** or **Xenia Canary**. Choose **System Default** to undo the exception. Moving or renaming the game within the Xbox 360 folder changes its selection key.
-4. Start the game normally. After a launch failure you can choose the other emulator for that game. When a verified previous program is available, you can also restore it after confirmation.
+2. To set the default, open the Xbox 360 game list and tap **Select/Back**. In **View Options**, open **Advanced System Options → Choose Emulator**. Edge remains the default until you change it. If you only imported Canary, select it here.
+3. To override the default for one game, highlight it, hold **A** and open **Choose Emulator**. Select **Xenia Edge** or **Xenia Canary**. Choose **System Default** to follow the system setting again. Moving or renaming the game within the Xbox 360 folder changes its selection key.
+4. Start the game normally. If it fails to launch, return to its menu to try the other emulator. To restore a previous program version, open [Emulator Updates](#updating-emulators).
 
 Both programs use the existing `saves/xbox360` folder, including the same local player profiles. The first time you use the other emulator, Embercade protects existing data before opening it. It carries over valid signed-in profile IDs when creating a new configuration. Graphics settings and caches remain independent. You can only use one Xbox 360 session at a time. If you have multiple profiles, check that you selected the same player in each emulator. Individual games and emulator builds can differ in save compatibility.
 

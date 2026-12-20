@@ -119,6 +119,25 @@ int main(int argc, char** argv)
         for label in labels:
             self.assertEqual(catalog.count(f'+msgid "{label}"'), 2, label)
 
+    def test_xbox_choice_is_limited_to_system_and_game_context_menus(self):
+        patch, = PATCHES.glob("0023-*.patch")
+        changes = {}
+        for section in patch.read_text().split("diff --git ")[1:]:
+            path = Path(section.split()[0])
+            changes[path.name] = "\n".join(line[1:] for line in section.splitlines()
+                                           if line.startswith("+") and not line.startswith("+++"))
+        menu = changes["GuiMenu.cpp"]
+        game = changes["GuiGameOptions.cpp"]
+        self.assertNotIn('s->addEntry(pgettext("embercade-check", "XBOX 360 EMULATOR")', menu)
+        self.assertIn("!fileData", menu)
+        self.assertIn("EmbercadeChecks::openXboxChoice(mWindow);", menu)
+        self.assertIn("EmbercadeChecks::openXboxChoice(window, rom);", game)
+        self.assertEqual(sum(body.count("EmbercadeChecks::openXboxChoice(")
+                             for body in changes.values()), 2)
+        check = changes["GuiEmbercadeSystemCheck.cpp"]
+        self.assertNotIn('tr("CHOOSE EMULATOR")', check)
+        self.assertNotIn("RESTORE PREVIOUS VERSION", check)
+
     def test_exact_arguments_and_complete_records_including_empty_final_columns(self):
         game = "/userdata/roms/msx2+/A; touch touched $(false).rom"
         body = "printf '%s\\n' \"$@\" > args\nprintf '%s' '" + VALID + "'"

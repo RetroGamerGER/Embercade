@@ -169,7 +169,7 @@ diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp b/es-app/src/guis/GuiEm
  	{ "shadps4", "SHADPS4 (PLAYSTATION 4)", false },
  	{ "bios", "BIOS FOLDER", true },
  	{ "cores", "IMPORT RETROARCH CORES", true },
-@@ -476,9 +482,80 @@
+@@ -476,9 +482,75 @@
  };
  }
  
@@ -244,16 +244,11 @@ diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp b/es-app/src/guis/GuiEm
 +			data["version"].empty() ? tr("AVAILABLE") : data["version"];
 +		option(key, EmbercadeUpdates::providerName(id), detail, installed);
 +	}
-+	const std::string active = selected.empty() ? (defaultCanary ? "canary" : "edge") :
-+		selected == "xenia-canary" ? "canary" : "edge";
-+	if (GuiEmbercadeUpdates::hasBackup(active))
-+		menu->addEntry(_("RESTORE PREVIOUS VERSION") + "   " + EmbercadeUpdates::providerName(active), false,
-+			[window, active] { GuiEmbercadeUpdates::confirmRestore(window, active); });
 +	window->pushGui(menu);
  }
  
  void openSettings(Window* window)
-@@ -561,19 +638,37 @@
+@@ -561,19 +633,33 @@
  	case Reason::Busy: message = tr("The emulator profile is in use. Close the other session."); break;
  	case Reason::Controller: message = tr("Check your controller connection and settings."); break;
  	case Reason::Config: message = tr("Check the emulator configuration."); break;
@@ -287,10 +282,6 @@ diff --git a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp b/es-app/src/guis/GuiEm
 +		reason != Reason::Game && reason != Reason::Busy && reason != Reason::Controller;
 +	if (canEdit && reason == Reason::Backup)
 +		window->pushGui(new GuiMsgBox(window, title, tr("BACKUPS"), [window] { openBackups(window); },
-+			_("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
-+	else if (canEdit && system == "xbox360" && !EmbercadeXenia::section(rom).empty())
-+		window->pushGui(new GuiMsgBox(window, title, tr("SYSTEM CHECK"), check,
-+			tr("CHOOSE EMULATOR"), [window, rom] { openXboxChoice(window, rom); },
 +			_("BACK"), nullptr, GuiMsgBoxIcon::ICON_ERROR));
 +	else if (canEdit && system == "ps4" && GuiEmbercadeUpdates::hasBackup("ps"))
 +		window->pushGui(new GuiMsgBox(window, title, tr("SYSTEM CHECK"), check,
@@ -409,25 +400,25 @@ diff --git a/es-app/src/guis/GuiGameOptions.cpp b/es-app/src/guis/GuiGameOptions
 diff --git a/es-app/src/guis/GuiMenu.cpp b/es-app/src/guis/GuiMenu.cpp
 --- a/es-app/src/guis/GuiMenu.cpp
 +++ b/es-app/src/guis/GuiMenu.cpp
-@@ -216,6 +216,8 @@
+@@ -216,6 +216,7 @@
  	if (EmbercadeUpdates::enabled())
  		s->addEntry(_("SOFTWARE UPDATES"), true, [window] { window->pushGui(new GuiEmbercadeUpdates(window)); });
  	s->addEntry(pgettext("embercade-check", "SYSTEM CHECK"), true, [window] { EmbercadeChecks::open(window); });
 +	s->addEntry(pgettext("embercade-check", "BACKUPS"), true, [window] { EmbercadeChecks::openBackups(window); });
-+	s->addEntry(pgettext("embercade-check", "XBOX 360 EMULATOR"), true, [window] { EmbercadeChecks::openXboxChoice(window); });
  	s->addEntry(pgettext("embercade-check", "CHANGE SETUP"), true, [window] { EmbercadeChecks::openSettings(window); });
  	s->addEntry(pgettext("embercade-check", "RECENT LAUNCH ERRORS"), true, [window] { EmbercadeChecks::openHistory(window); });
  	s->addEntry(pgettext("embercade-check", "SYSTEM INFORMATION"), true, [window] { EmbercadeChecks::openInformation(window); });
-@@ -4960,7 +4962,13 @@
+@@ -4960,7 +4961,14 @@
  	std::string currentEmulator = fileData != nullptr ? fileData->getEmulator(false) : systemData->getEmulator(false);
  	std::string currentCore = fileData != nullptr ? fileData->getCore(false) : systemData->getCore(false);
  
 -	if (systemData->hasEmulatorSelection())
 +	if (systemData->getName() == "xbox360")
 +	{
-+		const auto rom = fileData ? fileData->getSourceFileData()->getPath() : std::string();
-+		systemConfiguration->addEntry(pgettext("embercade-check", "CHOOSE EMULATOR"), true,
-+			[mWindow, rom] { EmbercadeChecks::openXboxChoice(mWindow, rom); });
++		// The game already has its own entry in GuiGameOptions.
++		if (!fileData && UIModeController::getInstance()->isUIModeFull())
++			systemConfiguration->addEntry(pgettext("embercade-check", "CHOOSE EMULATOR"), true,
++				[mWindow] { EmbercadeChecks::openXboxChoice(mWindow); });
 +	}
 +	else if (systemData->hasEmulatorSelection())
  	{
