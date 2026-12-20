@@ -395,7 +395,12 @@ def create_launch_plan(
         effective_emulator = choice.emulator
         core_name = choice.core
         try:
-            core = LibretroCoreResolver.from_host(config, source_env).resolve(core_name).path
+            resolver = LibretroCoreResolver.from_host(config, source_env)
+            if system == "mame" and not choice.core_forced:
+                from embercade.mame import select_core
+
+                core_name = select_core(rom, core_name, resolver)
+            core = resolver.resolve(core_name).path
         except (CoreResolutionError, ValueError) as error:
             raise LaunchError(str(error), reason="core") from error
         core_dir = core.parent

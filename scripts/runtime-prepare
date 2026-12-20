@@ -69,6 +69,7 @@ git -C "$batocera_repo" archive "$batocera_commit" \
   python-src/batocera-launch-pcsx2 \
   python-src/batocera-launch-rpcs3 \
   package/batocera/core/batocera-configgen/configgen \
+  package/batocera/core/batocera-configgen/data/mame \
   package/batocera/emulationstation/batocera-emulationstation/controllers/es_input.cfg \
   | tar -x -C "$source_root"
 
@@ -85,6 +86,14 @@ install -Dm644 \
 install -Dm644 \
   "$source_root/python-src/batocera-launch/resources/data/gamesbuttonsdb.xml" \
   "$runtime_root/share/batocera/launch/data/gamesbuttonsdb.xml"
+# Libretro MAME reads both the control layouts and the machine/media table.
+# Only ship the pinned configgen metadata needed by the supported systems.
+for table in mame{Capcom,KInstinct,MKombat,Neogeo,Rotatedstick,Twinstick}.txt \
+             mameControls.csv messControls.csv messSystems.csv; do
+  install -Dm644 \
+    "$source_root/package/batocera/core/batocera-configgen/data/mame/$table" \
+    "$runtime_root/share/batocera/configgen/data/mame/$table"
+done
 install -Dm644 \
   "$project_root/resources/runtime/gamesdb.xml" \
   "$runtime_root/share/emulationstation/resources/gamesdb.xml"

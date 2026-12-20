@@ -1,0 +1,269 @@
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/Emulator.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/Emulator.py
+@@ -121,12 +121,14 @@
+         system_data['emulator-forced'] = (
+             'emulator' in global_settings
+             or 'emulator' in system_settings
++            or 'emulator' in folder_settings
+             or 'emulator' in game_settings
+             or args.emulator is not None
+         )
+         system_data['core-forced'] = (
+             'core' in global_settings
+             or 'core' in system_settings
++            or 'core' in folder_settings
+             or 'core' in game_settings
+             or args.core is not None
+         )
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py
+@@ -309,6 +309,9 @@
+         retroarchConfig['input_libretro_device_p1'] = coreToP1Device[system.config.core]
+     if system.config.core in coreToP2Device:
+         retroarchConfig['input_libretro_device_p2'] = coreToP2Device[system.config.core]
++
++    if system.config.core == 'mame078plus':
++        retroarchConfig['system_directory'] = f'"{libretroMAMEConfig.mame2003_system_directory()}"'
+ 
+     ## AMIGA BIOS files are in /userdata/bios/amiga
+     if system.config.core == 'puae' or system.config.core == 'uae4arm':
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
+@@ -404,7 +404,8 @@
+         # Use command line instead of ROM file for MAME variants
+         if system.config.core in [ 'mame', 'mess', 'mamevirtual', 'same_cdi' ]:
+             dontAppendROM = True
+-            commandArray.append(f'/var/run/cmdfiles/{rom.stem}.cmd')
++            from .libretroMAMEConfig import command_file
++            commandArray.append(str(command_file(system, rom)))
+ 
+         if system.config.core == 'hatarib':
+             biosdir = BIOS / "hatarib"
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroMAMEConfig.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroMAMEConfig.py
+@@ -4,19 +4,19 @@
+ import csv
+ import logging
+ import os
++import re
+ import shutil
+ import xml.etree.ElementTree as ET
+ import zipfile
+ from pathlib import Path
++from tempfile import TemporaryDirectory
+ from typing import TYPE_CHECKING
+ from xml.dom import minidom
+ 
+-from ...batoceraPaths import BIOS, CONFIGS, DEFAULTS_DIR, ROMS, SAVES, USER_DECORATIONS, mkdir_if_not_exists
++from ...batoceraPaths import BIOS, CACHE, CONFIGS, DEFAULTS_DIR, ROMS, SAVES, USER_DECORATIONS, mkdir_if_not_exists
+ from ..mame.mameCommon import is_atom_floppy
+ 
+ if TYPE_CHECKING:
+-    from collections.abc import Sequence
+-
+     from ...controller import Controller, Controllers
+     from ...Emulator import Emulator
+     from ...gun import Guns
+@@ -51,10 +51,45 @@
+     "start":            "START"
+ }
+ 
++def mame2003_system_directory() -> Path:
++    # MAME 2003-Plus writes hiscore.dat on first use. The original BIOS
++    # directory can be absent or mounted read-only.
++    root = CONFIGS / 'retroarch' / 'mame2003-system'
++    target = root / 'mame2003-plus'
++    if root.is_symlink() or target.is_symlink() or not target.resolve().is_relative_to(CONFIGS.resolve()):
++        raise ValueError("Invalid MAME 2003-Plus directory")
++    target.mkdir(mode=0o700, parents=True, exist_ok=True)
++    source = BIOS / 'mame2003-plus'
++    scores = target / 'hiscore.dat'
++    if scores.is_symlink():
++        raise ValueError("Invalid MAME 2003-Plus hiscore.dat")
++    original = source / 'hiscore.dat'
++    if not scores.exists() and original.is_file() and original.resolve().is_relative_to(BIOS.resolve()):
++        shutil.copyfile(original, scores)
++    # Keep read-only assets available without copying the user's BIOS tree.
++    for name in ('artwork', 'samples', 'catver.ini', 'cheat.dat', 'cheat.rzip', 'history.dat',
++                 'mame2003-plus.xml', 'mame2003-plus.xml.gz'):
++        asset = source / name
++        link = target / name
++        if link.is_symlink() and link.readlink() != asset:
++            link.unlink()
++        if not link.exists() and not link.is_symlink() and asset.exists() and asset.resolve().is_relative_to(BIOS.resolve()):
++            link.symlink_to(asset)
++    return root
++
++def command_file(system: Emulator, rom: Path) -> Path:
++    return CACHE / 'lr-mame' / system.name / f'{rom.stem}.cmd'
++
+ def generateMAMEConfigs(playersControllers: Controllers, system: Emulator, rom: Path, guns: Guns) -> None:
+     # Generate command line for MAME/MESS/MAMEVirtual
+     commandLine: list[str | Path] = []
++    # The libretro MAME core parses this as a command line, not as argv.
++    for path in (rom, CONFIGS, SAVES, BIOS, USER_DECORATIONS):
++        if re.search(r'[";\x00-\x1f]', str(path)):
++            raise ValueError("Unsupported character in MAME path")
+     romDrivername = rom.stem
++    if system.name in ('mame', 'neogeo', 'gameandwatch') and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9._+-]*', romDrivername):
++        raise ValueError("Invalid MAME driver name")
+     specialController = 'none'
+ 
+     if system.config.core in [ 'mame', 'mess', 'mamevirtual' ]:
+@@ -75,22 +110,12 @@
+         else:
+             commandLine += [ romDrivername ]
+         commandLine += [ '-cfg_directory', f'"{cfgPath}"' ]
+-        commandLine += [ '-rompath', f'"{rom.parent};/userdata/bios/mame/;/userdata/bios/"' ]
+-        pluginsToLoad: list[str] = []
+-        if system.config.get_bool("hiscoreplugin", True):
+-            pluginsToLoad += [ "hiscore" ]
+-        if system.config.get_bool("coindropplugin"):
+-            pluginsToLoad += [ "coindrop" ]
+-        if system.config.core == 'mame' and system.config.get_bool('offscreenreload'):
+-            pluginsToLoad += [ "offscreenreload" ]
+-        if pluginsToLoad:
+-            commandLine += [ "-plugins", "-plugin", ",".join(pluginsToLoad) ]
++        commandLine += [ '-rompath', f'"{rom.parent};{BIOS}/mame;{BIOS}"' ]
++        # The desktop core has no Batocera plug-ins.
+         messMode = -1
+         messModel = ''
+     else:
+         # Set up command line for MESS or MAMEVirtual
+-        softDir = Path("/var/run/mame_software")
+-        subdirSoftList = [ "mac_hdd", "bbc_hdd", "cdi", "archimedes_hdd", "fmtowns_cd" ]
+         softList = system.config.get("softList", "none")
+         if softList == "none":
+             softList = ""
+@@ -119,7 +144,8 @@
+         messModel = messSysName[messMode]
+         if altmodel := system.config.get("altmodel"):
+             messModel = altmodel
+-        commandLine += [ messModel ]
++        if messModel:
++            commandLine += [ messModel ]
+ 
+         if messSysName[messMode] == "":
+             # Command line for non-arcade, non-system ROMs (lcdgames, plugnplay)
+@@ -130,7 +156,7 @@
+             mkdir_if_not_exists(cfgPath)
+             commandLine += [ romDrivername ]
+             commandLine += [ '-cfg_directory', f'"{cfgPath}"' ]
+-            commandLine += [ '-rompath', f'"{rom.parent};/userdata/bios/"' ]
++            commandLine += [ '-rompath', f'"{rom.parent};{BIOS}"' ]
+         else:
+             # Command line for MESS consoles/computers
+             # TI-99 32k RAM expansion & speech modules
+@@ -190,15 +216,8 @@
+             boot_disk = system.config.get("bootdisk")
+ 
+             if softList != "":
+-                # Software list ROM commands
+-                prepSoftwareList(subdirSoftList, softList, softDir, BIOS / "mame" / "hash", rom.parent)
+-                if softList in subdirSoftList:
+-                    commandLine += [ rom.parent.name ]
+-                else:
+-                    commandLine += [ romDrivername ]
+-                commandLine += [ "-rompath", f'"{softDir};/userdata/bios/"' ]
+-                commandLine += [ "-swpath", f'"{softDir}"' ]
+-                commandLine += [ "-verbose" ]
++                # Batocera software lists require appliance-only hash files.
++                raise ValueError("Batocera MAME software lists are unavailable on desktop")
+             else:
+                 # Alternate ROM type for systems with mutiple media (ie cassette & floppy)
+                 # Mac will auto change floppy 1 to 2 if a boot disk is enabled
+@@ -255,7 +274,7 @@
+                             commandLine += [ "-" + messRomType[messMode] ]
+                 # Use the full filename for MESS non-softlist ROMs
+                 commandLine += [ f'"{rom}"' ]
+-                commandLine += [ "-rompath", f'"{rom.parent};/userdata/bios/"' ]
++                commandLine += [ "-rompath", f'"{rom.parent};{BIOS}"' ]
+ 
+                 # Boot disk for Macintosh
+                 # Will use Floppy 1 or Hard Drive, depending on the disk.
+@@ -426,9 +445,9 @@
+     # By default, will ignore standalone MAME's art paths.
+     if system.config.core != 'same_cdi':
+         if system.config.get_bool("sharemameart", True):
+-            artPath = f"/var/run/mame_artwork/;/usr/bin/mame/artwork/;{BIOS / 'lr-mame' / 'artwork'};{BIOS / 'mame' / 'artwork'};{USER_DECORATIONS}"
++            artPath = f"{BIOS / 'lr-mame' / 'artwork'};{BIOS / 'mame' / 'artwork'};{USER_DECORATIONS}"
+         else:
+-            artPath = f"/var/run/mame_artwork/;/usr/bin/mame/artwork/;{BIOS / 'lr-mame' / 'artwork'}"
++            artPath = f"{BIOS / 'lr-mame' / 'artwork'}"
+         if system.name != "ti99":
+             commandLine += [ '-artpath', f'"{artPath}"' ]
+ 
+@@ -441,61 +460,25 @@
+         if system.config.get_bool("artworkcrop"):
+             commandLine += [ "-artwork_crop" ]
+ 
+-    # Share plugins with standalone MAME (except TI99)
+-    if system.name != "ti99":
+-        commandLine += [ "-pluginspath", f"/usr/bin/mame/plugins/;{SAVES / 'mame' / 'plugins'}" ]
+-        commandLine += [ "-homepath" , SAVES / 'mame' / 'plugins' ]
+-    # Share samples with standalone MAME (except gamecom and TI99)
+     if system.name not in ['gamecom', 'ti99']:
+-        commandLine += [ "-samplepath", BIOS / "mame" / "samples" ]
+-    mkdir_if_not_exists(SAVES / "mame" / "plugins")
+-    mkdir_if_not_exists(BIOS / "mame" / "samples")
+-
+-    # Delete old cmd files & prepare path
+-    cmdPath = Path("/var/run/cmdfiles")
+-    mkdir_if_not_exists(cmdPath)
+-    for file in cmdPath.iterdir():
+-        if file.suffix == ".cmd":
+-            file.unlink()
+-
+-    # Write command line file
+-    cmdFilename = cmdPath / f"{romDrivername}.cmd"
+-    # Check to see whether user provided a custom cmd file at the default location
+-    if Path(defaultCustomCmdFilepath := f"{rom}.cmd").is_file():
+-        shutil.copyfile(defaultCustomCmdFilepath, cmdFilename)
+-    else:
+-        # User did not provide a custom .cmd file. Use the logic above to create a new .cmd file
+-        cmdFile = cmdFilename.open("w")
+-        cmdFile.write(' '.join(str(item) for item in commandLine))
+-        cmdFile.close()
++        commandLine += [ "-samplepath", f'"{BIOS}/mame/samples"' ]
++
++    # Use only the command generated here. Never read ROM sidecars, clear a
++    # shared directory or write to the user's ROM and BIOS trees.
++    target = command_file(system, rom)
++    if not target.parent.resolve().is_relative_to(CACHE.resolve()):
++        raise ValueError("Invalid MAME command directory")
++    target.parent.mkdir(parents=True, exist_ok=True)
++    with TemporaryDirectory(dir=target.parent) as temp:
++        command = Path(temp) / 'launch.cmd'
++        command.write_text(' '.join(str(item) for item in commandLine), encoding='utf-8')
++        command.replace(target)
+ 
+     # Call Controller Config
+     if messMode == -1:
+         generateMAMEPadConfig(cfgPath, playersControllers, system, "", rom, specialController, guns)
+     else:
+         generateMAMEPadConfig(cfgPath, playersControllers, system, messModel, rom, specialController, guns)
+-
+-def prepSoftwareList(subdirSoftList: Sequence[str], softList: str, softDir: Path, hashDir: Path, romParent: Path):
+-    mkdir_if_not_exists(softDir)
+-    # Check for/remove existing symlinks, remove hashfile folder
+-    for checkFile in softDir.iterdir():
+-        if checkFile.is_symlink():
+-            checkFile.unlink()
+-        if checkFile.is_dir():
+-            shutil.rmtree(checkFile)
+-    # Prepare hashfile path
+-    mkdir_if_not_exists(hashDir)
+-    # Remove existing xml files
+-    for file in hashDir.iterdir():
+-        if file.suffix == ".xml":
+-            file.unlink()
+-    # Copy hashfile
+-    shutil.copy2(Path("/usr/bin/mame/hash") / f"{softList}.xml", hashDir / f"{softList}.xml")
+-    # Link ROM's parent folder if needed, ROM's folder otherwise
+-    if softList in subdirSoftList:
+-        (softDir / softList).symlink_to(romParent.parent, target_is_directory=True)
+-    else:
+-        (softDir / softList).symlink_to(romParent, target_is_directory=True)
+ 
+ def getMameControlScheme(system: Emulator, rom: Path) -> str:
+     # Game list files
