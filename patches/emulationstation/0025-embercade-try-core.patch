@@ -1,0 +1,233 @@
+--- a/es-app/src/FileData.h
++++ b/es-app/src/FileData.h
+@@ -66,4 +66,5 @@
+ 	std::string core;
+ 	std::string netplayClientPassword;
++	std::string onceCore; // This launch only. Never write to SystemConf.
+ 
+ 	SaveState*	saveStateInfo;
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -640,5 +640,14 @@
+ 		command = command + " -monitor " + std::to_string(monitorId);
+ 
+-	if (SaveStateRepository::isEnabled(this))
++	if (!options.onceCore.empty())
++	{
++		// These identifiers come from the installed catalog. Use a single safe
++		// command token and let the launcher revalidate the system and core.
++		if (options.onceCore.size() > 81 ||
++			options.onceCore.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+-") != std::string::npos)
++			return "";
++		command += " --once-core=" + options.onceCore;
++	}
++	else if (SaveStateRepository::isEnabled(this))
+ 	{
+ 		if (options.saveStateInfo == nullptr)
+@@ -769,5 +778,5 @@
+     auto notice = EmbercadeLaunchNotice::consume(std::getenv("EMBERCADE_LAUNCH_NOTICE_PATH"));
+     if (exitCode != 0)
+-        EmbercadeChecks::launchError(window, exitCode, notice, system->getName(), gameToUpdate->getPath());
++        EmbercadeChecks::launchError(window, exitCode, notice, system->getName(), gameToUpdate->getPath(), options.onceCore);
+     else if (notice == EmbercadeLaunchNotice::Reason::ShaderIncompatible)
+         window->pushGui(new GuiMsgBox(window,
+--- a/es-app/src/views/ViewController.cpp
++++ b/es-app/src/views/ViewController.cpp
+@@ -479,5 +479,5 @@
+ #endif
+ 
+-	if (!game->isExtensionCompatible())
++	if (options.onceCore.empty() && !game->isExtensionCompatible())
+ 	{
+ 		auto gui = new GuiMsgBox(mWindow, _("WARNING: THE EMULATOR/CORE CURRENTLY SET DOES NOT SUPPORT THIS GAME'S FILE FORMAT.\nDO YOU WANT TO LAUNCH IT ANYWAY?"),
+@@ -553,5 +553,5 @@
+ 	}
+ 
+-	if (!SystemConf::getInstance()->getBool("global.netplay") || ApiSystem::getInstance()->getIpAddress() == "NOT CONNECTED" || !game->isNetplaySupported())
++	if (!options.onceCore.empty() || !SystemConf::getInstance()->getBool("global.netplay") || ApiSystem::getInstance()->getIpAddress() == "NOT CONNECTED" || !game->isNetplaySupported())
+ 		options.netPlayMode = DISABLED;
+ 	else if (options.netPlayMode == DISABLED && Settings::getInstance()->getBool("NetPlayAutomaticallyCreateLobby"))
+--- a/es-app/src/guis/GuiGameOptions.cpp
++++ b/es-app/src/guis/GuiGameOptions.cpp
+@@ -179,4 +179,55 @@
+ 		}
+ 
++		if (!game->isPlaceHolder() && UIModeController::getInstance()->isUIModeFull())
++		{
++			auto source = game->getSourceFileData();
++			const auto system = source->getSystem()->getName();
++			const auto rom = source->getPath();
++			const auto extension = Utils::String::toLower(Utils::FileSystem::getExtension(rom));
++			auto blocked = [&extension](const std::vector<std::string>& list) {
++				return std::find(list.begin(), list.end(), extension) != list.end();
++			};
++			// The per-session system catalog contains installed cores only.
++			std::vector<std::string> choices;
++			for (const auto& emulator : source->getSystem()->getEmulators())
++			{
++				if (emulator.name != "libretro" || blocked(emulator.incompatibleExtensions)) continue;
++				for (const auto& core : emulator.cores)
++				{
++					if (blocked(core.incompatibleExtensions) || core.name.empty()) continue;
++					if (system == "mame" && extension == ".7z" && core.name == "mame078plus") continue;
++					choices.push_back(core.name);
++				}
++			}
++			auto check = [window, system, rom] { EmbercadeChecks::openGame(window, system, rom); };
++			const auto checkLabel = pgettext("embercade-check", "SYSTEM CHECK");
++			if (choices.size() > 1 || (choices.size() == 1 && choices.front() != source->getCore(true)))
++			{
++				const auto title = pgettext("embercade-check", "LAUNCH ONCE WITH CORE");
++				mMenu.addEntry(title, true, [this, window, game, choices, title, check, checkLabel] {
++					auto menu = new GuiSettings(window, title);
++					menu->setSubTitle(pgettext("embercade-check", "Your saved core choice stays unchanged."));
++					for (const auto& id : choices)
++					{
++						const std::string label = id == "mame078plus" ? "MAME 2003-Plus" :
++							id == "imame4all" ? "MAME 2000" : id == "fbneo" ? "FinalBurn Neo" :
++							id == "mame" ? "MAME" : Utils::String::replace(Utils::String::replace(id, "_", " "), "mame", "MAME ");
++						menu->addEntry(label, false, [this, game, menu, id] {
++							LaunchGameOptions options;
++							options.onceCore = id;
++							ViewController::get()->launch(game, options);
++							auto parent = this;
++							menu->close();
++							parent->close();
++						});
++					}
++					menu->addEntry(checkLabel, true, check);
++					window->pushGui(menu);
++				});
++			}
++			else if (system == "mame")
++				mMenu.addEntry(checkLabel, true, check);
++		}
++
+ 		if (game->isNetplaySupported())
+ 		{
+--- a/es-app/src/EmbercadeSystemCheck.h
++++ b/es-app/src/EmbercadeSystemCheck.h
+@@ -178,5 +178,6 @@
+ 	void start(unsigned now, const std::string& language, const std::string& scope,
+ 		const std::string& systems, const std::string& rom = {},
+-		const char* executable = EmbercadeEmulatorMenu::launcher, const std::string& clearTarget = {})
++		const char* executable = EmbercadeEmulatorMenu::launcher, const std::string& clearTarget = {},
++		const std::string& onceCore = {})
+ 	{
+ 		if (busy()) return;
+@@ -199,5 +200,6 @@
+ 				const char* args[] = { executable, "system-check", "run", "--language", language.c_str(),
+ 					"--scope", scope.c_str(), "--systems", systems.c_str(),
+-					rom.empty() ? nullptr : "--rom", rom.c_str(), nullptr };
++					rom.empty() ? nullptr : "--rom", rom.c_str(),
++					onceCore.empty() ? nullptr : "--once-core", onceCore.c_str(), nullptr };
+ 				// Only an explicit confirmation can issue a separate write command.
+ 				const char* clearArgs[] = { executable, "system-check", "clear-history", "--language", language.c_str(),
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -18,5 +18,7 @@
+ 	void update(Window* window);
+ 	void stop();
++	void openGame(Window* window, const std::string& system, const std::string& rom,
++		const std::string& onceCore = {});
+ 	void launchError(Window* window, int code, EmbercadeLaunchNotice::Reason reason,
+-		const std::string& system, const std::string& rom);
++		const std::string& system, const std::string& rom, const std::string& onceCore = {});
+ }
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -94,5 +94,6 @@
+ 	pid_t setup = -1;
+ 
+-	void check(const std::string& target, const std::string& rom = {}, bool automatic = false)
++	void check(const std::string& target, const std::string& rom = {}, bool automatic = false,
++		const std::string& onceCore = {})
+ 	{
+ 		if (worker.busy()) return;
+@@ -101,5 +102,5 @@
+ 		if (forGame) game.clear();
+ 		notifyOnCompletion = automatic;
+-		worker.start(SDL_GetTicks(), tr("en"), scope, library(), rom);
++		worker.start(SDL_GetTicks(), tr("en"), scope, library(), rom, EmbercadeEmulatorMenu::launcher, {}, onceCore);
+ 		++revision;
+ 	}
+@@ -218,5 +219,5 @@
+ 	std::string filter = "mine";
+ 	const std::string system;
+-	const std::string rom;
++	const std::string rom, onceCore;
+ 	unsigned seen = 0;
+ 	bool dirty = true;
+@@ -375,5 +376,5 @@
+ 				[window = mWindow](const std::string& value) { savePreference(window, notifyKey, value); });
+ 		}
+-		else addEntry(tr("CHECK THIS ITEM AGAIN"), false, [this] { session.check(system, rom); });
++		else addEntry(tr("CHECK THIS ITEM AGAIN"), false, [this] { session.check(system, rom, false, onceCore); });
+ 		if (selected.empty() || !mMenu.getList()->setCursor(selected))
+ 			mMenu.getList()->setCursorIndex(std::min(cursor, mMenu.size() - 1), true);
+@@ -381,6 +382,7 @@
+ 
+ public:
+-	Page(Window* window, const std::string& item = {}, const std::string& path = {}) :
+-		GuiSettings(window, tr("SYSTEM CHECK")), system(item), rom(path)
++	Page(Window* window, const std::string& item = {}, const std::string& path = {},
++		const std::string& core = {}) :
++		GuiSettings(window, tr("SYSTEM CHECK")), system(item), rom(path), onceCore(core)
+ 	{
+ 		session.notifyOnCompletion = false;
+@@ -625,6 +627,15 @@
+ }
+ 
++void openGame(Window* window, const std::string& system, const std::string& rom, const std::string& onceCore)
++{
++	// A game-specific retry must never reuse the system-wide result.
++	session.worker.shutdown();
++	session.worker.phase = Phase::Idle;
++	session.check(system, rom, false, onceCore);
++	window->pushGui(new Page(window, system, rom, onceCore));
++}
++
+ void launchError(Window* window, int code, EmbercadeLaunchNotice::Reason reason,
+-	const std::string& system, const std::string& rom)
++	const std::string& system, const std::string& rom, const std::string& onceCore)
+ {
+ 	using Reason = EmbercadeLaunchNotice::Reason;
+@@ -648,11 +659,5 @@
+ 			code == 205 ? tr("The selected core is unavailable.") : tr("The emulator exited unexpectedly.");
+ 	}
+-	auto check = [window, system, rom] {
+-		// A game-specific retry must never reuse the system-wide result.
+-		session.worker.shutdown();
+-		session.worker.phase = Phase::Idle;
+-		session.check(system, rom);
+-		window->pushGui(new Page(window, system, rom));
+-	};
++	auto check = [window, system, rom, onceCore] { openGame(window, system, rom, onceCore); };
+ 	const auto title = tr("GAME START FAILED") + "\n" + message;
+ 	const bool canEdit = UIModeController::getInstance()->isUIModeFull() &&
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4817,2 +4817,10 @@
+ msgid "XENIA CANARY (XBOX 360)"
+ msgstr "XENIA CANARY (XBOX 360)"
++
++msgctxt "embercade-check"
++msgid "LAUNCH ONCE WITH CORE"
++msgstr "EINMALIG MIT CORE STARTEN"
++
++msgctxt "embercade-check"
++msgid "Your saved core choice stays unchanged."
++msgstr "Deine gespeicherte Core-Auswahl bleibt erhalten."
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4783,2 +4783,10 @@
+ msgid "XENIA CANARY (XBOX 360)"
+ msgstr "XENIA CANARY (XBOX 360)"
++
++msgctxt "embercade-check"
++msgid "LAUNCH ONCE WITH CORE"
++msgstr "LAUNCH ONCE WITH CORE"
++
++msgctxt "embercade-check"
++msgid "Your saved core choice stays unchanged."
++msgstr "Your saved core choice stays unchanged."

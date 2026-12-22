@@ -54,6 +54,81 @@ class UpdatePolicyTests(unittest.TestCase):
             prefs.preference_path(env).write_text("{")
             self.assertEqual(prefs.load_preferences(env), prefs.preset("manual"))
 
+    def test_check_all_is_explicit_and_counts_only_eligible_cores(self):
+        from embercade import core_updates as cores, updates
+        from unittest.mock import Mock
+
+        row = cores.CoreRow("fbneo", (), "12345678", "2026-01-15", "00000001")
+        held = cores.CoreRow("snes9x", (), "11223344", "2026-01-15", "11111111", pinned=True)
+        with (TemporaryDirectory() as home, patch.object(releases, "latest", return_value=None) as latest,
+              patch.object(cores, "scan", return_value=[row, held]) as scan,
+              patch.object(cores, "update_all") as apply):
+            env = {"HOME": home}
+            prefs.save_preferences(prefs.preset("manual"), env)
+            session = UpdateSession(env)
+            session.core_check = updates.CoreCheck(updates.EmbercadePaths.from_environment(env), None)
+            session.emulators = Mock()
+            session.emulators.status.return_value = {"edge_state": "current"}
+            session.command("ready")
+            session.tick()
+            self.assertEqual(session.status()["core_state"], "idle")
+            scan.assert_not_called()
+            session.command("check-all")
+            session.worker.join(5)
+            session.core_check.worker.join(5)
+            session.tick()
+            status = session.status()
+            self.assertEqual((status["state"], status["edge_state"]), ("current", "current"))
+            self.assertEqual((status["core_state"], status["core_count"]), ("available", 1))
+            self.assertEqual(status["interval"], "manual")
+            session.emulators.command.assert_called_once_with("emu-check", "all")
+            latest.assert_called_once()
+            self.assertTrue(scan.call_args.kwargs["online"])
+            scan.return_value = [held]
+            session.paused = True
+            session.command("check-all")
+            session.core_check.worker.join(5)
+            self.assertEqual(session.status()["core_state"], "held")
+            latest.assert_called_once()
+            scan.side_effect = cores.CoreUpdateError("network")
+            session.command("check-all")
+            session.core_check.worker.join(5)
+            self.assertEqual(session.status()["core_state"], "failed")
+            self.assertEqual(session.status()["core_count"], 0)
+            self.assertTrue(session.paused)
+            session.command("playing")
+            with self.assertRaises(ValueError):
+                session.command("check-all")
+            apply.assert_not_called()
+
+    def test_check_all_does_not_repeat_or_let_playing_continue_a_core_scan(self):
+        import threading
+        from embercade import core_updates as cores, updates
+        ready = threading.Event()
+        release = threading.Event()
+
+        def scan(*args, **kwargs):
+            ready.set()
+            release.wait(5)
+            cores.check(kwargs["cancel"])
+            return []
+
+        with TemporaryDirectory() as home, patch.object(cores, "scan", side_effect=scan) as calls:
+            env = {"HOME": home}
+            session = UpdateSession(env)
+            session.digest = "existing staged download"
+            session.core_check = updates.CoreCheck(updates.EmbercadePaths.from_environment(env), None)
+            session.command("check-all")
+            self.assertTrue(ready.wait(5))
+            session.command("check-all")
+            self.assertEqual(session.status()["core_state"], "checking")
+            session.command("playing")
+            release.set()
+            session.core_check.worker.join(5)
+            calls.assert_called_once()
+            self.assertEqual(session.status()["core_state"], "idle")
+            self.assertEqual(session.digest, "existing staged download")
+
     def test_check_intervals(self):
         for interval, delay in (("daily", 86400), ("weekly", 604800)):
             self.assertTrue(due(interval, delay + 1, 1, False))

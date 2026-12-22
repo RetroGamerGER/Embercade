@@ -147,6 +147,47 @@ class SystemCheckTests(unittest.TestCase):
             fetch.assert_not_called()
             self.assertFalse((self.paths.state / "emulator-updates").exists())
 
+    def test_mame_diagnostics_follow_launch_match_explicit_and_once_without_mutating(self):
+        rom = self.roms / "sample.zip"
+        rom.touch()
+        catalog = self.catalog / "es_systems.cfg"
+        catalog.write_text('<systemList><system><name>mame</name><path>/userdata/roms/mame</path>'
+                           '<emulators><emulator name="libretro"><cores>'
+                           '<core>mame078plus</core><core>fbneo</core><core>mame2010</core>'
+                           '</cores></emulator></emulators></system></systemList>')
+        before = self.paths.batocera_conf.read_bytes()
+        choice = CheckChoice("libretro", "mame078plus")
+        self.choices.side_effect = lambda *a: [choice]
+        self.core.side_effect = lambda _, key: {"available": key != "mame2010"}
+        check = self.check("de")
+        with patch("embercade.mame.matching_core", return_value="fbneo") as match, \
+                patch.object(check.core_resolver, "resolve", return_value=SimpleNamespace(
+                    source="embercade-managed", path=Path("fbneo_libretro.so"))), \
+                patch("embercade.core_updates.installed_info", return_value=("2026-10-12", 0)) as metadata:
+            results = {r.label: r for r in check.system("mame", rom)}
+            self.assertNotIn("Core", results)
+            self.assertEqual(results["Core-Auswahl"].detail, "FinalBurn Neo")
+            self.assertIn("ZIP-Prüfsummen", results["Core-Auswahl"].advice)
+            self.assertEqual(results["Weitere installierte Cores"].detail, "MAME 2003-Plus")
+            self.assertEqual(results["Core-Builddatum"].detail, "2026-10-12")
+            metadata.assert_called_once_with(self.paths, "fbneo")
+            match.return_value = None
+            results = {r.label: r for r in check.system("mame", rom)}
+            self.assertEqual(results["Core-Auswahl"].detail, "MAME 2003-Plus")
+            self.assertIn("Standard", results["Core-Auswahl"].advice)
+            match.reset_mock()
+            choice = choice._replace(core_forced=True)
+            results = {r.label: r for r in check.system("mame", rom)}
+            self.assertEqual(results["Core-Auswahl"].advice, "Gespeicherte Auswahl")
+            metadata.return_value = ("2026-10-12", 1791806400)
+            results = {r.label: r for r in check.system("mame", rom, once_core="fbneo")}
+            self.assertEqual(results["Core-Auswahl"].detail, "FinalBurn Neo")
+            self.assertEqual(results["Core-Auswahl"].advice, "Einmalige Auswahl")
+            self.assertIn("Letzte Core-Installation", results)
+            self.assertEqual(worst_state(check.system("mame", rom, once_core="other")), "bad")
+            match.assert_not_called()
+        self.assertEqual(self.paths.batocera_conf.read_bytes(), before)
+
     def test_7z_warning_only_for_the_affected_game_and_core(self):
         for core, suffix, bad in (("mame078plus", ".7Z", True), ("mame078plus", ".zip", False),
                                   ("fbneo", ".7z", False)):

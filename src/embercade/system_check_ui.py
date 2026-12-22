@@ -38,11 +38,14 @@ def run_checks(
     *, paths: EmbercadePaths, config: Mapping, runtime: ProjectRuntime,
     catalog_root: Path, environment: Mapping[str, str], language: str,
     scope: str, systems: str | None, rom: Path | None, stream: TextIO,
+    once_core: str | None = None,
 ) -> None:
     """Run once per request. A closed pipe or SIGTERM cancels this worker."""
     def send(*columns: str) -> None:
         print("\t".join(_column(field) for field in columns), file=stream, flush=True)
 
+    if once_core is not None and rom is None:
+        raise ValueError("A one-time core check requires a game")
     german = language == "de"
     check = SystemCheck(paths=paths, config=config, runtime=runtime, catalog_root=catalog_root,
                         environment=environment, locale=language)
@@ -91,7 +94,7 @@ def run_checks(
             else:
                 if sid == pending[0] and rom is None:
                     check.prefetch(pending)
-                findings = check.system(sid, rom=rom)
+                findings = check.system(sid, rom=rom, once_core=once_core)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             # Keep completed systems visible even when a device disappears.
             # Raw exception text may contain paths or terminal output.

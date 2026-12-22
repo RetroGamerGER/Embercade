@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+from datetime import datetime
 from functools import cached_property, partial
 import hashlib
 import json
@@ -24,7 +25,7 @@ from embercade.bios_inventory import (
     BATOCERA_COMMIT, MATCHED_STATUSES, OPERA_BIOS_HASHES, BiosInventoryError,
     BiosRequirement, RequirementEvaluator, inspect_opera_bios, scan_bios_root,
 )
-from embercade.cores import LibretroCoreResolver
+from embercade.cores import CORE_SUFFIX, CoreResolutionError, LibretroCoreResolver, game_core_ids
 from embercade.elf_runtime import inspect_elf_runtime
 from embercade.emulator_settings import PROVIDERS
 from embercade.emulator_updates import installed_version
@@ -237,9 +238,18 @@ class SystemCheck:
         for system in truncated:
             self._choices[system].append(None)
 
-    def system(self, system_id: str, rom: Path | None = None) -> tuple[Check, ...]:
+    def libretro_choices(self, systems: list[str]) -> dict[str, tuple[str, ...]]:
+        """Group configured cores including explicit folder and game overrides."""
+        self.prefetch(systems)
+        return {sid: tuple(choice.core for choice in self._choices.get(sid, ())
+                           if choice and choice.emulator == "libretro")
+                for sid in systems if any(self._choices.get(sid, ()))}
+
+    def system(self, system_id: str, rom: Path | None = None, *, once_core: str | None = None) -> tuple[Check, ...]:
         if system_id not in self.catalog:
             raise ValueError("Unsupported system")
+        if once_core is not None and (rom is None or system_id not in SIMPLE_LIBRETRO_SYSTEMS):
+            raise ValueError("A one-time core requires a Libretro game")
         tr = self.tr
         result = []
         if rom is not None:
@@ -266,6 +276,12 @@ class SystemCheck:
                                         tr("Check the emulator and core selection.",
                                            "Prüfe die Auswahl von Emulator und Core."), "emulator"))
                     continue
+                details = []
+                if rom is not None and choice.emulator == "libretro" and system_id in SIMPLE_LIBRETRO_SYSTEMS:
+                    choice, details = self._game_core(system_id, rom, choice, once_core)
+                    if choice is None:
+                        result.extend(details)
+                        continue
                 if (rom is not None and choice.emulator == "libretro"
                         and choice.core == "mame078plus" and rom.suffix.lower() == ".7z"):
                     result.append(Check("bad", tr("Game format", "Spielformat"),
@@ -273,6 +289,13 @@ class SystemCheck:
                                         tr("Select a compatible core or use a matching ZIP set.",
                                            "Wähle einen passenden Core oder ein passendes ZIP-Set."), "emulator"))
                 route = self._route(system_id, choice)
+                if details:
+                    # Replace the raw ID with the explained choice on success.
+                    # Preserve the specific recovery action when the core fails.
+                    if route[0].state == "good":
+                        route[:1] = details
+                    else:
+                        route[1:1] = details[1:]
                 if not index:
                     result.extend(route)
                 else:
@@ -301,6 +324,64 @@ class SystemCheck:
             if storage := self._ps3_saves():
                 result.append(storage)
         return tuple(result)
+
+    def _game_core(self, system: str, rom: Path, choice: CheckChoice,
+                   once_core: str | None) -> tuple[CheckChoice | None, list[Check]]:
+        """Resolve the same per-game route as the launcher, without starting it."""
+        from embercade.core_updates import installed_info
+        from embercade.mame import matching_core
+
+        tr = self.tr
+        names = {"mame078plus": "MAME 2003-Plus", "fbneo": "FinalBurn Neo", "mame": "MAME",
+                 "imame4all": "MAME 2000", "mame2016": "MAME 2016", "mame2010": "MAME 2010",
+                 "mame2003": "MAME 2003"}
+        candidates = game_core_ids(self.catalog_root / "es_systems.cfg", system, rom)
+        key = choice.core
+        if once_core is not None:
+            if once_core not in candidates:
+                return None, [Check("bad", "Core", tr("Unavailable for this game", "Für dieses Spiel ungeeignet"),
+                                    tr("Choose a different core.", "Wähle einen anderen Core."), "emulator")]
+            key = once_core
+            reason = tr("One-time selection", "Einmalige Auswahl")
+        elif choice.core_forced:
+            reason = tr("Saved selection", "Gespeicherte Auswahl")
+        elif system == "mame":
+            match = matching_core(rom, key, self.core_resolver)
+            if match:
+                key = match
+                reason = tr("Auto · driver and ZIP checksums match", "Auto · Treiber und ZIP-Prüfsummen passen")
+            else:
+                reason = tr("Auto · no clear match, using default", "Auto · kein eindeutiger Treffer, Standard aktiv")
+        else:
+            reason = tr("System default", "Systemvorgabe")
+
+        rows = [Check("good", tr("Core selection", "Core-Auswahl"), names.get(key, key), reason)]
+        alternatives = []
+        for candidate in candidates:
+            if candidate != key and inspect_core(self.core_resolver, candidate)["available"]:
+                alternatives.append(names.get(candidate, candidate))
+        if alternatives:
+            rows.append(Check("good", tr("Other installed cores", "Weitere installierte Cores"),
+                              ", ".join(alternatives)))
+        if not re.fullmatch(r"[a-zA-Z0-9_+.-]+", key):
+            return choice, rows
+        try:
+            resolved = self.core_resolver.resolve(key)
+        except CoreResolutionError:
+            pass  # The normal route check reports missing cores and recovery actions.
+        else:
+            if resolved.source == "embercade-managed":
+                date, timestamp = installed_info(self.paths, resolved.path.name.removesuffix(CORE_SUFFIX))
+                if timestamp:
+                    try:
+                        date = datetime.fromtimestamp(timestamp).strftime("%d.%m.%Y" if self.german else "%Y-%m-%d")
+                    except (ValueError, OverflowError, OSError):
+                        timestamp = 0
+                if date:
+                    label = (tr("Last core installation", "Letzte Core-Installation") if timestamp else
+                             tr("Core build date", "Core-Builddatum"))
+                    rows.append(Check("good", label, date))
+        return choice._replace(core=key), rows
 
     @cached_property
     def resolver(self) -> ExecutableResolver:
@@ -387,7 +468,8 @@ class SystemCheck:
         if reason == "CORE_MISSING":
             filenames = ", ".join(self.core_resolver.expected_binary(n)
                                   for n in self.core_resolver.binary_candidates(core))
-            advice = tr("Import a matching core in setup.", "Importiere einen passenden Core in der Einrichtung.")
+            advice = tr("Check for a Libretro download or import a matching core.",
+                        "Prüfe, ob der Core bei Libretro verfügbar ist, oder importiere ihn.")
             if package := CORE_ARCH_PACKAGES.get(core):
                 advice += f" Arch · {package}"
             return Check("bad", "Core", core + tr(" missing", " fehlt"), f"{advice} · {filenames}", "core")

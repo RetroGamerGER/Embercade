@@ -17,7 +17,7 @@ from embercade.bios_inventory import inspect_opera_bios
 from embercade.controller import ControllerDevice
 from embercade.controller_exit import ControllerExitError, controller_exit_bridge
 from embercade.exit_hotkey import EXIT_HOTKEYS, resolve_exit_hotkey
-from embercade.cores import CoreResolutionError, LibretroCoreResolver
+from embercade.cores import CoreResolutionError, LibretroCoreResolver, game_core_ids
 from embercade.display import DisplayResolutionError, current_resolution
 from embercade.executables import ExecutableResolutionError, ExecutableResolver, ProviderType
 from embercade.paths import EmbercadePaths
@@ -295,6 +295,7 @@ def create_launch_plan(
     controller: ControllerDevice | None = None,
     controllers: tuple[ControllerDevice, ...] | None = None,
     batocera_choice: BatoceraSystemChoice | None = None,
+    once_core: str | None = None,
 ) -> LaunchPlan:
     if controllers is not None and controller is not None:
         raise LaunchError("Pass either controller or controllers, not both", reason="controller")
@@ -304,6 +305,8 @@ def create_launch_plan(
     controller = active_controllers[0] if active_controllers else None
     if system not in SUPPORTED_LAUNCH_SYSTEMS:
         raise LaunchError(f"Embercade has no implemented launch path for system '{system}'")
+    if once_core is not None and system not in SIMPLE_LIBRETRO_SYSTEMS:
+        raise LaunchError("One-time core selection requires a Libretro system", reason="core")
 
     rom = rom.expanduser().absolute()
     validate_game_file(system, rom)
@@ -396,11 +399,29 @@ def create_launch_plan(
         core_name = choice.core
         try:
             resolver = LibretroCoreResolver.from_host(config, source_env)
-            if system == "mame" and not choice.core_forced:
+            if once_core is not None:
+                # The menu may be stale. Recheck the packaged allowlist and the
+                # resolved binary without modifying any Batocera preferences.
+                from embercade import core_release
+
+                relative = Path("resources/emulationstation/es_systems.cfg")
+                catalog = runtime.project_root / relative
+                if runtime.installed_root is None and not catalog.is_file():
+                    catalog = runtime.project_root / ".work/stage/share/embercade" / relative
+                if once_core not in game_core_ids(catalog, system, rom):
+                    raise CoreResolutionError("Core not supported for this game")
+                core_name = once_core
+            elif system == "mame" and not choice.core_forced:
                 from embercade.mame import select_core
 
                 core_name = select_core(rom, core_name, resolver)
             core = resolver.resolve(core_name).path
+            if once_core is not None:
+                try:
+                    with core.open("rb") as stream:
+                        core_release.inspect(stream)
+                except (OSError, core_release.CoreUpdateError) as error:
+                    raise CoreResolutionError("Selected core is no longer usable") from error
         except (CoreResolutionError, ValueError) as error:
             raise LaunchError(str(error), reason="core") from error
         core_dir = core.parent

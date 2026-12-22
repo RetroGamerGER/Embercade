@@ -180,6 +180,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--systems", help="comma-separated library system IDs supplied by EmulationStation")
     run.add_argument("--language", choices=("de", "en"), default="en")
     run.add_argument("--rom", type=Path, help="check the chosen game's settings for a single system")
+    run.add_argument("--once-core", help="check the selected one-time Libretro core for this game")
     preferences = subparsers.add_parser("emulator-settings", help="open an emulator's configuration window")
     action = preferences.add_mutually_exclusive_group(required=True)
     action.add_argument("--list", action="store_true", help="list available emulator profiles and their systems")
@@ -320,6 +321,7 @@ def _parser() -> argparse.ArgumentParser:
     launch = subparsers.add_parser("launch", help="launch a game through the desktop Batocera runtime")
     launch.add_argument("--system", required=True)
     launch.add_argument("--rom", required=True, type=Path)
+    launch.add_argument("--once-core", help="use this installed Libretro core for this launch only")
     launch.add_argument("--dry-run", action="store_true", help="generate config and print the emulator command")
     launch.add_argument(
         "--no-controller",
@@ -832,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
             run_checks(paths=paths, config=config, runtime=_project_runtime(project),
                        catalog_root=_systems_config(project).parent, environment=os.environ,
                        language=args.language, scope=args.scope, systems=args.systems,
-                       rom=args.rom, stream=sys.stdout)
+                       rom=args.rom, stream=sys.stdout, once_core=getattr(args, "once_core", None))
         except BrokenPipeError:
             return 0
         except (OSError, ValueError, RuntimeError) as error:
@@ -1465,6 +1467,7 @@ def main(argv: list[str] | None = None) -> int:
                     environment=os.environ,
                     dry_run=args.dry_run,
                     controllers=controllers,
+                    once_core=args.once_core,
                 )
                 if args.system == "xbox360" and not args.dry_run:
                     from embercade.backups import prepare_xenia_session

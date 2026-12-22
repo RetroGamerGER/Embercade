@@ -30,7 +30,7 @@ class NativeSystemCheckTests(unittest.TestCase):
         cls.addClassCleanup(temp.cleanup)
         root = Path(temp.name)
         for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0019", "EmbercadeSystemCheck"),
-                             ("0021", "EmbercadeSystemCheck")):
+                             ("0021", "EmbercadeSystemCheck"), ("0025", "EmbercadeSystemCheck")):
             source, = PATCHES.glob(number + "-*.patch")
             subprocess.run(
                 ["git", "apply", "--no-index", "--include=es-app/src/" + name + ".h", source],
@@ -54,6 +54,7 @@ int main(int argc, char** argv)
     }
     Worker worker;
     if (mode == "clear") worker.start(0, "de", "history", "", "", argv[2], argv[3]);
+    else if (mode == "once") worker.start(0, "de", "mame", "", argv[3], argv[2], {}, "fbneo");
     else worker.start(0, "de", "msx2+", "msx2+,nes", argc > 3 ? argv[3] : "", argv[2]);
     for (unsigned tick = 0; tick < 5000 && worker.busy(); ++tick)
     {
@@ -90,6 +91,15 @@ int main(int argc, char** argv)
             [self.probe, mode, self.cli] + ([game] if game else []),
             text=True, capture_output=True, timeout=7, cwd=self.root, env={"PATH": os.defpath},
         )
+
+    def test_game_check_transmits_temporary_core_only_for_that_game(self):
+        body = "printf '%s\\n' \"$@\" > args\nprintf '%s' '" + VALID + "'"
+        game = "/my game/sample.zip"
+        self.assertEqual(self.run_worker(body, mode="once", game=game).returncode, 0)
+        self.assertEqual((self.root / "args").read_text().splitlines()[-4:],
+                         ["--rom", game, "--once-core", "fbneo"])
+        self.assertEqual(self.run_worker(body, game=game).returncode, 0)
+        self.assertNotIn("--once-core", (self.root / "args").read_text())
 
     def test_history_clear_targets_are_separate_from_read_only_checks(self):
         body = "printf '%s\\n' \"$@\" > args\nprintf '%s' '" + VALID + "'"

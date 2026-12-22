@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree
 
-from embercade.batocera_config import resolve_system_choice
+from embercade.batocera_config import check_choices, resolve_system_choice
 from embercade.controller import ControllerDevice
 from embercade.launcher import create_launch_plan, prepare_launch_layout
 from embercade.paths import EmbercadePaths
@@ -71,6 +71,8 @@ class MameRuntimeTests(unittest.TestCase):
                 self.assertEqual(plan.core_name, expected)
                 self.assertEqual(plan.environment["EMBERCADE_LIBRETRO_CORE_NAME"], expected)
                 self.assertEqual(select.called, settings in ("", "mame.core=auto\n"))
+                route, = check_choices([("mame", rom)], self.paths, self.runtime, self.environment)
+                self.assertEqual(route.core_forced, not select.called)
                 self.assertEqual(self.paths.batocera_conf.read_text(), settings)
 
     def launch(self, system, name, core="mame", *, fails=False):

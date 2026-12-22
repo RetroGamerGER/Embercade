@@ -28,12 +28,53 @@ def due(interval: str, now: float, last: float, first: bool) -> bool:
     return not last or last > now or now - last >= (86400 if interval == "daily" else 604800)
 
 
+class CoreCheck:
+    """Read-only result for this library session. No scheduler or automatic downloads."""
+
+    def __init__(self, paths, config_path):
+        self.paths, self.config_path = paths, config_path
+        self.snapshot = ("idle", 0)
+        self.worker = None
+        self.stop = threading.Event()
+
+    def start(self):
+        if self.worker and self.worker.is_alive():
+            return
+        self.stop.clear()
+        self.snapshot = ("checking", 0)
+        self.worker = threading.Thread(target=self._check, daemon=True)
+        self.worker.start()
+
+    def _check(self):
+        from embercade import core_updates
+        try:
+            rows = core_updates.scan(self.paths, online=True, config_path=self.config_path,
+                                     cancel=self.stop.is_set)
+            count = len(core_updates.batch_candidates(rows))
+            if count:
+                state = "available"
+            elif any(row.changed for row in rows):
+                state = "held"
+            elif rows and not any(row.remote_crc for row in rows):
+                state = "unavailable"
+            elif any(not row.remote_crc for row in rows):
+                state = "held"
+            else:
+                state = "current" if rows else "missing"
+            self.snapshot = (state, count)
+        except core_updates.CoreUpdateError as exc:
+            self.snapshot = ("idle" if exc.code == "cancelled" else "failed", 0)
+        except Exception:
+            self.snapshot = ("failed", 0)
+
+
 class UpdateSession:
     """One event loop owns policy and scheduling. A worker only handles network and file I/O."""
 
     def __init__(self, env):
         self.env = env
         self.emulators = None
+        self.core_check = None
         self.policy = load_preferences(env)
         self.cache = EmbercadePaths.from_environment(env).state / "update-status.json"
         self.managed = starter.managed_version(env) == __version__
@@ -112,12 +153,14 @@ class UpdateSession:
             state = "available"
         else:
             state = "current" if self.last else "idle"
+        core_state, core_count = self.core_check.snapshot if self.core_check else ("idle", 0)
         found = self.release
         notify = self.notice or (found and self.policy["interval"] != "manual"
                                 and not self.dismissed and not self.playing
                                 and not self.paused and not self.worker and not self.error
                                 and found.version not in (self.skipped, self.rejected))
         return dict(self.policy, **(self.emulators.status(self.playing) if self.emulators else {}),
+                    core_state=core_state, core_count=core_count,
                     version=__version__, available=found.version if found else "",
                     size=round(found.size / 1_000_000, 1) if found else "", progress=self.progress,
                     state=state, planned=self.plan, notes=found.notes if found else "",
@@ -191,6 +234,8 @@ class UpdateSession:
                     self._save()
         elif action == "playing":
             self.playing = True
+            if self.core_check:
+                self.core_check.stop.set()
             if self.emulators:
                 self.emulators.interrupt()
             if self.worker and self.worker.name == "downloading":
@@ -206,6 +251,16 @@ class UpdateSession:
             self.notice = ""
         elif self.playing or self.quitting:
             raise ValueError("Updates unavailable during gameplay or shutdown")
+        elif action == "check-all" and not value and self.core_check:
+            # Leave pending installations, paused downloads and individual policies intact.
+            self.core_check.start()
+            if self.emulators:
+                try:
+                    self.emulators.command("emu-check", "all")
+                except ValueError:
+                    pass  # All emulators missing, already busy or managed externally.
+            if not self.worker and not self.digest and not self.paused:
+                self._start("checking", manual=True)
         elif action.startswith("emu-") and self.emulators:
             self.emulators.command(action, value)
         elif action == "check" and not self.worker and not self.digest:
@@ -380,6 +435,7 @@ def update_service(env, *, paths=None, config=None, config_path=None, lifecycle=
                 from embercade.emulator_updates import EmulatorUpdates
                 paths.validate_application_boundary(env)
                 session.emulators = EmulatorUpdates(paths, config, config_path, lifecycle)
+                session.core_check = CoreCheck(paths, config_path)
             # Linux allows 107 bytes for a pathname-based Unix socket. A long
             # TMPDIR must not make the entire settings page disappear.
             directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="embercade-updates-")))
@@ -403,7 +459,12 @@ def update_service(env, *, paths=None, config=None, config_path=None, lifecycle=
             session.stop.set()
             if session.emulators:
                 session.emulators.interrupt()
+            if session.core_check:
+                session.core_check.stop.set()
             thread.join(1.5)
+            if session.core_check and session.core_check.worker:
+                session.core_check.stop.set()
+                session.core_check.worker.join(.3)
             if session.worker:
                 session.stop.set()
                 session.worker.join(.3)

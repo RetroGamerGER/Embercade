@@ -1,0 +1,174 @@
+--- a/es-app/src/guis/GuiEmbercadeUpdates.h
++++ b/es-app/src/guis/GuiEmbercadeUpdates.h
+@@ -109,5 +109,5 @@
+ 	void emulatorAction(const std::string& label, const std::string& key, const std::string& question = {})
+ 	{
+-		mMenu.addEntry(label, false, [window = mWindow, id = page, key, question] {
++		mMenu.addEntry(label, false, [window = mWindow, id = page.empty() ? std::string("all") : page, key, question] {
+ 			if (question.empty())
+ 				send(window, key, id);
+@@ -118,6 +118,20 @@
+ 	}
+ 
+-	void overview(const EmbercadeUpdates::Status& data)
+-	{
++	void overview(EmbercadeUpdates::Status data)
++	{
++		auto core = EmbercadeUpdates::emulator(data, "core");
++		std::string info = statusText(core);
++		if (core["state"] == "available") info = core["count"] == "1" ? tr("UPDATE AVAILABLE") : core["count"] + "  " + tr("ELIGIBLE UPDATES");
++		if (core["state"] == "unavailable") info = tr("NO BUILDS AVAILABLE");
++		if (core["state"] == "held") info = tr("NO ELIGIBLE UPDATES");
++		if (core["state"] == "missing") info = tr("NO MANAGED CORES");
++		mMenu.addWithDescription(tr("RETROARCH CORE UPDATES"), info, makeArrow(mWindow), [window = mWindow] {
++			EmbercadeChecks::openCoreUpdates(window);
++		}, "", false, true, "cores");
++		if (data["state"] == "unsupported" && !data["available"].empty())
++			data["state"] = "available";
++		mMenu.addWithDescription("Embercade  " + data["version"], statusText(data), makeArrow(mWindow), [window = mWindow] {
++			window->pushGui(new GuiEmbercadeUpdates(window, "app"));
++		}, "", false, true, "app");
+ 		bool check = false, fetch = false;
+ 		for (const std::string id : { "edge", "canary", "ps" })
+@@ -131,7 +145,12 @@
+ 			}, "", false, true, id);
+ 		}
+-		if (!mMenu.size()) addEntry(_("UPDATE SERVICE UNAVAILABLE"));
+-		if (check) emulatorAction(tr("CHECK ALL EMULATORS"), "emu-check");
+-		if (fetch) emulatorAction(tr("DOWNLOAD ALL UPDATES"), "emu-fetch",
++		mMenu.addEntry(tr("CHECK ALL FOR UPDATES"), false, [window = mWindow] {
++			send(window, "check-all");
++		}, "", false, false, "check-all");
++		if (check)
++			mMenu.addEntry(tr("CHECK ALL EMULATORS"), false, [window = mWindow] {
++				send(window, "emu-check", "all");
++			}, "", false, false, "emu-check");
++		if (fetch) emulatorAction(tr("DOWNLOAD EMULATOR UPDATES"), "emu-fetch",
+ 			tr("Download all eligible emulator updates? Skipped versions and unrecognized installations stay unchanged."));
+ 	}
+@@ -241,5 +260,5 @@
+ 	void populate(EmbercadeUpdates::Status data)
+ 	{
+-		if (page.empty())
++		if (page.empty() && data.empty())
+ 			addEntry(tr("RETROARCH CORE UPDATES"), true, [window = mWindow] {
+ 				EmbercadeChecks::openCoreUpdates(window);
+@@ -251,10 +270,7 @@
+ 			return;
+ 		}
+-		if (page == "all") return overview(data);
+-		if (!page.empty()) return emulatorDetails(EmbercadeUpdates::emulator(data, page));
+-
+-		addEntry(tr("EMULATOR UPDATES"), true, [window = mWindow] {
+-			window->pushGui(new GuiEmbercadeUpdates(window, "all"));
+-		});
++		if (page.empty()) return overview(data);
++		if (page != "app") return emulatorDetails(EmbercadeUpdates::emulator(data, page));
++
+ 		auto state = data["state"];
+ 		std::string message;
+@@ -350,5 +366,5 @@
+ 	explicit GuiEmbercadeUpdates(Window* window, const std::string& id = {}) :
+ 		GuiSettings(window, id.empty() ? _("SOFTWARE UPDATES") :
+-			id == "all" ? tr("EMULATOR UPDATES") : nameOf(id)), page(id)
++			id == "app" ? std::string("Embercade") : nameOf(id)), page(id)
+ 	{
+ 		auto& monitor = EmbercadeUpdates::monitor();
+--- a/es-app/src/EmbercadeUpdates.h
++++ b/es-app/src/EmbercadeUpdates.h
+@@ -123,5 +123,5 @@
+ 	bool busy() const
+ 	{
+-		for (auto key : { "state", "edge_state", "canary_state", "ps_state" })
++		for (auto key : { "state", "core_state", "edge_state", "canary_state", "ps_state" })
+ 			if (data.count(key) && busyState(data.at(key))) return true;
+ 		return false;
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -171,5 +171,5 @@
+ 	{ "shadps4", "SHADPS4 (PLAYSTATION 4)", false },
+ 	{ "bios", "BIOS FOLDER", true },
+-	{ "cores", "IMPORT RETROARCH CORES", true },
++	{ "cores", "INSTALL OR IMPORT RETROARCH CORES", true },
+ 	{ "psp", "PSP ASSETS", true },
+ 	{ "ps3", "PLAYSTATION 3 FIRMWARE", true },
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4563,6 +4563,6 @@
+ 
+ msgctxt "embercade-check"
+-msgid "IMPORT RETROARCH CORES"
+-msgstr "RETROARCH-CORES IMPORTIEREN"
++msgid "INSTALL OR IMPORT RETROARCH CORES"
++msgstr "RETROARCH-CORES INSTALLIEREN ODER IMPORTIEREN"
+ 
+ msgctxt "embercade-check"
+@@ -4679,4 +4679,28 @@
+ 
+ msgctxt "embercade-emulators"
++msgid "CHECK ALL FOR UPDATES"
++msgstr "ALLES AUF UPDATES PRÜFEN"
++
++msgctxt "embercade-emulators"
++msgid "ELIGIBLE UPDATES"
++msgstr "VERFÜGBARE UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "NO ELIGIBLE UPDATES"
++msgstr "KEINE PASSENDEN UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "NO MANAGED CORES"
++msgstr "KEINE VERWALTETEN CORES"
++
++msgctxt "embercade-emulators"
++msgid "NO BUILDS AVAILABLE"
++msgstr "KEINE BUILDS VERFÜGBAR"
++
++msgctxt "embercade-emulators"
++msgid "DOWNLOAD EMULATOR UPDATES"
++msgstr "EMULATOR-UPDATES HERUNTERLADEN"
++
++msgctxt "embercade-emulators"
+ msgid "RETROARCH CORE UPDATES"
+ msgstr "RETROARCH-CORE-UPDATES"
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4529,6 +4529,6 @@
+ 
+ msgctxt "embercade-check"
+-msgid "IMPORT RETROARCH CORES"
+-msgstr "IMPORT RETROARCH CORES"
++msgid "INSTALL OR IMPORT RETROARCH CORES"
++msgstr "INSTALL OR IMPORT RETROARCH CORES"
+ 
+ msgctxt "embercade-check"
+@@ -4645,4 +4645,28 @@
+ 
+ msgctxt "embercade-emulators"
++msgid "CHECK ALL FOR UPDATES"
++msgstr "CHECK ALL FOR UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "ELIGIBLE UPDATES"
++msgstr "ELIGIBLE UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "NO ELIGIBLE UPDATES"
++msgstr "NO ELIGIBLE UPDATES"
++
++msgctxt "embercade-emulators"
++msgid "NO MANAGED CORES"
++msgstr "NO MANAGED CORES"
++
++msgctxt "embercade-emulators"
++msgid "NO BUILDS AVAILABLE"
++msgstr "NO BUILDS AVAILABLE"
++
++msgctxt "embercade-emulators"
++msgid "DOWNLOAD EMULATOR UPDATES"
++msgstr "DOWNLOAD EMULATOR UPDATES"
++
++msgctxt "embercade-emulators"
+ msgid "RETROARCH CORE UPDATES"
+ msgstr "RETROARCH CORE UPDATES"

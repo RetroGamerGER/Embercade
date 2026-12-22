@@ -107,7 +107,7 @@ class CheckStreamTests(unittest.TestCase):
     def test_a_single_game_is_checked_with_its_real_path_only(self):
         rom = self.root / "folder" / "Game one.nes"
         rows = self.run_page("nes", "", rom)
-        self.engine.system.assert_called_once_with("nes", rom=rom)
+        self.engine.system.assert_called_once_with("nes", rom=rom, once_core=None)
         self.engine.general.assert_not_called()
         self.engine.prefetch.assert_not_called()
         self.assertEqual(rows[0], ["plan", "1"])
@@ -119,6 +119,16 @@ class CheckStreamTests(unittest.TestCase):
             with self.subTest(scope=scope), self.assertRaises(ValueError):
                 self.run_page(scope, rom=rom)
         self.engine.system.assert_not_called()
+
+    def test_once_core_is_forwarded_only_with_a_single_game(self):
+        rom = self.root / "Test game.nes"
+        request = ["system-check", "run", "--scope", "nes", "--systems", "nes", "--once-core", "fceumm"]
+        with patch.dict(os.environ, self.env, clear=True), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            with self.assertRaises(SystemExit):
+                main(request)
+            self.engine.system.assert_not_called()
+            self.assertEqual(main([*request, "--rom", str(rom)]), 0)
+        self.engine.system.assert_called_once_with("nes", rom=rom, once_core="fceumm")
 
     def test_timeout_and_unusual_filenames_cannot_break_the_stream(self):
         self.engine.system.side_effect = [

@@ -8,6 +8,7 @@ from typing import Any, Iterable, Mapping
 import json
 import os
 import re
+import xml.etree.ElementTree as ET
 
 from embercade.paths import EmbercadePaths
 
@@ -67,6 +68,32 @@ CORE_FAMILIES: Mapping[str, tuple[str, ...]] = {
 
 class CoreResolutionError(RuntimeError):
     """A requested Batocera core cannot be mapped to a readable host binary."""
+
+
+def game_core_ids(catalog: Path, system: str, rom: Path) -> tuple[str, ...]:
+    """Mirror the frontend's per-system, per-extension Libretro choices."""
+    try:
+        systems = ET.parse(catalog).findall("system")
+    except (OSError, ET.ParseError) as error:
+        raise CoreResolutionError("Cannot read the installed core catalog") from error
+    extension = rom.suffix.lower()
+    result = []
+    for spec in systems:
+        if spec.findtext("name") != system:
+            continue
+        extensions = spec.findtext("extension", "").lower().split()
+        if extensions and extension not in extensions:
+            continue
+        for emulator in spec.findall('./emulators/emulator[@name="libretro"]'):
+            if extension in emulator.get("incompatible_extensions", "").lower().split():
+                continue
+            for entry in emulator.findall("./cores/core"):
+                name = (entry.text or "").strip()
+                if (re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_+-]{0,80}", name)
+                        and extension not in entry.get("incompatible_extensions", "").lower().split()
+                        and not (system == "mame" and name == "mame078plus" and extension == ".7z")):
+                    result.append(name)
+    return tuple(dict.fromkeys(result))
 
 
 @dataclass(frozen=True, slots=True)

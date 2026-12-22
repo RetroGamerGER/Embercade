@@ -64,7 +64,7 @@ def check_choices(requests: list) -> list:
                 mode = ('auto' if config.get('emulatedwiimotes') in (None, '', 'auto')
                         else 'gamepad' if config.get_bool('emulatedwiimotes') else 'remote')
             region = config.get_str('gpgx_region', 'auto') if system == 'megacd' else ''
-            results.append([config.emulator, config.core, mode, region])
+            results.append([config.emulator, config.core, mode, region, config.core_forced])
         except Exception:
             # One bad configuration must not invalidate unrelated systems.
             results.append(None)

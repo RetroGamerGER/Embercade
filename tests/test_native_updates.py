@@ -26,7 +26,7 @@ class NativeUpdateTests(unittest.TestCase):
         root = Path(cls.work.name)
         for number, name in (("0017", "EmbercadeEmulatorMenu"), ("0018", "EmbercadeUpdates"),
                              ("0022", "EmbercadeUpdates"), ("0023", "EmbercadeUpdates"),
-                             ("0023", "EmbercadeXenia")):
+                             ("0026", "EmbercadeUpdates"), ("0023", "EmbercadeXenia")):
             source, = (PROJECT / "patches/emulationstation").glob(number + "-*.patch")
             subprocess.run(["git", "apply", "--no-index", "--include=es-app/src/" + name + ".h",
                             source], cwd=root, check=True,
@@ -161,7 +161,7 @@ int main(int argc, char** argv)
 
     def test_lifecycle_and_confirmation_actions_forward_exact_arguments(self):
         self.script('test "$1" = updates && test "$#" -eq 2 || exit 9\nprintf "%s" "$2"')
-        for action in ("ready", "playing", "idle", "quit", "ack", "check", "fetch",
+        for action in ("ready", "playing", "idle", "quit", "ack", "check", "check-all", "fetch",
                        "pause", "cancel", "skip", "later", "on-exit", "on-startup", "restart", "rollback"):
             with self.subTest(action=action):
                 result = self.run_client(action)
@@ -185,6 +185,8 @@ int main(int argc, char** argv)
         base = ("state\tcurrent\nversion\t1.0.8\ninterval\tmanual\ndownload\task\ninstall\task\n"
                 "edge_version\t77f2cca\nps_version\t0.19.0\nps_confirm\t0\n")
         for extra, expected in (
+            ("core_state\tchecking\ncore_count\t0\n",
+             ["0 1", "edge 77f2cca 0 0", "ps 0.19.0 0 0"]),
             ("emulator_auto\t1\nedge_state\tchecking\nps_state\tavailable\n",
              ["1 1", "edge 77f2cca 0 0", "ps 0.19.0 1 1"]),
             ("emulator_auto\t0\nedge_state\tpaused\nedge_confirm\t0\nps_state\tdownloading\n",

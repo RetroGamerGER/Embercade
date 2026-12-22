@@ -120,6 +120,55 @@ class LauncherTests(unittest.TestCase):
                 str(project / ".work/ui/share/batocera/shaders"),
             )
 
+    def test_once_core_takes_precedence_for_one_launch_only_and_rechecks_catalog(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._resources(root)
+            runtime = ProjectRuntime(root)
+            runtime.launcher.parent.mkdir(parents=True)
+            for path in (runtime.launcher, root / "retroarch"):
+                path.write_text("#!/bin/sh\nexit 1\n")
+                path.chmod(0o700)
+            catalog = root / "resources/emulationstation/es_systems.cfg"
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text('<systemList><system><name>mame</name><extension>.zip .7z</extension>'
+                               '<emulators><emulator name="libretro"><cores>'
+                               '<core>mame078plus</core><core>fbneo</core><core>mame2010</core>'
+                               '<core incompatible_extensions=".zip">blocked</core>'
+                               '</cores></emulator><emulator name="other"><cores><core>external</core>'
+                               '</cores></emulator></emulators></system></systemList>')
+            env = {"HOME": str(root), "PATH": str(root), "EMBERCADE_DISPLAY_WIDTH": "1280",
+                   "EMBERCADE_DISPLAY_HEIGHT": "720"}
+            paths = EmbercadePaths.from_environment(env)
+            paths.batocera_conf.parent.mkdir(parents=True, exist_ok=True)
+            settings = 'mame["test.zip"].core=mame078plus\n'
+            paths.batocera_conf.write_text(settings)
+            for name in ("fbneo", "mame2003_plus", "external", "blocked", "nestopia"):
+                (root / f"{name}_libretro.so").write_bytes(b"fixture")
+            rom = root / "test.ZIP"
+            rom.touch()
+            options = dict(system="mame", rom=rom, paths=paths, runtime=runtime,
+                           config={"libretro": {"cores": str(root)}}, environment=env, dry_run=True,
+                           batocera_choice=BatoceraSystemChoice("mame", "libretro", "mame078plus", True, True))
+            with patch("embercade.mame.select_core", side_effect=AssertionError):
+                with patch("embercade.core_release.inspect") as inspect:
+                    launch = create_launch_plan(**options, once_core="fbneo")
+                    inspect.assert_called_once()
+                    self.assertEqual(launch.command[-2:], ("-core", "fbneo"))
+                    self.assertEqual(launch.environment["EMBERCADE_LIBRETRO_CORE_NAME"], "fbneo")
+                    self.assertEqual(launch.core, root / "fbneo_libretro.so")
+                    self.assertEqual(create_launch_plan(**options).core_name, "mame078plus")
+                    for invalid in ("", "blocked", "external", "nestopia", "../fbneo", "mame2010"):
+                        with self.subTest(invalid=invalid), self.assertRaises(LaunchError) as failed:
+                            create_launch_plan(**options, once_core=invalid)
+                        self.assertEqual(failed.exception.reason, "core")
+                with self.assertRaises(LaunchError):  # Broken file after the menu was opened.
+                    create_launch_plan(**options, once_core="fbneo")
+            self.assertEqual(paths.batocera_conf.read_text(), settings)
+            options["system"] = "xbox360"
+            with self.assertRaises(LaunchError):
+                create_launch_plan(**options, once_core="fbneo")
+
     def test_two_player_nes_plan_passes_distinct_batocera_slots(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

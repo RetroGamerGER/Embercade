@@ -32,6 +32,7 @@ class CheckChoice(NamedTuple):
     core: str
     wii_mode: str = ""
     region: str = ""
+    core_forced: bool = False
 
 
 def _probe_environment(
@@ -98,8 +99,8 @@ def check_choices(
         return failed
     return [
         CheckChoice(*row)
-        if isinstance(row, list) and len(row) == 4
-        and all(isinstance(s, str) and len(s) <= 128 for s in row)
+        if isinstance(row, list) and len(row) == 5 and isinstance(row[4], bool)
+        and all(isinstance(s, str) and len(s) <= 128 for s in row[:4])
         and row[0] and row[1] and row[2] in ("", "auto", "gamepad", "remote") else None
         for row in rows
     ]

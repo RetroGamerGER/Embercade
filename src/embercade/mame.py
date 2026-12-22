@@ -79,15 +79,20 @@ def _matches(data: mmap.mmap, name: bytes, signatures: set[tuple[int, int]], cor
 
 def select_core(rom: Path, default: str, resolver: LibretroCoreResolver) -> str:
     """Prefer a matching default. On uncertainty keep normal launch diagnostics."""
+    return matching_core(rom, default, resolver) or default
+
+
+def matching_core(rom: Path, default: str, resolver: LibretroCoreResolver) -> str | None:
+    """Distinguish a positive match, including the default, from a fallback."""
     if (rom.suffix.lower() != ".zip" or default not in MAME_CORES
             or not re.fullmatch(r"[a-z0-9_]{2,48}", rom.stem.lower())):
-        return default
+        return None
     try:
         signatures = _signatures(rom)
     except (OSError, ValueError, zipfile.BadZipFile, struct.error, NotImplementedError):
-        return default
+        return None
     if not signatures:
-        return default
+        return None
     name = rom.stem.lower().encode("ascii")
     for candidate in dict.fromkeys((default, *MAME_CORES)):
         try:
@@ -102,4 +107,4 @@ def select_core(rom: Path, default: str, resolver: LibretroCoreResolver) -> str:
             return candidate
         except (CoreResolutionError, core_release.CoreUpdateError, OSError, ValueError, OverflowError):
             continue
-    return default
+    return None
