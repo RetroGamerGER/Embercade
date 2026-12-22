@@ -84,7 +84,7 @@ class CoreWindowTests(unittest.TestCase):
         self.focus.clicked()
         self.update.assert_not_called()
         self.focus.clicked()
-        self.assertEqual(self.labels(), ["Cancel", "Download and install"])
+        self.assertEqual(self.labels(), ["Cancel", "Download and install", "Keep this version"])
         self.scan.return_value = [replace(MAME, backup=True)]
         self.w.buttons[1].clicked()
         self.finish()
@@ -93,6 +93,52 @@ class CoreWindowTests(unittest.TestCase):
         self.assertEqual(self.update.call_args.kwargs["config_path"], self.config)
         self.assertFalse(self.scan.call_args.kwargs["online"])
         self.assertTrue(any("Restore" in text for text in self.labels()))
+
+    def test_batch_controller_cancel_first_partial_result_and_retry(self):
+        self.open()
+        other = replace(SNES, remote_crc="ab123456", date=CHANGED.date)
+        self.scan.return_value = [other, CHANGED, replace(FBNEO, remote_crc="12345678", pinned=True)]
+        with patch.object(cores, "update_all", return_value=cores.BatchResult(
+                (CHANGED.id,), ((other.id, "incompatible"),))) as batch:
+            self.focus.clicked()
+            self.finish()
+            self.assertEqual(self.focus.label, "Alle aktualisieren  ·  2")
+            self.focus.clicked()
+            self.assertEqual(self.focus.label, "Abbrechen")
+            self.focus.clicked()
+            batch.assert_not_called()
+            self.focus.clicked()
+            self.w.buttons[1].clicked()
+            self.finish()
+            self.assertEqual(batch.call_args.args[1], (CHANGED, other))
+            self.assertEqual(self.labels(), ["Zurück", "Offene Updates erneut prüfen"])
+            self.scan.return_value = [other, replace(FBNEO, remote_crc="ab123456"), MAME]
+            self.w.buttons[1].clicked()
+            self.finish()
+            self.assertTrue(self.focus.label.startswith("Snes9x"))
+            self.assertEqual(len(self.labels()), 2)
+            self.assertTrue(self.scan.call_args.kwargs["online"])
+            batch.assert_called_once()
+
+    def test_hold_and_release_keep_focus_when_batch_action_disappears(self):
+        self.open("en")
+        self.scan.return_value = [CHANGED, replace(SNES, remote_crc="12345678", date=CHANGED.date)]
+        self.focus.clicked()
+        self.finish()
+        with patch.object(cores, "set_pinned") as hold:
+            self.w.buttons[2].clicked()
+            self.w.buttons[-1].clicked()
+            self.finish()
+            self.assertTrue(self.focus.label.startswith("Snes9x  ·  Held"))
+            self.assertTrue(hold.call_args.args[2])
+            self.focus.clicked()
+            self.assertEqual(self.labels(), ["Back", "Allow updates"])
+            self.w.buttons[-1].clicked()
+            self.finish()
+            self.assertFalse(hold.call_args.args[2])
+            self.assertTrue(self.focus.label.startswith("Snes9x"))
+            self.assertTrue(self.labels()[0].startswith("Update all"))
+        self.update.assert_not_called()
 
     def test_backup_restore_offline_and_cancel_is_default(self):
         self.open()
@@ -118,7 +164,7 @@ class CoreWindowTests(unittest.TestCase):
         self.scan.return_value = [CHANGED, replace(SNES, remote_crc=SNES.crc)]
         self.focus.clicked()
         self.finish()
-        self.assertEqual(self.labels(), ["Back"])
+        self.assertEqual(self.labels(), ["Back", "Keep this version"])
         self.w.back()
         self.assertIn("Snes9x", self.focus.label)
         self.update.assert_not_called()
@@ -152,7 +198,7 @@ class CoreWindowTests(unittest.TestCase):
         self.assertFalse(any("Different builds" in text for text in self.labels()))
         self.w.buttons[-2].clicked()
         self.focus.clicked()
-        self.assertEqual(self.labels(), ["Check for updates", "Back"])
+        self.assertEqual(self.labels(), ["Check for updates", "Back", "Keep this version"])
 
     def test_changed_during_install_requires_new_check(self):
         self.open("en")

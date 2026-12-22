@@ -38,6 +38,285 @@ class BackupTests(unittest.TestCase):
     def custom(self):
         backups.save_preferences(self.paths, backups.Preferences(directory=self.drive, keep=3))
 
+    def test_existing_preferences_keep_scheduled_and_core_backups_disabled(self):
+        self.put(self.file)
+        settings = self.put(self.paths.config / "backups.json", b'{"automatic":false,"keep":3}')
+        self.assertEqual(backups.preferences(self.paths), backups.Preferences(None, False, 3, "off"))
+        self.assertIsNone(backups.before_core_update(self.paths))
+        self.assertIsNone(backups.on_library_exit(self.paths))
+        self.assertFalse((self.paths.data / "backups").exists())
+        self.assertFalse((self.paths.state / "backup-schedule.json").exists())
+        for value in (False, None, "always", []):
+            with self.assertRaises(backups.BackupError):
+                backups.save_preferences(self.paths, backups.Preferences(schedule=value))
+        settings.write_text('{"schedule":"always"}')
+        with self.assertRaises(backups.BackupError):
+            backups.preferences(self.paths)
+
+    def test_daily_and_weekly_due_checks_copy_only_changed_save_contents(self):
+        self.put(self.file, b"one")
+        self.put(self.edge)
+        other = self.put(self.saves / "same.sav", b"one")
+        backups.save_preferences(self.paths, backups.Preferences(schedule="daily"))
+        with patch.object(backups.time, "time", return_value=2000000) as now:
+            first = backups.on_library_exit(self.paths)
+            self.assertEqual((first.reason, first.scope), ("scheduled", "saves"))
+            data = first.file.parent / ("save-data-" + first.owner)
+            shared, = data.iterdir()
+            self.assertEqual(shared.read_bytes(), b"one")
+            self.assertEqual(len(backups._read_index(first)), 2)
+            stamp = backups._stamp(shared.stat())
+            self.put(self.file, b"two")
+            self.assertIsNone(backups.before_core_update(self.paths))
+            now.return_value += 86399
+            self.assertIsNone(backups.on_library_exit(self.paths))
+            now.return_value += 1
+            second = backups.on_library_exit(self.paths)
+            self.assertEqual(backups._stamp(shared.stat()), stamp)
+            self.assertEqual({p.read_bytes() for p in data.iterdir()}, {b"one", b"two"})
+            backups.save_preferences(self.paths, backups.Preferences(schedule="weekly"))
+            self.put(other, b"two")
+            now.return_value += 7 * 86400 - 1
+            self.assertIsNone(backups.on_library_exit(self.paths))
+            now.return_value += 1
+            self.assertIsNotNone(backups.on_library_exit(self.paths))
+            now.return_value += 7 * 86400
+            other.touch()
+            self.assertIsNone(backups.on_library_exit(self.paths))
+            self.assertEqual(len(backups.snapshots(self.paths)), 3)
+            self.assertFalse(backups.schedule_failed(self.paths))
+            self.file.unlink()
+            other.unlink()
+            backups.restore(self.paths, second)
+            self.assertEqual((self.file.read_bytes(), other.read_bytes()), (b"two", b"one"))
+
+    def test_empty_profile_then_first_save_and_same_day_destination_change(self):
+        policy = backups.Preferences(schedule="weekly")
+        backups.save_preferences(self.paths, policy)
+        self.assertIsNone(backups.on_library_exit(self.paths))
+        self.put(self.file)
+        local = backups.on_library_exit(self.paths)
+        self.assertEqual(local.file.parent, self.paths.data / "backups")
+        backups.save_preferences(self.paths, replace(policy, directory=self.drive))
+        moved = backups.on_library_exit(self.paths)
+        self.assertEqual(moved.file.parent.parent, self.drive)
+        self.assertTrue(local.file.exists())
+        self.file.unlink()
+        backups.restore(self.paths, moved)
+        self.assertEqual(self.file.read_bytes(), b"first")
+
+    def test_other_profiles_on_a_shared_drive_do_not_delay_the_first_save(self):
+        second = EmbercadePaths.from_environment({"HOME": str(self.home / "other")})
+        policy = backups.Preferences(directory=self.drive, schedule="weekly")
+        backups.save_preferences(self.paths, policy)
+        self.put(self.file)
+        first = backups.on_library_exit(self.paths)
+        backups.save_preferences(second, policy)
+        self.assertIsNone(backups.on_library_exit(second))
+        second.saves.mkdir(parents=True)
+        self.assertIsNone(backups.on_library_exit(second))
+        self.assertFalse((second.state / "backup-schedule.json").exists())
+        self.put(second.saves / "new.sav")
+        item = backups.on_library_exit(second)
+        self.assertNotEqual(item.owner, first.owner)
+        self.assertEqual(item.file.parent, first.file.parent)
+        self.assertTrue(first.file.exists())
+
+    def test_broken_latest_index_preserves_older_copies_and_allows_another_backup(self):
+        backups.save_preferences(self.paths, backups.Preferences(keep=3, schedule="core"))
+        items = []
+        for value in (b"one", b"two", b"three"):
+            self.put(self.file, value)
+            items.append(backups.before_core_update(self.paths))
+        corrupt = items[-1]
+        corrupt.file.write_bytes(b"damaged index")
+        # Even identical data deserves a new index if the current one is damaged.
+        fresh = backups.before_core_update(self.paths)
+        self.assertIsNotNone(fresh)
+        self.assertIsNone(backups.before_core_update(self.paths))
+        self.assertEqual(len(backups.snapshots(self.paths)), 4)
+        self.assertTrue(all(item.file.exists() for item in items))
+        self.put(self.file, b"four")
+        self.assertIsNotNone(backups.before_core_update(self.paths))
+        self.assertFalse(items[0].file.exists())
+        self.assertEqual(corrupt.file.read_bytes(), b"damaged index")
+        # The damaged index may refer to this object. Keep it until every
+        # remaining save index can be checked.
+        data = fresh.file.parent / ("save-data-" + fresh.owner)
+        self.assertTrue((data / hashlib.sha256(b"one").hexdigest()).exists())
+        backups.restore(self.paths, items[1])
+        self.assertEqual(self.file.read_bytes(), b"two")
+        backups.restore(self.paths, fresh)
+        self.assertEqual(self.file.read_bytes(), b"three")
+
+    def test_corrupt_manual_archive_does_not_count_toward_retention(self):
+        self.custom()
+        self.put(self.file)
+        oldest = backups.create(self.paths)
+        damaged = backups.create(self.paths)
+        damaged.file.write_bytes(b"broken")
+        backups.create(self.paths)
+        backups.create(self.paths)
+        self.assertTrue(oldest.file.exists())
+        backups.create(self.paths)
+        self.assertFalse(oldest.file.exists())
+        self.assertEqual(damaged.file.read_bytes(), b"broken")
+        self.assertEqual(len(backups.snapshots(self.paths)), 4)
+
+    def test_scheduled_failure_never_writes_to_a_collection(self):
+        backups.save_preferences(self.paths, backups.Preferences(schedule="daily"))
+        self.put(self.file)
+        self.paths.roms.mkdir()
+        paths = replace(self.paths, state=self.paths.roms, roms_configured=True)
+        self.assertIsNone(backups.on_library_exit(paths))
+        self.assertEqual(list(paths.roms.iterdir()), [])
+
+    def test_incremental_retention_keeps_complete_points_and_independent_manual_copies(self):
+        self.put(self.file, b"original")
+        manual = backups.create(self.paths, "saves")
+        backups.save_preferences(self.paths, backups.Preferences(keep=3, schedule="daily"))
+        scheduled = backups.on_library_exit(self.paths)
+        data = scheduled.file.parent / ("save-data-" + scheduled.owner)
+        other_file = self.put(data / hashlib.sha256(b"unrelated").hexdigest(), b"unrelated")
+        backups.save_preferences(self.paths, backups.Preferences(keep=3, schedule="core"))
+        self.assertIsNone(backups.on_library_exit(self.paths))
+        fixed = self.put(self.saves / "fixed.sav", b"unchanged")
+        for value in (b"original", b"discard", b"one", b"two", b"three"):
+            self.put(self.file, value)
+            self.assertIsNotNone(backups.before_core_update(self.paths))
+            self.assertIsNone(backups.before_core_update(self.paths))
+        self.assertTrue(other_file.exists())
+        self.assertEqual({p.read_bytes() for p in data.iterdir() if p != other_file},
+                         {b"original", b"unchanged", b"one", b"two", b"three"})
+        self.assertTrue(manual.file.is_file())
+        recent = [item for item in backups.snapshots(self.paths) if item.reason == "core"]
+        self.assertEqual(len(recent), 3)
+        fixed.unlink()
+        safety = backups.restore(self.paths, recent[-1])
+        self.assertEqual((fixed.read_bytes(), self.file.read_bytes()), (b"unchanged", b"one"))
+        backups.restore(self.paths, safety)
+        self.assertEqual(self.file.read_bytes(), b"three")
+        backups.restore(self.paths, scheduled)
+        self.assertEqual(self.file.read_bytes(), b"original")
+
+    def test_damaged_or_redirected_automatic_data_cannot_replace_saves(self):
+        self.put(self.file)
+        backups.save_preferences(self.paths, backups.Preferences(schedule="core"))
+        item = backups.before_core_update(self.paths)
+        self.put(self.file, b"current")
+        data = item.file.parent / ("save-data-" + item.owner)
+        saved, = data.iterdir()
+        saved.write_bytes(b"corrupt")
+        with self.assertRaises(backups.BackupError):
+            backups.restore(self.paths, item)
+        saved.unlink()
+        outside = self.put(self.home / "outside", b"first")
+        saved.symlink_to(outside)
+        with self.assertRaises(backups.FAILURES):
+            backups.restore(self.paths, item)
+        self.assertEqual(self.file.read_bytes(), b"current")
+        self.assertEqual(outside.read_bytes(), b"first")
+        self.assertEqual(backups.snapshots(self.paths), [item])
+
+    def test_reused_save_changed_by_another_writer_aborts_the_whole_snapshot(self):
+        self.put(self.file)
+        backups.save_preferences(self.paths, backups.Preferences(schedule="core"))
+        first = backups.before_core_update(self.paths)
+        self.put(self.saves / "new.sav", b"new")
+        store = backups._store_save
+
+        def mutate(*args):
+            store(*args)
+            self.put(self.file, b"changed during backup")
+
+        with patch.object(backups, "_store_save", side_effect=mutate), self.assertRaises(backups.BackupError):
+            backups.before_core_update(self.paths)
+        data = first.file.parent / ("save-data-" + first.owner)
+        self.assertEqual([p.read_bytes() for p in data.iterdir()], [b"first"])
+        self.assertEqual(backups.snapshots(self.paths), [first])
+        self.assertEqual(self.file.read_bytes(), b"changed during backup")
+
+    def test_unavailable_drive_and_busy_profile_retry_on_exit_and_prevent_unprotected_update(self):
+        self.put(self.file)
+        prefs = backups.Preferences(directory=self.drive, schedule="daily")
+        backups.save_preferences(self.paths, prefs)
+        with profile_session(self.paths, "retroarch", editing=False):
+            self.assertIsNone(backups.on_library_exit(self.paths))
+        self.assertTrue(backups.schedule_failed(self.paths))
+        detached = self.drive.rename(self.home / "offline")
+        self.assertIsNone(backups.on_library_exit(self.paths))
+        self.assertTrue(backups.schedule_failed(self.paths))
+        self.assertFalse(self.drive.exists())
+        detached.rename(self.drive)
+        self.assertIsNotNone(backups.on_library_exit(self.paths))
+        self.assertFalse(backups.schedule_failed(self.paths))
+        backups.save_preferences(self.paths, replace(prefs, schedule="core"))
+        self.drive.rename(detached)
+        with self.assertRaises(backups.BackupError):
+            backups.before_core_update(self.paths)
+        self.assertFalse(self.drive.exists())
+
+    def test_cancel_or_low_space_before_update_preserves_previous_snapshot(self):
+        self.put(self.file)
+        backups.save_preferences(self.paths, backups.Preferences(schedule="core"))
+        first = backups.before_core_update(self.paths)
+        data = first.file.parent / ("save-data-" + first.owner)
+        self.put(self.file, b"changed")
+        with patch.object(backups.shutil, "disk_usage") as usage:
+            usage.return_value.free = 1
+            with self.assertRaises(backups.BackupError):
+                backups.before_core_update(self.paths)
+        with self.assertRaisesRegex(backups.BackupError, "cancelled"):
+            backups.before_core_update(self.paths, cancel=lambda: len(list(data.glob("?" * 64))) > 1)
+        self.assertEqual(backups.snapshots(self.paths), [first])
+        self.assertEqual([p.read_bytes() for p in data.iterdir()], [b"first"])
+        self.assertEqual(self.file.read_bytes(), b"changed")
+
+    def test_confirmed_core_update_preserves_saves_and_refuses_disconnected_backup_drive(self):
+        from embercade import core_updates
+        from tests.test_core_updates import CoreUpdates, NEW, OLD
+
+        # Reuse the isolated catalog and the simulated Libretro ZIP transfer.
+        fixture = CoreUpdates()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        paths = fixture.paths
+        save = self.put(paths.saves / "mame/level.srm", b"before")
+        backups.save_preferences(paths, backups.Preferences(directory=self.drive, schedule="core"))
+        row = fixture.scan(True)
+        detached = self.drive.rename(self.home / "offline")
+        with self.assertRaisesRegex(core_updates.CoreUpdateError, "save_backup"):
+            core_updates.update(paths, row)
+        self.assertEqual(fixture.active.read_bytes(), OLD)
+        detached.rename(self.drive)
+        core_updates.update(paths, row)
+        self.assertEqual(fixture.active.read_bytes(), NEW)
+        item, = backups.snapshots(paths)
+        self.assertEqual((item.reason, item.scope), ("core", "saves"))
+        save.write_bytes(b"after")
+        core_updates.restore(paths, fixture.scan())
+        self.assertEqual(save.read_bytes(), b"after")
+        self.assertEqual(backups.snapshots(paths), [item])
+        backups.restore(paths, item)
+        self.assertEqual(save.read_bytes(), b"before")
+
+    def test_failed_or_normal_frontend_exit_only_schedules_after_clean_shutdown(self):
+        from contextlib import nullcontext
+        from subprocess import CompletedProcess
+        from embercade import production
+
+        self.put(self.file)
+        backups.save_preferences(self.paths, backups.Preferences(schedule="daily"))
+        with (patch.object(production, "production_command", return_value=["frontend"]),
+              patch("embercade.updates.update_service", return_value=nullcontext()),
+              patch.object(production, "gamelist_commit_queue", return_value=nullcontext()),
+              patch.object(production.subprocess, "run") as run):
+            for code in (1, 0):
+                run.return_value = CompletedProcess([], code)
+                self.assertEqual(production.run_production(None, self.paths, {"emulators": {"ready": True}},
+                                                          environment=self.env), code)
+                self.assertEqual(len(backups.snapshots(self.paths)), int(code == 0))
+
     def test_create_restore_and_recover_current_files_without_deleting_unrelated_data(self):
         self.put(self.file)
         self.put(self.edge, b"[Options]\n")

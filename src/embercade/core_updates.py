@@ -1,4 +1,4 @@
-"""Manual, per-core Nightly updates for Embercade's own Libretro directory.
+"""Manual Nightly updates for Embercade's own Libretro directory.
 
 One durable rollback slot is active at a time. Write the other slot and
 its receipt *before* replacing the core. The SHA-256 of the live file then
@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zlib
 
@@ -37,10 +38,30 @@ class CoreRow:
     installed_date: str = ""
     sha256: str = ""
     backup_sha256: str = ""
+    installed_at: int = 0
+    pinned: bool = False
+    skipped: bool = False
 
     @property
     def changed(self) -> bool:
         return bool(self.remote_crc and self.remote_crc != self.crc)
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    updated: tuple[str, ...] = ()
+    failures: tuple[tuple[str, str], ...] = ()
+    stopped: str = ""
+
+
+def batch_candidates(rows) -> tuple[CoreRow, ...]:
+    """One download per managed file, excluding known downgrades and held versions."""
+    selected = {}
+    for row in rows:
+        if (row.changed and not row.pinned and not row.skipped
+                and (not row.installed_date or row.date >= row.installed_date)):
+            selected.setdefault(row.id, row)
+    return tuple(selected.values())
 
 
 @contextmanager
@@ -157,7 +178,42 @@ def _slot(store, key, digest):
         except (FileNotFoundError, files.InstallError, ValueError, RecursionError):
             # A damaged or incomplete slot must not hide an intact one.
             continue
+    try:
+        initial = files._record(store, "installed.json")
+        if (initial and initial["name"] == key + CORE_SUFFIX and initial["after"] == digest
+                and isinstance(initial.get("date"), str)
+                and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", initial["date"])):
+            return "", initial
+    except (files.InstallError, ValueError, RecursionError):
+        pass
     return "", {}
+
+
+def _timestamp(receipt):
+    value = receipt.get("installed_at")
+    return value if type(value) is int and 0 < value <= 253402300799 else 0
+
+
+def installed_info(paths, key: str) -> tuple[str, int]:
+    """Return build date and local activation time only for the matching binary."""
+    if not core_release.CORE_ID.fullmatch(key):
+        return "", 0
+    try:
+        with (files._directory(_storage(paths, key)) as store,
+              files._directory(paths.data / "cores") as active,
+              files._open(active, key + CORE_SUFFIX) as current):
+            _, receipt = _slot(store, key, _copy(current, None)[0])
+            return receipt.get("date", ""), _timestamp(receipt)
+    except (OSError, CoreUpdateError, files.InstallError):
+        return "", 0
+
+
+def _pinned(store, digest):
+    try:
+        with files._open(store, "hold") as marker:
+            return marker.read(65) == digest.encode("ascii")
+    except FileNotFoundError:
+        return False
 
 
 def _local(paths, active, key, systems, build, cancel):
@@ -170,10 +226,12 @@ def _local(paths, active, key, systems, build, cancel):
     try:
         with files._directory(_storage(paths, key)) as store:
             slot, receipt = _slot(store, key, digest)
+            pinned = _pinned(store, digest)
     except FileNotFoundError:
-        slot, receipt = "", {}
+        slot, receipt, pinned = "", {}, False
     return CoreRow(key, systems, crc, build.date, build.crc, bool(slot), receipt.get("date", ""),
-                   digest, receipt.get("before", ""))
+                   digest, receipt.get("before", "") if slot else "", _timestamp(receipt), pinned,
+                   bool(build.crc and receipt.get("skip_crc") == build.crc))
 
 
 def scan(paths: EmbercadePaths, *, online=False, cancel=None, progress=None,
@@ -216,7 +274,7 @@ def _verify(file, expected, cancel):
     return files._stamp(os.fstat(file.fileno()))
 
 
-def _candidate(store, row, target, slot, receipt, restoring, cancel, progress):
+def _candidate(store, row, target, slot, receipt, restoring, cancel, progress, builds):
     if restoring:
         if not slot or row.backup_sha256 != receipt["before"]:
             raise CoreUpdateError("backup")
@@ -227,7 +285,8 @@ def _candidate(store, row, target, slot, receipt, restoring, cancel, progress):
         return digest, receipt["previous_date"]
     # Keep the ZIP anonymous even on interruption.
     with tempfile.TemporaryFile(dir=f"/proc/self/fd/{store}") as archive:
-        digest = core_release.download(row.id, Build(row.date, row.remote_crc), archive, target, cancel, progress)
+        digest = core_release.download(row.id, Build(row.date, row.remote_crc), archive, target, cancel, progress,
+                                       builds=builds)
     return digest, row.date
 
 
@@ -251,9 +310,13 @@ def _prepare_backup(store, pending, current, record, cancel):
         raise
 
 
-def _switch(active, store, row, restoring, cancel, progress):
+def _switch(active, store, row, restoring, cancel, progress, builds):
     name = row.id + CORE_SUFFIX
     slot, receipt = _slot(store, row.id, row.sha256)
+    if not restoring:
+        skipped = receipt.get("skip_crc") == row.remote_crc
+        if _pinned(store, row.sha256) or (skipped and (builds is not None or not row.skipped)):
+            raise CoreUpdateError("changed")
     pending = "b" if slot == "a" else "a"
     staged = "candidate.bin"
     _discard(store, staged)
@@ -264,7 +327,7 @@ def _switch(active, store, row, restoring, cancel, progress):
                 raise CoreUpdateError("changed")
             if progress:
                 progress(5)
-            digest, date = _candidate(store, row, candidate, slot, receipt, restoring, cancel, progress)
+            digest, date = _candidate(store, row, candidate, slot, receipt, restoring, cancel, progress, builds)
             if digest == row.sha256:
                 raise CoreUpdateError("changed")
             after = _verify(candidate, digest, cancel)
@@ -273,7 +336,8 @@ def _switch(active, store, row, restoring, cancel, progress):
                 progress(85)
             check(cancel)
             record = {"name": name, "before": row.sha256, "after": digest,
-                      "date": date, "previous_date": receipt.get("date", "")}
+                      "date": date, "previous_date": receipt.get("date", ""),
+                      "installed_at": int(time.time()), "skip_crc": row.crc if restoring else ""}
             with _prepare_backup(store, pending, current, record, cancel):
                 if progress:
                     progress(98)
@@ -289,9 +353,9 @@ def _switch(active, store, row, restoring, cancel, progress):
             _discard(store, staged)
 
 
-def _change(paths, row, restoring, cancel, progress, config_path):
+def _change(paths, row, restoring, cancel, progress, config_path, *, builds=None, pin=None):
     with _operation(paths, cancel, progress):
-        if not isinstance(row, CoreRow) or not row.sha256 or (not restoring and not row.changed):
+        if not isinstance(row, CoreRow) or not row.sha256 or (pin is None and not restoring and not row.changed):
             raise CoreUpdateError("changed")
         files._check_path(paths.state / "emulator-sessions" / "retroarch")
         with profile_session(paths, "retroarch", editing=True):
@@ -301,12 +365,85 @@ def _change(paths, row, restoring, cancel, progress, config_path):
                   files._directory(_storage(paths, row.id), create=True) as store):
                 # Distinct state profiles may share the same managed files.
                 fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                _switch(active, store, row, restoring, cancel, progress)
+                if pin is not None:
+                    with files._open(active, row.id + CORE_SUFFIX) as current:
+                        if _copy(current, cancel)[0] != row.sha256:
+                            raise CoreUpdateError("changed")
+                    check(cancel)
+                    if pin:
+                        _discard(store, "hold.new")
+                        try:
+                            with files._new(store, "hold.new") as marker:
+                                marker.write(row.sha256.encode("ascii"))
+                                marker.flush()
+                                os.fsync(marker.fileno())
+                            os.replace("hold.new", "hold", src_dir_fd=store, dst_dir_fd=store)
+                        finally:
+                            _discard(store, "hold.new")
+                    else:
+                        _discard(store, "hold")
+                    os.fsync(store)
+                    return
+                _switch(active, store, row, restoring, cancel, progress, builds)
+
+
+def set_pinned(paths, row, pinned: bool, *, cancel=None, config_path=None):
+    """A hold belongs to the exact local copy the user selected."""
+    _change(paths, row, False, cancel, None, config_path, pin=pinned)
+
+
+def _protect_saves(paths, cancel):
+    from embercade import backups
+    check(cancel)
+    try:
+        backups.before_core_update(paths, cancel=cancel)
+    except backups.FAILURES as exc:
+        check(cancel)
+        raise CoreUpdateError("save_backup") from exc
+    check(cancel)
+
+
+def update_all(paths, rows, *, cancel=None, progress=None, config_path=None) -> BatchResult:
+    """Revalidate the confirmed offers once, then switch each file independently."""
+    candidates = batch_candidates(rows)
+    if not candidates:
+        return BatchResult()
+    try:
+        with _operation(paths, cancel, None):
+            builds = core_release.index(cancel)
+            _protect_saves(paths, cancel)
+    except CoreUpdateError as exc:
+        return BatchResult(stopped=exc.code)
+
+    updated, failures = [], []
+    stopped = ""
+    offline = 0
+    for index, row in enumerate(candidates, 1):
+        def report(percent):
+            if progress:
+                progress(index, len(candidates), row, percent)
+        try:
+            _change(paths, row, False, cancel, report, config_path, builds=builds)
+        except CoreUpdateError as exc:
+            if exc.code in ("cancelled", "storage", "busy"):
+                stopped = exc.code
+                break
+            failures.append((row.id, exc.code))
+            offline = offline + 1 if exc.code == "network" else 0
+            if offline == 3 and index < len(candidates):
+                stopped = "network"
+                break
+        else:
+            offline = 0
+            updated.append(row.id)
+    return BatchResult(tuple(updated), tuple(failures), stopped)
 
 
 def update(paths: EmbercadePaths, row: CoreRow, *, cancel=None, progress=None,
            config_path: Path | None = None) -> None:
     """Install exactly the individual build confirmed from an online scan."""
+    with _operation(paths, cancel, None):
+        _protect_saves(paths, cancel)
     _change(paths, row, False, cancel, progress, config_path)
 
 

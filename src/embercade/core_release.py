@@ -166,8 +166,8 @@ def _extract(stream, key, build, target, cancel=None, progress=None) -> str:
     return digest.hexdigest()
 
 
-def download(key, build, archive, target, cancel=None, progress=None) -> str:
-    if not CORE_ID.fullmatch(key) or index(cancel).get(key) != build:
+def download(key, build, archive, target, cancel=None, progress=None, *, builds=None) -> str:
+    if not CORE_ID.fullmatch(key) or (index(cancel) if builds is None else builds).get(key) != build:
         raise CoreUpdateError("changed")
     _transfer(key + CORE_SUFFIX + ".zip", archive, _MAX_ZIP, cancel, progress)
     return _extract(archive, key, build, target, cancel, progress)

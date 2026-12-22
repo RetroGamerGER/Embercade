@@ -11,7 +11,8 @@ from embercade.runtime import load_config
 _SCOPES = {"all": "Saves and settings", "settings": "Emulator settings",
            "saves": "Saved games", "xbox360": "Xbox 360", "shadps4": "shadPS4"}
 _REASONS = {"manual": "Manual backup", "switch": "Before switching", "update": "Before update",
-            "safety": "Before restore"}
+            "safety": "Before restore", "scheduled": "Scheduled", "core": "Before core updates"}
+_SCHEDULES = {"off": "Disabled", "daily": "Daily", "weekly": "Weekly", "core": "Before core updates"}
 
 
 def _size(n):
@@ -41,7 +42,11 @@ class BackupPage:
     def _caption(self, item):
         tr = self.wizard._t
         stamp = datetime.fromtimestamp(item.created / 1e9).strftime("%Y-%m-%d  %H:%M:%S")
-        return "  ·  ".join((stamp, tr(_SCOPES[item.scope]), tr(_REASONS[item.reason]), _size(item.size)))
+        parts = [stamp, tr(_SCOPES[item.scope]), tr(_REASONS[item.reason])]
+        # A shared-data index size is not the size of the saved files.
+        if item.reason not in ("scheduled", "core"):
+            parts.append(_size(item.size))
+        return "  ·  ".join(parts)
 
     def render(self):
         ui = self.wizard
@@ -75,14 +80,21 @@ class BackupPage:
                     ui._label(ui._t("Latest backup · {info}", info=self._caption(items[0])))
                 elif items == []:
                     ui._label("No backups in this folder yet.")
+                if self.policy.schedule in ("daily", "weekly") and backups.schedule_failed(self.paths):
+                    ui._label("Scheduled backup failed. Check the drive and free space. Embercade will retry on exit.")
                 ui._button("Create backup", lambda: self.show("create")).get_style_context().add_class("primary")
                 ui._button("Restore backup", lambda: self.show("restore"))
                 ui._button("Backup options", lambda: self.show("options"))
                 status = ui._t("Enabled") if self.policy.automatic else ui._t("Disabled")
                 ui._label(ui._t("Before emulator updates · {status}", status=status), muted=True)
+                if self.policy.schedule != "off":
+                    ui._label(self._schedule_label(self.policy.schedule), muted=True)
                 ui._label(ui._t("Backup folder · {folder}", folder=backups.destination(self.paths, self.policy)),
                           muted=True)
         ui._button("Back", ui._back)
+
+    def _schedule_label(self, value):
+        return self.wizard._t("Automatic save backups · {schedule}", schedule=self.wizard._t(_SCHEDULES[value]))
 
     def _options(self):
         ui, policy = self.wizard, self.policy
@@ -96,17 +108,24 @@ class BackupPage:
         self.count.set_active_id(str(policy.keep))
         ui.root.pack_start(self.count, False, False, 0)
         ui.focusables.append(self.count)
+        self.schedule = ui.Gtk.ComboBoxText()
+        for value in backups.SCHEDULES:
+            self.schedule.append(value, self._schedule_label(value))
+        self.schedule.set_active_id(policy.schedule)
+        ui.root.pack_start(self.schedule, False, False, 0)
+        ui.focusables.append(self.schedule)
+        ui._label("Daily and weekly backups run on normal exit when due. Only changed saves are copied.", muted=True)
         self.folder = ui._field("Storage location", str(policy.directory or ""), directory=True)
         self.folder.set_placeholder_text(ui._t("Default Embercade folder"))
         ui._button("Use default folder", lambda: self.folder.set_text(""))
-        ui._label("Choose a trusted folder outside your game and BIOS folders. Backups are private ZIP files "
-                  "without encryption. Changing the location leaves existing copies where they are.", muted=True)
+        ui._label("Use a trusted folder outside your game and BIOS folders. Backups are unencrypted. "
+                  "To move automatic backups, copy the entire folder.", muted=True)
         ui._button("Save and return", self._save_options)
 
     def _save_options(self):
         value = self.folder.get_text()
         policy = replace(self.policy, directory=Path(value) if value else None, automatic=self.auto.get_active(),
-                         keep=int(self.count.get_active_id()))
+                         keep=int(self.count.get_active_id()), schedule=self.schedule.get_active_id())
         self._job(lambda: backups.save_preferences(self.paths, policy), lambda _: self.show(focus=2))
 
     def _create(self, scope):

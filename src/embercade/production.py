@@ -652,6 +652,11 @@ def run_production(
                     finally:
                         marker.unlink(missing_ok=True)
             if not lifecycle.reopen:
+                if lifecycle.closed:
+                    # The frontend and emulators have released their files.
+                    # Keep session ownership until any scheduled copy commits.
+                    from embercade import backups
+                    backups.on_library_exit(paths)
                 break
     # The wizard can save preferences and relaunch Embercade. Release the
     # session locks and finish the gamelist queue before handing off to it.

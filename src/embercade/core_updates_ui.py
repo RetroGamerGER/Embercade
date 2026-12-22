@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
+from datetime import datetime
 import os
 from pathlib import Path
 import sys
@@ -22,6 +24,8 @@ _NAMES = {
     "pcsx_rearmed": "PCSX ReARMed", "mednafen_psx_hw": "Beetle PSX HW",
 }
 _ERRORS = {
+    "save_backup": ("Could not back up saves. Check your backup folder and free space.",
+                    "Sicherung der Spielstände fehlgeschlagen. Prüfe den Sicherungsordner und freien Speicher."),
     "network": ("Cannot reach Libretro. Check your connection and try again.",
                 "Libretro ist nicht erreichbar. Prüfe deine Verbindung und versuche es erneut."),
     "invalid": ("Core data or settings could not be verified.",
@@ -71,6 +75,7 @@ class CoreUpdatesWindow:
         self.config_path = config_path
         self.GLib, self.Gtk = GLib, Gtk
         self.rows = []
+        self.pending = set()
         self.checked = False
         self.cancel = None
         self.closing = False
@@ -159,14 +164,15 @@ class CoreUpdatesWindow:
 
     def _home(self, message="", focus=0):
         t = self._t
+        self.pending.clear()
         self._page(self.heading, self._close)
         if message:
             self._label(message, notice=True)
         if self.rows:
             self._label(t("Check Embercade’s emulator cores against the Libretro nightly builds. "
-                          "You choose which cores to install.",
+                          "Update all eligible cores together or choose individually.",
                           "Vergleiche die Emulatorkerne von Embercade mit den Nightlys von Libretro. "
-                          "Du entscheidest für jeden Kern, ob du ihn installierst."))
+                          "Aktualisiere alle passenden Kerne zusammen oder wähle sie einzeln aus."))
             self._button(t("Check for updates", "Nach Updates suchen"), lambda: self._start("check"))
             changed = sum(row.changed for row in self.rows) if self.checked else 0
             if changed:
@@ -185,26 +191,77 @@ class CoreUpdatesWindow:
         self._button(t("Back", "Zurück"), self.back)
         self._show(focus)
 
-    def _list(self, mode, focus=0):
+    def _list(self, mode, focus=0, selected=None):
         t = self._t
         titles = {"changes": t("Different builds", "Abweichende Versionen"),
                   "backups": t("Restore previous core", "Vorherigen Kern wiederherstellen"),
                   "all": t("Installed cores", "Installierte Kerne")}
         rows = [row for row in self.rows if mode == "all" or (mode == "changes" and row.changed)
                 or (mode == "backups" and row.backup)]
+        if mode == "changes" and self.pending:
+            titles[mode] = t("Pending updates", "Offene Updates")
+            rows = [row for row in rows if row.id in self.pending]
         home_index = {"changes": 1, "backups": -3, "all": -2}[mode]
         self._page(f"{titles[mode]}  ·  {len(rows)}", lambda: self._home(focus=home_index))
         if mode == "changes":
             self._label(t("Nightlies are test builds. A different build is not necessarily newer.",
                           "Nightlys sind Testversionen. Eine abweichende Version ist nicht unbedingt neuer."))
-        for index, row in enumerate(rows):
+            choices = core_updates.batch_candidates(rows)
+            if len(choices) >= 2:
+                self._button(t("Update all", "Alle aktualisieren") + f"  ·  {len(choices)}",
+                             lambda: self._confirm_all(choices))
+        for index, row in enumerate(rows, start=len(self.buttons)):
+            if row.id == selected:
+                focus = index
             systems = ", ".join(row.systems)
             caption = _name(row)
+            if row.pinned:
+                caption += t("  ·  Held", "  ·  Festgehalten")
+            elif mode == "changes" and row.skipped:
+                caption += t("  ·  Skipped", "  ·  Übersprungen")
+            elif mode == "changes" and row.date < row.installed_date:
+                caption += t("  ·  Older", "  ·  Älter")
             if systems:
                 caption += "   ·   " + (systems[:49].rstrip(", ") + "…" if len(systems) > 50 else systems)
             self._button(caption, lambda r=row, i=index: self._details(r, mode, i))
         self._button(t("Back", "Zurück"), self.back)
         self._show(focus)
+
+    def _confirm_all(self, rows):
+        t = self._t
+        self._page(t("Update all", "Alle aktualisieren"), lambda: self._list("changes"))
+        self._label(t(f"Download and install {len(rows)} cores? Each keeps one previous version.",
+                      f"{len(rows)} Kerne herunterladen und installieren? Pro Kern bleibt eine Vorgängerversion erhalten."))
+        self._label(t("Nightlies are test builds. Imported cores with unknown dates may be newer.",
+                      "Nightlys sind Testversionen. Importierte Kerne ohne bekanntes Datum können neuer sein."), True)
+        self._label(t("Press B to stop. Finished updates stay installed.",
+                      "Mit B abbrechen. Abgeschlossene Updates bleiben installiert."))
+        self._button(t("Cancel", "Abbrechen"), self.back)
+        self._button(t("Download and install", "Herunterladen und installieren"), lambda: self._start("batch", rows))
+        self._show()
+
+    def _result(self, rows, result):
+        t = self._t
+        self.rows = []
+        self.checked = False
+        self._page(t("Core updates", "Core-Updates"), lambda: self._start("local"))
+        done, failed = len(result.updated), len(result.failures)
+        left = len(rows) - done - failed
+        self._label(t(f"{done} installed   ·   {failed} failed   ·   {left} pending",
+                      f"{done} installiert   ·   {failed} fehlgeschlagen   ·   {left} ausstehend"))
+        if result.stopped:
+            self._label(t(*_ERRORS.get(result.stopped, _ERRORS["failed"])), True)
+        names = {r.id: _name(r) for r in rows}
+        if failed:
+            for key, reason in result.failures[:3]:
+                self._label(names[key] + "  ·  " + t(*_ERRORS.get(reason, _ERRORS["failed"])), True)
+            if failed > 3:
+                self._label(t(f"Plus {failed - 3} more.", f"Und {failed - 3} weitere."))
+        self._button(t("Back", "Zurück"), self.back)
+        if failed or left:
+            self.pending = set(names).difference(result.updated)
+            self._button(t("Recheck pending updates", "Offene Updates erneut prüfen"), lambda: self._start("check"))
+        self._show()
 
     def _details(self, row, mode, index):
         t = self._t
@@ -213,12 +270,24 @@ class CoreUpdatesWindow:
             self._label(t("Affected systems", "Betroffene Systeme") + "  ·  " + ", ".join(row.systems))
         if row.installed_date:
             self._label(t("Installed nightly", "Installiertes Nightly") + "  ·  " + row.installed_date)
+        if row.installed_at:
+            stamp = datetime.fromtimestamp(row.installed_at)
+            self._label(t("Last installed", "Zuletzt installiert") + stamp.strftime("  ·  %Y-%m-%d %H:%M"))
+        if not row.installed_date:
+            self._label(t("Installed build date unknown", "Datum der installierten Version unbekannt"))
         if mode == "backups":
-            self._label(t("Restore the previous core? The current core becomes the new backup.",
-                          "Vorherigen Kern wiederherstellen? Der aktuelle Kern wird zur neuen Sicherung."))
+            self._label(t("Restore the previous core? The current build becomes the backup and is skipped by Update all.",
+                          "Vorherigen Kern wiederherstellen? Der aktuelle Build wird gesichert und bei Sammelupdates übersprungen."))
             self._button(t("Cancel", "Abbrechen"), self.back)
             self._button(t("Restore core", "Kern wiederherstellen"), lambda: self._start("restore", row))
+        elif row.pinned:
+            self._label(t("This version is held. Release it to allow updates.",
+                          "Diese Version wird festgehalten. Gib sie für Updates wieder frei."))
+            self._button(t("Back", "Zurück"), self.back)
         elif self.checked and row.changed:
+            if row.skipped:
+                self._label(t("Skipped after a restore. You can still install it individually.",
+                              "Nach Wiederherstellung übersprungen. Eine Einzelinstallation bleibt möglich."))
             self._label("Libretro Nightly  ·  " + row.date)
             self._label(t("This experimental build may be older or cause problems with your games.",
                           "Diese Testversion kann älter sein oder Probleme mit deinen Spielen verursachen."), notice=True)
@@ -237,17 +306,24 @@ class CoreUpdatesWindow:
             else:
                 self._button(t("Check for updates", "Nach Updates suchen"), lambda: self._start("check", row))
             self._button(t("Back", "Zurück"), self.back)
+        if mode != "backups":
+            label = (t("Allow updates", "Updates wieder zulassen") if row.pinned
+                     else t("Keep this version", "Diese Version festhalten"))
+            self._button(label, lambda: self._start("pin", row, mode))
         self._show()
 
     def _start(self, action, row=None, message=""):
         if self.cancel:
             return
         t = self._t
-        titles = {"local": t("Reading installed cores", "Installierte Kerne werden gelesen"),
+        titles = {"batch": t("Preparing core updates", "Core-Updates werden vorbereitet"),
+                  "pin": t("Saving selection", "Auswahl wird gespeichert"),
+                  "local": t("Reading installed cores", "Installierte Kerne werden gelesen"),
                   "check": t("Checking with Libretro", "Vergleich mit Libretro"),
                   "update": t("Installing core", "Kern wird installiert"),
                   "restore": t("Restoring core", "Kern wird wiederhergestellt")}
-        self._page(_name(row) if row else self.heading, self._cancel)
+        self.current = ""
+        self._page(_name(row) if row and action != "batch" else self.heading, self._cancel)
         self.cancel = threading.Event()
         self.percent = 0
         self.status = self._label(titles[action])
@@ -259,10 +335,21 @@ class CoreUpdatesWindow:
         def progress(value):
             self.percent = value
 
+        def batch_progress(index, total, current, value):
+            self.current = t(f"Core {index} of {total}", f"Kern {index} von {total}") + "  ·  " + _name(current)
+            self.percent = ((index - 1) * 100 + value) / total
+
         def worker():
             options = {"cancel": self.cancel.is_set, "progress": progress, "config_path": self.config_path}
             try:
-                if action in ("local", "check"):
+                if action == "batch":
+                    options["progress"] = batch_progress
+                    rows = core_updates.update_all(self.paths, row, **options)
+                elif action == "pin":
+                    core_updates.set_pinned(self.paths, row, not row.pinned, cancel=self.cancel.is_set,
+                                            config_path=self.config_path)
+                    rows = None
+                elif action in ("local", "check"):
                     rows = core_updates.scan(self.paths, online=action == "check", **options)
                 else:
                     method = core_updates.update if action == "update" else core_updates.restore
@@ -282,8 +369,24 @@ class CoreUpdatesWindow:
         if self.closing:
             self._close()
             return
+        if action == "batch":
+            self._result(selected, core_updates.BatchResult(stopped=error) if error else rows)
+            return
+        if action == "pin":
+            if error:
+                self.checked = False
+                self._start("local", message=self._t(*_ERRORS.get(error, _ERRORS["failed"])))
+            else:
+                self.rows = [replace(r, pinned=not r.pinned) if r.id == selected.id else r for r in self.rows]
+                self._list(message, selected=selected.id)
+            return
         if error:
             reason = self._t(*_ERRORS.get(error, _ERRORS["failed"]))
+            if action == "check" and self.pending:
+                self.checked = False
+                self.pending.clear()
+                self._start("local", message=reason)
+                return
             if action == "check":
                 self.checked = False
             if action in ("update", "restore") and error == "changed":
@@ -305,7 +408,9 @@ class CoreUpdatesWindow:
                     if row.id == selected.id:
                         self._details(row, "all", i)
                         return
-            if self.checked and any(row.changed for row in self.rows):
+            if self.checked and self.pending and not any(row.changed and row.id in self.pending for row in self.rows):
+                self._home(self._t("No updates pending for these cores.", "Für diese Kerne sind keine Updates mehr offen."))
+            elif self.checked and any(row.changed for row in self.rows):
                 self._list("changes")
             else:
                 if self.checked:
@@ -358,6 +463,8 @@ class CoreUpdatesWindow:
 
     def _poll(self):
         if self.cancel:
+            if self.current and not self.cancel.is_set():
+                self.status.set_text(self.current)
             if self.percent:
                 self.progress.set_fraction(self.percent / 100)
             else:

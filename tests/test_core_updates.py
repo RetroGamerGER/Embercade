@@ -327,6 +327,126 @@ class CoreUpdates(unittest.TestCase):
             updates.restore(self.paths, self.scan())
 
 
+    def _batch(self, count=3):
+        entries = [f"example{i:02}" for i in range(count)]
+        self.catalog.write_text("<systemList>" + "".join(system("mame", "MAME", entry)
+                                                         for entry in entries) + "</systemList>")
+        for entry in entries:
+            (self.cores / (entry + updates.CORE_SUFFIX)).write_bytes(OLD)
+        self.failed = set()
+        self.offers = {entry: crc(NEW) for entry in entries}
+
+        def transfer(name, stream, limit, cancel, progress=None):
+            if name == ".index-extended":
+                for entry, digest in self.offers.items():
+                    stream.write(f"{DATE} {digest} {entry}_libretro.so.zip\n".encode())
+                return
+            key = name.removesuffix("_libretro.so.zip")
+            self.assertIn(key, entries)
+            stream.write(b"broken" if key in self.failed else archive(name.removesuffix(".zip"), NEW))
+
+        self.transfer.side_effect = transfer
+        rows = updates.scan(self.paths, online=True)
+        self.assertEqual([row.id for row in rows], entries)
+        self.transfer.reset_mock()
+        return rows
+
+    def test_batch_67_one_index_one_saves_check_verified_individual_backups(self):
+        rows = self._batch(67)
+        events = []
+        with patch("embercade.backups.before_core_update") as backup:
+            result = updates.update_all(self.paths, [*rows, rows[0]],
+                                        progress=lambda i, n, row, pct: events.append((i, pct)))
+        self.assertEqual(result, updates.BatchResult(tuple(row.id for row in rows)))
+        backup.assert_called_once()
+        self.assertEqual(self.transfer.call_count, 68)
+        self.assertEqual(events, sorted(events))
+        self.assertEqual(events[-1], (67, 100))
+        current = updates.scan(self.paths)
+        self.assertTrue(all(row.backup and row.crc == crc(NEW) and row.installed_at for row in current))
+        self.transfer.reset_mock()
+        updates.restore(self.paths, current[0])
+        self.assertEqual([row.crc for row in updates.scan(self.paths)], [crc(OLD)] + [crc(NEW)] * 66)
+        self.transfer.assert_not_called()
+
+    def test_batch_bad_download_and_changed_offer_do_not_block_later_updates(self):
+        rows = self._batch()
+        self.failed.add(rows[0].id)
+        self.offers[rows[1].id] = crc(OLD)
+        result = updates.update_all(self.paths, rows)
+        self.assertEqual(result.failures, ((rows[0].id, "invalid"), (rows[1].id, "changed")))
+        self.assertEqual(result.updated, (rows[2].id,))
+        self.assertEqual([r.crc for r in updates.scan(self.paths)], [crc(OLD), crc(OLD), crc(NEW)])
+        self.failed.clear()
+        retry = updates.scan(self.paths, online=True)
+        self.assertEqual(updates.update_all(self.paths, retry).updated, (rows[0].id,))
+
+    def test_batch_stops_after_repeated_network_loss(self):
+        rows = self._batch(10)
+        with patch.object(source, "download", side_effect=source.CoreUpdateError("network")) as download:
+            result = updates.update_all(self.paths, rows)
+        self.assertEqual((download.call_count, len(result.failures), result.stopped), (3, 3, "network"))
+        self.assertTrue(all(not row.backup for row in updates.scan(self.paths)))
+
+    def test_old_confirmation_cannot_reapply_a_recently_restored_build(self):
+        first = self.scan(True)
+        updates.update(self.paths, first)
+        updates.restore(self.paths, self.scan())
+        with self.assertRaisesRegex(updates.CoreUpdateError, "changed"):
+            updates.update(self.paths, first)
+        updates.update(self.paths, self.scan(True))
+        self.assertEqual(self.active.read_bytes(), NEW)
+
+    def test_batch_cancel_and_profile_lock(self):
+        rows = self._batch()
+        self.assertEqual(updates.update_all(self.paths, rows, cancel=lambda: True).stopped, "cancelled")
+        self.transfer.assert_not_called()
+        with profile_session(self.paths, "retroarch", editing=False):
+            self.assertEqual(updates.update_all(self.paths, rows).stopped, "busy")
+        events = []
+        result = updates.update_all(self.paths, rows, cancel=lambda: (2, 98) in events,
+                                    progress=lambda i, n, row, pct: events.append((i, pct)))
+        self.assertEqual(result, updates.BatchResult((rows[0].id,), (), "cancelled"))
+        self.assertEqual([r.backup for r in updates.scan(self.paths)], [True, False, False])
+        self.assertEqual(len(updates.batch_candidates(updates.scan(self.paths, online=True))), 2)
+
+    def test_failed_saves_backup_blocks_the_batch_and_single_update(self):
+        rows = self._batch()
+        with patch("embercade.backups.before_core_update", side_effect=OSError):
+            self.assertEqual(updates.update_all(self.paths, rows).stopped, "save_backup")
+            with self.assertRaisesRegex(updates.CoreUpdateError, "save_backup"):
+                updates.update(self.paths, rows[0])
+        self.assertFalse(any(row.backup or row.crc != crc(OLD) for row in updates.scan(self.paths)))
+
+    def test_hold_is_checked_again_and_reversible_offline(self):
+        row = self.scan(True)
+        self.transfer.reset_mock()
+        updates.set_pinned(self.paths, row, True)
+        self.assertTrue(self.scan().pinned)
+        self.assertEqual(updates.batch_candidates([replace(row, pinned=True),
+                                                   replace(row, installed_date="2027-01-01")]), ())
+        self.assertEqual(updates.update_all(self.paths, [self.scan()]), updates.BatchResult())
+        self.transfer.assert_not_called()
+        self.assertEqual(updates.update_all(self.paths, [row]).failures, ((KEY, "changed"),))
+        self.assertEqual(self.active.read_bytes(), OLD)
+        updates.set_pinned(self.paths, self.scan(), False)
+        self.assertFalse(self.scan().pinned)
+        self.assertEqual(updates.update_all(self.paths, [row]).updated, (KEY,))
+
+    def test_restore_skips_only_that_build_and_reports_last_activation(self):
+        updates.update(self.paths, self.scan(True))
+        row = self.scan()
+        self.assertEqual(updates.installed_info(self.paths, KEY), (DATE, row.installed_at))
+        updates.restore(self.paths, row)
+        restored = self.scan(True)
+        self.assertTrue(restored.skipped)
+        self.assertEqual(updates.batch_candidates([restored]), ())
+        self.body = elf() + b"-next"
+        self.assertEqual(len(updates.batch_candidates([self.scan(True)])), 1)
+        self.active.write_bytes(NEW)
+        self.assertEqual(updates.installed_info(self.paths, KEY), ("", 0))
+
+
 class CoreRelease(unittest.TestCase):
     def setUp(self):
         self.connection = self.enterContext(patch.object(source.http.client, "HTTPSConnection"))

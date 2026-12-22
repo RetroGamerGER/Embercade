@@ -5,7 +5,7 @@ can select a host path. Restores verify and stage everything before committing.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 from dataclasses import dataclass
 import hashlib
 import json
@@ -28,7 +28,9 @@ LIMITS = (3, 5, 10)
 # Single-system snapshots never displace a manual collection backup.
 MANUAL = ("all", "saves", "settings")
 SCOPES = (*MANUAL, "xbox360", "shadps4")
-_ACTIONS = ("manual", "switch", "update", "safety")
+SCHEDULES = ("off", "daily", "weekly", "core")
+_INCREMENTAL = ("scheduled", "core")
+_ACTIONS = ("manual", "switch", "update", "safety", *_INCREMENTAL)
 _NAME = re.compile(r"embercade-(\d{19})-([a-f0-9]{32})-([a-z0-9]+)-([a-z]+)-([a-f0-9]{64})\.zip")
 _SETTINGS = {"Xenia", "XeniaCanary", "shadPS4", "dolphin-emu", "PCSX2", "retroarch", "rpcs3", "xemu"}
 _SUFFIXES = {".cfg", ".ini", ".toml", ".json", ".yml", ".yaml", ".xml", ".rmp", ".opt", ".conf"}
@@ -50,6 +52,7 @@ class Preferences:
     directory: Path | None = None
     automatic: bool = True
     keep: int = 5
+    schedule: str = "off"
 
 
 @dataclass(frozen=True)
@@ -89,10 +92,12 @@ def _write(path, data):
 def preferences(paths):
     data = _read(paths.config / "backups.json")
     folder, keep, automatic = data.get("directory"), data.get("keep", 5), data.get("automatic", True)
+    schedule = data.get("schedule", "off")
     if (folder is not None and (not isinstance(folder, str) or not Path(folder).is_absolute())
-            or type(keep) is not int or keep not in LIMITS or type(automatic) is not bool):
+            or type(keep) is not int or keep not in LIMITS or type(automatic) is not bool
+            or schedule not in SCHEDULES):
         raise BackupError("Invalid backup preferences")
-    return Preferences(Path(folder) if folder else None, automatic, keep)
+    return Preferences(Path(folder) if folder else None, automatic, keep, schedule)
 
 
 def destination(paths, policy):
@@ -129,7 +134,8 @@ def _folder(paths, policy, *, create=False):
 
 
 def save_preferences(paths, policy):
-    if type(policy.automatic) is not bool or type(policy.keep) is not int or policy.keep not in LIMITS:
+    if (type(policy.automatic) is not bool or type(policy.keep) is not int or policy.keep not in LIMITS
+            or policy.schedule not in SCHEDULES):
         raise BackupError("Invalid backup preferences")
     with _exclusive(paths):
         folder = _folder(paths, policy, create=True)
@@ -137,7 +143,7 @@ def save_preferences(paths, policy):
             pass
         _write(paths.config / "backups.json", {
             "directory": str(policy.directory) if policy.directory is not None else None,
-            "automatic": policy.automatic, "keep": policy.keep,
+            "automatic": policy.automatic, "keep": policy.keep, "schedule": policy.schedule,
         })
 
 
@@ -178,11 +184,17 @@ def snapshots(paths):
     return sorted(entries, key=lambda item: item.created, reverse=True)
 
 
+def _validate_profile(paths):
+    paths.validate_application_boundary(os.environ)
+    if any(r.status.startswith("OVERLAPS") for r in paths.validate_collection_roots()):
+        raise BackupError("Collection overlaps a backup source")
+
+
 @contextmanager
 def _exclusive(paths):
-    """Manual operations run after the frontend has released all its mounts."""
+    """Run after the frontend has released all its mounts."""
     from embercade.emulator_settings import PROVIDERS, ProfileBusy, profile_session, session_key
-    paths.validate_application_boundary(os.environ)
+    _validate_profile(paths)
     _safe(paths.state)
     paths.state.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -199,9 +211,7 @@ def _exclusive(paths):
 def _roots(paths, scope):
     if scope not in SCOPES:
         raise BackupError("Unknown backup scope")
-    paths.validate_application_boundary(os.environ)
-    if any(r.status.startswith("OVERLAPS") for r in paths.validate_collection_roots()):
-        raise BackupError("Collection overlaps a backup source")
+    _validate_profile(paths)
     roots = {}
     if scope != "settings":
         roots["saves"] = paths.saves / scope if scope in ("xbox360", "shadps4") else paths.saves
@@ -281,11 +291,65 @@ def _prune(paths, latest, keep):
     # Retain independent sets for manual, switch, update and recovery copies.
     group = [s for s in snapshots(paths)
              if (s.owner, s.reason, s.scope) == (latest.owner, latest.reason, latest.scope)]
-    for old in group[keep:]:
-        if old.file != latest.file:
+    retired = set()
+    if len(group) <= keep:
+        return retired
+    # Corrupt files stay available for manual recovery, but cannot displace
+    # intact copies. Recheck each archive before counting or deleting it.
+    retained = 0
+    for old in group:
+        with suppress(*FAILURES):
             with _regular(old.file) as stream:
-                if _hash(stream) == old.digest and os.path.samestat(old.file.lstat(), os.fstat(stream.fileno())):
+                if _hash(stream) != old.digest:
+                    continue
+                objects = ()
+                if old.reason in _INCREMENTAL:
+                    with zipfile.ZipFile(stream) as archive:
+                        objects = _index(archive).values()
+                if not os.path.samestat(old.file.lstat(), os.fstat(stream.fileno())):
+                    continue
+                if retained < keep or old.file == latest.file:
+                    retained += 1
+                else:
                     old.file.unlink()
+                    retired.update(objects)
+    return retired
+
+
+def _owner(paths):
+    owner_path = paths.state / "backup-owner.json"
+    owner = _read(owner_path).get("id")
+    if owner is None:
+        owner = uuid.uuid4().hex
+        _write(owner_path, {"id": owner})
+    if not isinstance(owner, str) or not re.fullmatch("[a-f0-9]{32}", owner):
+        raise BackupError("Invalid backup owner")
+    return owner
+
+
+def _publish(folder, owner, scope, reason, count, write):
+    output = tempfile.NamedTemporaryFile(dir=folder, prefix=".pending-", delete=False)
+    temporary = Path(output.name)
+    try:
+        with output:
+            with zipfile.ZipFile(output, "w", allowZip64=True) as archive:
+                write(archive)
+            output.flush()
+            os.fsync(output.fileno())
+            digest = _hash(output)
+            output.seek(0)
+            with zipfile.ZipFile(output) as archive:
+                if archive.testzip() is not None or len(archive.infolist()) != count:
+                    raise BackupError("Incomplete backup")
+        file = folder / f"embercade-{time.time_ns()}-{owner}-{scope}-{reason}-{digest}.zip"
+        os.replace(temporary, file)
+        _sync_directory(folder)
+    finally:
+        temporary.unlink(missing_ok=True)
+    snapshot = _describe(file)
+    if not snapshot:
+        raise BackupError("Incomplete backup")
+    return snapshot
 
 
 def _archive(paths, scope, reason, policy):
@@ -307,44 +371,21 @@ def _archive(paths, scope, reason, policy):
     folder = _folder(paths, policy, create=policy.directory is None)
     if shutil.disk_usage(folder).free < total + _HEADROOM + 512 * len(sources):
         raise BackupError("Insufficient backup space")
-    owner_path = paths.state / "backup-owner.json"
-    owner = _read(owner_path).get("id")
-    if owner is None:
-        owner = uuid.uuid4().hex
-        _write(owner_path, {"id": owner})
-    if not isinstance(owner, str) or not re.fullmatch("[a-f0-9]{32}", owner):
-        raise BackupError("Invalid backup owner")
-    output = tempfile.NamedTemporaryFile(dir=folder, prefix=".pending-", delete=False)
-    temporary = Path(output.name)
-    try:
-        with output:
-            with zipfile.ZipFile(output, "w", allowZip64=True) as archive:
-                archive.comment = f"embercade/1/{scope}".encode("ascii")
-                for name, file, stamp in sources:
-                    with _regular(file) as src, archive.open(name, "w", force_zip64=True) as dest:
-                        if _stamp(os.fstat(src.fileno())) != stamp:
-                            raise BackupError("Source changed during backup")
-                        if name.startswith("batocera/"):
-                            dest.write(_batocera_lines(src, private=False))
-                        else:
-                            shutil.copyfileobj(src, dest, length=1024**2)
-                        if _stamp(file.lstat()) != stamp:
-                            raise BackupError("Source changed during backup")
-            output.flush()
-            os.fsync(output.fileno())
-            digest = _hash(output)
-            output.seek(0)
-            with zipfile.ZipFile(output) as archive:
-                if archive.testzip() is not None or len(archive.infolist()) != len(sources):
-                    raise BackupError("Incomplete backup")
-        file = folder / f"embercade-{time.time_ns()}-{owner}-{scope}-{reason}-{digest}.zip"
-        os.replace(temporary, file)
-        _sync_directory(folder)
-    finally:
-        temporary.unlink(missing_ok=True)
-    snapshot = _describe(file)
-    if not snapshot:
-        raise BackupError("Incomplete backup")
+
+    def write(archive):
+        archive.comment = f"embercade/1/{scope}".encode("ascii")
+        for name, file, stamp in sources:
+            with _regular(file) as src, archive.open(name, "w", force_zip64=True) as dest:
+                if _stamp(os.fstat(src.fileno())) != stamp:
+                    raise BackupError("Source changed during backup")
+                if name.startswith("batocera/"):
+                    dest.write(_batocera_lines(src, private=False))
+                else:
+                    shutil.copyfileobj(src, dest, length=1024**2)
+                if _stamp(file.lstat()) != stamp:
+                    raise BackupError("Source changed during backup")
+
+    snapshot = _publish(folder, _owner(paths), scope, reason, len(sources), write)
     if reason != "safety":
         _prune(paths, snapshot, policy.keep)
     return snapshot
@@ -365,6 +406,214 @@ def before_update(paths, provider):
     if policy.automatic:
         return _archive(paths, "xbox360" if provider in XENIA else "shadps4", "update", policy)
     return None
+
+
+def _check_cancel(cancel):
+    if cancel and cancel():
+        raise BackupError("Backup cancelled")
+
+
+def _save_digest(source, cancel=None, output=None):
+    digest = hashlib.sha256()
+    while True:
+        _check_cancel(cancel)
+        chunk = source.read(1024**2)
+        if not chunk:
+            return digest.hexdigest()
+        if output is not None:
+            output.write(chunk)
+        digest.update(chunk)
+
+
+def _data_folder(folder, owner, *, create=False):
+    data = folder / ("save-data-" + owner)
+    _safe(data)
+    if create:
+        data.mkdir(mode=0o700, exist_ok=True)
+    info = data.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise BackupError("Invalid save data folder")
+    return data
+
+
+def _index(archive):
+    """Each point in time names all its saves, independent of older indexes."""
+    if archive.comment != b"embercade/2/saves" or not 1 <= len(archive.infolist()) <= _MAX_FILES:
+        raise BackupError("Invalid save index")
+    result = {}
+    for info in archive.infolist():
+        if (info.filename in result or info.file_size != 64 or info.compress_size != 64
+                or info.compress_type != zipfile.ZIP_STORED or info.flag_bits & 1):
+            raise BackupError("Invalid save index")
+        digest = archive.read(info).decode("ascii")
+        if not re.fullmatch("[a-f0-9]{64}", digest):
+            raise BackupError("Invalid save identifier")
+        result[info.filename] = digest
+    return result
+
+
+def _read_index(snapshot):
+    with _regular(snapshot.file) as stream:
+        if _hash(stream) != snapshot.digest:
+            raise BackupError("Damaged save index")
+        with zipfile.ZipFile(stream) as archive:
+            return _index(archive)
+
+
+def _collect_unused(paths, owner, data, candidates):
+    # Scheduled and pre-core copies share data. Only remove verified objects
+    # when all surviving indexes for this profile were read successfully.
+    for snapshot in snapshots(paths):
+        if snapshot.owner == owner and snapshot.reason in _INCREMENTAL:
+            candidates.difference_update(_read_index(snapshot).values())
+            if not candidates:
+                return
+    for digest in candidates:
+        file = data / digest
+        with _regular(file) as stream:
+            if _hash(stream) == digest and os.path.samestat(file.lstat(), os.fstat(stream.fileno())):
+                file.unlink()
+
+
+def _store_save(source, data, digest, cancel, pending):
+    target = data / digest
+    if not target.exists():
+        source.seek(0)
+        with tempfile.NamedTemporaryFile(dir=data) as temporary:
+            if _save_digest(source, cancel, temporary) != digest:
+                raise BackupError("Save changed during backup")
+            temporary.flush()
+            os.fsync(temporary.fileno())
+            _check_cancel(cancel)
+            os.link(temporary.name, target)
+            pending.add(digest)
+    with _regular(target) as saved:
+        if _save_digest(saved, cancel) != digest:
+            raise BackupError("Damaged save data")
+
+
+def _incremental(paths, policy, reason, cancel=None) -> tuple[Snapshot | None, bool]:
+    """Return a new snapshot, if any, and whether this profile has protected saves."""
+    roots = _roots(paths, "saves")
+    if not roots["saves"].exists():
+        return None, False
+    folder = _folder(paths, policy, create=policy.directory is None)
+    owner = _owner(paths)
+    data = _data_folder(folder, owner, create=True)
+    with _lock(data, directory=True):
+        recent = next((s for s in snapshots(paths)
+                       if s.owner == owner and s.reason == reason and s.scope == "saves"), None)
+        entries = {}
+        sources = {}
+        stamps = {}
+        needed = 0
+        for name, file in _sources(roots):
+            with _regular(file) as source:
+                stamp = _stamp(os.fstat(source.fileno()))
+                digest = _save_digest(source, cancel)
+                if stamp != _stamp(file.lstat()):
+                    raise BackupError("Save changed during backup")
+            entries[name] = digest
+            stamps[file] = stamp
+            if digest not in sources:
+                sources[digest] = file
+                if not (data / digest).exists():
+                    needed += stamp[2]
+            if len(entries) > _MAX_FILES:
+                raise BackupError("Too many files")
+        if not entries:
+            return None, False
+        # A damaged index cannot establish equality. Publish a fresh index
+        # and leave the old file untouched. Collection stays conservative.
+        unchanged = False
+        if recent:
+            with suppress(*FAILURES):
+                unchanged = _read_index(recent) == entries
+        if (not unchanged or needed) and shutil.disk_usage(folder).free < needed + _HEADROOM + 512 * len(entries):
+            raise BackupError("Insufficient backup space")
+        pending = set()
+        try:
+            for digest, file in sources.items():
+                with _regular(file) as source:
+                    _store_save(source, data, digest, cancel, pending)
+            _sync_directory(data)
+            # Reused or duplicate files are not recopied. A concurrent sync
+            # must not silently turn the confirmed snapshot into stale data.
+            for file, stamp in stamps.items():
+                _check_cancel(cancel)
+                if _stamp(file.lstat()) != stamp:
+                    raise BackupError("Save changed during backup")
+            if unchanged:
+                return None, True
+
+            def write(archive):
+                archive.comment = b"embercade/2/saves"
+                for name, digest in entries.items():
+                    _check_cancel(cancel)
+                    archive.writestr(zipfile.ZipInfo(name), digest)
+
+            snapshot = _publish(folder, owner, "saves", reason, len(entries), write)
+            pending = _prune(paths, snapshot, policy.keep)
+            return snapshot, True
+        finally:
+            # Only consider newly staged contents or retired index entries.
+            if pending:
+                with suppress(*FAILURES):
+                    _collect_unused(paths, owner, data, pending)
+
+
+def before_core_update(paths, cancel=None):
+    """Call once per confirmed update batch, before acquiring the core lock."""
+    if preferences(paths).schedule == "core":
+        _check_cancel(cancel)
+        with _exclusive(paths):
+            policy = preferences(paths)
+            if policy.schedule == "core":
+                item, _ = _incremental(paths, policy, "core", cancel)
+                return item
+    return None
+
+
+def schedule_failed(paths):
+    with suppress(*FAILURES):
+        return _read(paths.state / "backup-schedule.json").get("failed") is True
+    return False
+
+
+def on_library_exit(paths):
+    """Try due daily/weekly backups only after a normal exit, without blocking a future launch on failure."""
+    record = paths.state / "backup-schedule.json"
+    try:
+        if preferences(paths).schedule not in ("daily", "weekly"):
+            return None
+    except FAILURES:
+        # The options page reports damaged preferences. No implicit opt-in.
+        return None
+    try:
+        with _exclusive(paths):
+            policy = preferences(paths)
+            if policy.schedule not in ("daily", "weekly"):
+                return None
+            state = _read(record)
+            target = hashlib.sha256(os.fsencode(destination(paths, policy))).hexdigest()
+            interval = (1 if policy.schedule == "daily" else 7) * 86400
+            now, last = int(time.time()), state.get("checked")
+            if type(last) is int and state.get("target") == target and 0 <= now - last < interval:
+                return None
+            item, protected = _incremental(paths, policy, "scheduled")
+            # A shared drive may already contain other profiles' snapshots.
+            # Only this profile's verified saves can start its next interval.
+            if protected:
+                _write(record, {"checked": now, "target": target})
+            elif state:
+                _write(record, {})
+            return item
+    except FAILURES:
+        # A disconnected drive or a busy profile must never block closing.
+        with suppress(*FAILURES):
+            _validate_profile(paths)
+            _write(record, {"failed": True})
+        return None
 
 
 def _member_target(roots, info):
@@ -426,7 +675,18 @@ def restore(paths: EmbercadePaths, snapshot: Snapshot):
         if _hash(stream) != snapshot.digest:
             raise BackupError("Damaged backup")
         archive = cleanup.enter_context(zipfile.ZipFile(stream))
-        if (archive.comment != f"embercade/1/{snapshot.scope}".encode("ascii")
+        index = {}
+        if snapshot.reason in _INCREMENTAL:
+            if snapshot.scope != "saves":
+                raise BackupError("Unexpected save scope")
+            data = _data_folder(snapshot.file.parent, snapshot.owner)
+            cleanup.enter_context(_lock(data, directory=True))
+            index = _index(archive)
+            for digest in set(index.values()):
+                with _regular(data / digest) as saved:
+                    if _hash(saved) != digest:
+                        raise BackupError("Damaged save data")
+        elif (archive.comment != f"embercade/1/{snapshot.scope}".encode("ascii")
                 or not 1 <= len(archive.infolist()) <= _MAX_FILES):
             raise BackupError("Unexpected archive format")
         targets = {}
@@ -450,11 +710,16 @@ def restore(paths: EmbercadePaths, snapshot: Snapshot):
                     tempfile.TemporaryDirectory(dir=path.parent, prefix=".restore-")))
             folder = staging_dirs[path.parent]
             temp, old = folder / f"{len(staged)}.new", folder / f"{len(staged)}.old"
-            with archive.open(info) as src, temp.open("x+b") as output:
+            source = _regular(data / index[info.filename]) if index else archive.open(info)
+            with source as src, temp.open("x+b") as output:
                 os.fchmod(output.fileno(), 0o600)
-                shutil.copyfileobj(src, output, length=1024**2)
+                if index:
+                    if _save_digest(src, output=output) != index[info.filename]:
+                        raise BackupError("Save data changed during restore")
+                else:
+                    shutil.copyfileobj(src, output, length=1024**2)
                 output.flush()
-                if output.tell() != info.file_size:
+                if not index and output.tell() != info.file_size:
                     raise BackupError("Incomplete backup")
                 output.seek(0)
                 if setting and _private(output):
