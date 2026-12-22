@@ -40,28 +40,19 @@ previous copy offline. MAME can choose a compatible installed core for a
 ZIP while keeping explicit system and game choices. See the
 [controller guide](docs/GETTING_STARTED.md#updating-retroarch-cores).
 
-## Next update — collecting requests
+## 1.0.12 — simpler core maintenance and save protection
 
-### Update all RetroArch cores
-
-After a manual check, offer **Update all (67)** at the top of the results.
-The count reflects eligible installed cores managed by Embercade. Keep
-individual updates available. Skip known older builds and explain that
-the age of an imported core may be unknown.
-
-Confirm once with the controller. Show the current core and overall
-progress. Check each download and keep one previous copy per core for
-offline recovery. Pressing **B** should stop the batch and leave completed
-updates in place. If one download fails, keep that core working and continue
-with the others. Summarize the results and offer to retry pending updates.
-
-Test a 67-core list with the controller, including an interruption, a failed
-download, a retry that skips completed updates and an offline rollback.
+[Check for updates](docs/GETTING_STARTED.md#updating-embercade) in one place.
+Install missing cores for systems in the library, update eligible cores
+together, keep a working version and retry interrupted downloads. Inspect
+the automatic selection for an arcade game or try a core for one launch.
+[Backups](docs/GETTING_STARTED.md#backups) can protect changed saves on a
+schedule or before core updates.
 
 ## 1.1.0 — planned distribution support
 
 Debian, Ubuntu, Linux Mint and Fedora are targets for installation and update
-testing. The package installer in 1.0.11 still targets Arch-based systems with
+testing. The package installer in 1.0.12 still targets Arch-based systems with
 Pacman. New targets need verified package sources, a compatible runtime and
 desktop and controller tests before support can be advertised.
 

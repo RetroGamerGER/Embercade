@@ -58,6 +58,8 @@ Start Embercade from your desktop or add it to Steam, complete with library artw
 
 The English/German setup wizard helps you configure game and BIOS folders, controller shortcuts, optional host software and desktop integration. Bring your own legally obtained games and system files. Embercade bundles no games, BIOS files, firmware, emulators or Libretro cores.
 
+**Version 1.0.12** brings Embercade, emulator and [core updates](docs/GETTING_STARTED.md#updating-retroarch-cores) together in **Software Updates**. Install missing cores during setup, update eligible cores together or keep a working version. Try another core for one launch and opt into [automatic save backups](docs/GETTING_STARTED.md#backups).
+
 **Version 1.0.11** adds [RetroArch core updates](docs/GETTING_STARTED.md#updating-retroarch-cores) with a backup for each core. [MAME Auto](docs/GETTING_STARTED.md#choosing-a-mame-core) checks arcade ZIPs against the installed cores. You can still choose a core for one game or the whole system.
 
 **Version 1.0.10** adds an optional [Install emulators](docs/GETTING_STARTED.md#8-install-emulators-optional) step for Xenia Edge, Xenia Canary and shadPS4. Choose with your controller, review the GitHub versions and download sizes, then confirm. You can also use your own files or add a missing emulator later under **Embercade Settings → Change Setup**. Existing installations stay in place.
@@ -70,7 +72,7 @@ Open **Embercade Settings → System Check** to find missing emulators, cores, l
 
 **Version 1.0.9** adds [Xenia Canary and per-game selection](docs/GETTING_STARTED.md#choosing-an-xbox-360-emulator). Hold **A** on an Xbox 360 game to choose Edge or Canary. They share your existing profiles and saves. Open **Embercade Settings → [Backups](docs/GETTING_STARTED.md#backups)** to protect or recover saves and emulator settings.
 
-**Version 1.0.8** adds [Emulator Updates](docs/GETTING_STARTED.md#updating-emulators) for your managed Xenia Edge and shadPS4 AppImages. Open **Embercade Settings → Software Updates → Emulator Updates**. Set a different update mode for each emulator, install when you quit or return to the previous version with your controller.
+**Version 1.0.8** adds [Emulator Updates](docs/GETTING_STARTED.md#updating-emulators) for your managed Xenia Edge and shadPS4 AppImages. Select the emulator under **Embercade Settings → Software Updates**. Set a different update mode for each emulator, install when you quit or return to the previous version with your controller.
 
 **Version 1.0.7** adds [Change Setup](docs/GETTING_STARTED.md#change-one-setting), **Recent Launch Errors** and **System Information** to Embercade Settings. Use your controller to change a folder or exit shortcut and return to the library. You can also check an affected system directly from its last error.
 
@@ -126,11 +128,11 @@ The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Hand
 
 The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
 
-Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.11. Substitute the exact filename you downloaded.
+Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.12. Substitute the exact filename you downloaded.
 
 ```sh
-chmod +x Embercade-1.0.11-x86_64.AppImage
-./Embercade-1.0.11-x86_64.AppImage
+chmod +x Embercade-1.0.12-x86_64.AppImage
+./Embercade-1.0.12-x86_64.AppImage
 ```
 
 See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.

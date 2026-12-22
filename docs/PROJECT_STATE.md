@@ -1,5 +1,27 @@
 # Embercade Project State
 
+## Core management, one-time launches and save backups in 1.0.12
+
+The update service handles a manual combined check. The native overview
+shows separate results for Embercade, each emulator and eligible cores.
+Only the host editor changes core files. A confirmed batch revalidates the
+Libretro index, verifies each download and commits each core separately.
+A hold applies to the installed file digest. Restoring a core records the
+replaced CRC in the same rollback receipt. Setup and the system check share
+an optional first installation flow for missing cores from the catalog.
+
+Frontend patch 0025 passes an optional core ID to the launcher for one launch.
+It also passes that choice to the game check on failure. The launcher checks
+the catalog, extension and binary again. The diagnostic uses the same MAME
+matching logic as a normal start. Patch 0026 groups updates on the existing
+settings page. [Controller instructions](GETTING_STARTED.md#updating-embercade)
+
+Optional save snapshots are disabled by default. Daily and weekly schedules
+run on normal library exit. The pre-core policy runs once per confirmed update
+or batch before taking the RetroArch lock. Automatic snapshots index verified
+save contents shared within a backup profile. Keep the whole directory when
+moving them. Manual and recovery archives remain self-contained.
+
 ## RetroArch core maintenance and MAME in 1.0.11
 
 The Software Updates menu uses the allowlisted host editor handoff for

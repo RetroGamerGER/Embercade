@@ -32,7 +32,7 @@ Bring your own legally obtained games, BIOS files and firmware. Emulators are se
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.11-x86_64.AppImage`. Use the version shown on your release page.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.12-x86_64.AppImage`. Use the version shown on your release page.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -110,7 +110,7 @@ Click **Continue**.
 
 ## 6. RetroArch cores (optional)
 
-On **More emulator files**, select a folder of trusted RetroArch cores if you want to import them. Embercade keeps existing cores and leaves your original files in place. Otherwise, leave the field empty and choose **Continue**.
+On **More emulator files**, select a folder of trusted RetroArch cores if you want to import them. Embercade keeps existing cores and leaves your original files in place. Otherwise, leave the field empty and choose **Continue**. You can download missing cores in step 8.
 
 ## 7. PSP and Xbox system files (optional)
 
@@ -134,7 +134,9 @@ You can add the missing files later. Skipping this step doesn't prevent you from
 
 ## 8. Install emulators (optional)
 
-In 1.0.10, **Install emulators** follows **Additional system files**. Existing installations stay in place. To move on without installing anything, choose **Skip for now** or **Continue** if no boxes are checked.
+Starting in 1.0.12, if setup detects missing cores, choose **Check missing cores on Libretro**. Review the cores, systems and build dates. Use **A** to deselect anything you want to skip. Choose **Install missing cores** and confirm. These Linux x86-64 nightlies are test builds. If no download is available, you can still import your own files. Press **B** to stop. Finished installations stay in place.
+
+**Install emulators** follows **Additional system files**. Existing installations stay in place. To move on without installing anything, choose **Skip for now** or **Continue** if no boxes are checked.
 
 On a new setup, the wizard preselects **Xenia Edge** for Xbox 360 games and **shadPS4** for PlayStation 4 games when it finds them in your collection. **Xenia Canary** is optional. If you already chose Canary as your Xbox 360 default, the wizard respects that choice.
 
@@ -377,7 +379,7 @@ Change **View** with left or right on your controller. **My Systems** puts probl
 
 Select an item for details. Check the exact filename, including upper and lower case. Some systems accept alternatives. For example, 3DO with Opera needs one supported system BIOS. Xemu creates a missing EEPROM on first launch. A PS3 firmware package still needs installation. The page can also identify an existing RPCS3 installation that Embercade can import.
 
-Choose a suggested action, such as **BIOS Folder** or **Import RetroArch Cores**, to open the relevant setting after confirmation. **Open Emulator Settings** opens the selected emulator's configuration when available. Supply your own firmware and system files. The check never downloads them.
+Choose a suggested action, such as **BIOS Folder** or **Install or Import RetroArch Cores**, to open the relevant setting after confirmation. **Open Emulator Settings** opens the selected emulator's configuration when available. For a missing core, choose **Check missing cores on Libretro**. Embercade checks the installed file after downloading. The editor can also show systems without games. Supply your own firmware and system files. The check never downloads them.
 
 Use **Check This Item Again** after a fix, or **Check List Again** to repeat the scan. **Cancel Check** keeps the last completed results. Under **Run Check**, choose **When Opened** (default), **On Startup** or **Manually**. Startup notifications are optional. In manual mode use **Check Now** to begin.
 
@@ -393,7 +395,9 @@ From 1.0.5 onward, System Check also flags damaged frontend settings and conflic
 
 # Updating Embercade
 
-Open **Embercade Settings → Software Updates** to change your mode at any time. You can also set how often Embercade checks (manually, at every start, daily or weekly), whether it downloads automatically and when to install. **Notify me only** is the default.
+Open **Embercade Settings → Software Updates**. **Check all for updates** checks Embercade, configured managed emulators and managed RetroArch cores. Select a row to see its actions. Your existing automatic update preferences still apply. Core installation always needs confirmation.
+
+Select **Embercade** to change your mode at any time. You can also set how often Embercade checks (manually, at every start, daily or weekly), whether it downloads automatically and when to install. **Notify me only** is the default.
 
 Use **Check now** to look for a release and **View changes** to see its notes. You can skip a version or ask for a reminder. A managed AppImage supports pausing, resuming and cancelling downloads. Once an update is ready, you can install and restart Embercade, schedule it for the next normal exit or next start, or postpone it. Use **Quit Embercade** to complete a scheduled exit update. Downloads pause during games.
 
@@ -418,6 +422,10 @@ Open **Embercade Settings → Backups**. Use the D-pad to move, **A** to confirm
 - **Restore backup** lists the newest copies first with the date, contents, reason and size. Check the selection and confirm. Embercade verifies the archive, saves the current eligible files and replaces only matching files. Additional files stay in place. To go back, select the copy marked **Before restore**. Only restore trusted archives.
 - **Backup options** lets you keep 3, 5 (default) or 10 copies per type and reason, change the destination, or turn off automatic backups before emulator updates. The first Xbox 360 switch and the safety copy before restore remain protected.
 
+In **Backup options**, set **Automatic save backups** to **Disabled** (default), **Daily**, **Weekly** or **Before core updates**. Daily and weekly checks run when you quit Embercade normally and the interval has passed. A core batch needs only one check. A required backup failure stops the update. If a scheduled backup fails, open **Backups** to check the destination. Embercade retries on the next normal exit.
+
+Only changed save data needs extra storage. Each automatic backup references its own set of files in the shared data folder. **Copy the entire backup folder when moving automatic backups.** Manual ZIP backups still contain their own data.
+
 The default location is `~/.local/share/embercade/backups` with standard Linux paths. A custom destination uses an **Embercade Backups** subfolder. Choose a trusted drive with private file permissions and enough free space. ZIP files are unencrypted and use roughly the original file sizes. A different destination leaves old copies where they were. Select that drive again to see them. Reconnect a missing drive or change the location if a required backup blocks an update or a switch.
 
 ## Updating RetroArch cores
@@ -426,19 +434,15 @@ Open **Embercade Settings → Software Updates → RetroArch Core Updates**.
 The library briefly closes and returns when you leave this page. You can
 review your installed cores and restore a backup offline.
 
-1. Choose **Check for updates**. Embercade compares its own installed cores
-   with the Linux x86-64 nightlies from Libretro. Only a manual check makes
-   this request. A different build can be older or less stable.
-2. Select one core. Check the date and affected systems. One core can serve
-   several systems. Select **Download and install** to confirm. Press **B**
-   to go back. **LB/RB** moves through long lists.
-3. If a game regresses, select **Restore previous core** and confirm the
-   core to swap back. Embercade keeps one previous version per core. The
-   current version becomes the new backup.
+1. Choose **Check for updates** to compare managed cores with Libretro's Linux x86-64 nightlies. A different build can be older or less stable.
+2. With two or more eligible updates, choose **Update all** and confirm **Download and install**. Check the count before confirming. Imported cores can have unknown dates. The batch skips known older builds, held versions and builds you rolled back.
+3. Press **B** to stop. Finished updates stay installed. **Recheck pending updates** limits the next list to the unfinished cores. Confirm the new selection before downloading.
+4. To update one core, select it in the list. Review its build date, last installation time when known and affected systems. **LB/RB** moves through long lists. One core can serve several systems.
+5. Under **Installed cores**, select **Keep this version** to exclude a core from updates. Choose **Allow updates** to release it.
+6. If a game regresses, select **Restore previous core** and confirm. The current build becomes the backup. Embercade skips that build in future batches. You can still reinstall it individually.
 
-The update applies to managed copies you already imported. External cores
-stay under your own or your distribution's control. Keep a separate backup
-of saves before testing a new build. Save states may be version-specific.
+Existing files supplied by your distribution or managed outside Embercade stay in place.
+Consider a [save backup](#backups) before testing new builds. Save states may be version-specific.
 See [how downloads are checked](SOFTWARE_UPDATES.md#retroarch-core-updates).
 
 ## Choosing a MAME core
@@ -448,6 +452,10 @@ Emulator** and leave it on **Auto**. For a single game, hold the confirm
 button, open **Advanced Game Options → Emulator**, and choose the core.
 **System Default** clears the game override. Use left and right or open the
 list and confirm. These are the existing context menus.
+
+To try another installed RetroArch core, hold **A** on a game and select **Launch once with core**. Choose a core for this launch only. Your normal game and system choices apply again next time. The menu appears when an alternative is available. The trial skips automatic loading of save states and starts locally. Regular in-game saves still use the game's usual storage.
+
+Select **System Check** in that menu to see the proposed core, the reason for the choice, alternatives and the last installation date when known. With a single MAME choice, open the check directly from the game menu.
 
 For ordinary arcade ZIPs, Auto checks the short name and ROM checksums in
 the ZIP directory against the installed cores, starting with the default.
@@ -462,11 +470,11 @@ and launch it again. A different core may use a different save format.
 
 ## Updating emulators
 
-Open **Embercade Settings → Software Updates → Emulator Updates**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
+Open **Embercade Settings → Software Updates**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
 
 1. Choose **Xenia Edge**, **Xenia Canary** or **shadPS4**. If the emulator is missing, [install it through Change Setup](#8-install-emulators-optional). Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
-2. Select **Check now** or **Check all emulators**. Open **View changes** to see release notes. An unknown installed version needs manual review. Check the version and source before continuing.
-3. Choose **Download update**. You can pause, resume or cancel. **Download all updates** leaves skipped versions and installations needing review alone.
+2. Select **Check now** or use **Check all emulators** on the overview. Open **View changes** to see release notes. An unknown installed version needs manual review. Check the version and source before continuing.
+3. Choose **Download update**. You can pause, resume or cancel. **Download emulator updates** on the overview leaves skipped versions and installations needing review alone.
 4. Choose **Install and reopen library** or **Install on exit**. For the latter, select **Quit Embercade** when finished. No Steam restart is needed. A running game or open emulator settings can postpone a switch.
 5. If a new build causes problems, choose **Restore previous version**. Confirm to reopen your library with the previous program. This skips the returned build. A program backup cannot undo changes an emulator makes to its settings or saves. Use [Backups](#backups) to recover saved data separately. By default Embercade protects the affected system before it replaces a managed emulator.
 
@@ -530,23 +538,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.11. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.12. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.11-x86_64.AppImage
-./Embercade-1.0.11-x86_64.AppImage
+chmod +x Embercade-1.0.12-x86_64.AppImage
+./Embercade-1.0.12-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.11-x86_64.AppImage wizard
+./Embercade-1.0.12-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.11-x86_64.AppImage doctor
+./Embercade-1.0.12-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).
