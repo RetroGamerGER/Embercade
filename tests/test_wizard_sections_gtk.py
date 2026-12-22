@@ -73,6 +73,70 @@ class SectionGtkTests(unittest.TestCase):
             self.flush()
         self.assertFalse(self.wizard.busy)
 
+    def test_cores_editor_uses_controller_preview_confirmation_and_return(self):
+        from embercade.core_install import Offer, Result
+        from embercade.core_release import Build
+        offer = Offer("mame2003_plus", ("mame078plus",), ("MAME",), Build("2026-12-20", "12345678"))
+        with patch("embercade.core_install.preview", return_value=(offer,)) as preview, \
+                patch("embercade.core_install.install", return_value=Result((offer.id,), ())) as install:
+            wizard = self.open("cores")
+            wizard.section_entries["cores"].set_text("/chosen/folder")
+            preview.assert_not_called()
+            self.assertEqual(wizard._focused_control().get_label(), "Fehlende Cores bei Libretro suchen")
+            self.press("a")
+            self.assertEqual(wizard._focused_control().get_label(), "Fehlende Cores installieren  ·  1")
+            self.press("down")
+            self.press("a")
+            self.assertFalse(wizard.core_page.install_button.get_sensitive())
+            self.press("a")
+            other = Offer("fbneo", ("fbneo",), ("Neo Geo",), offer.build)
+            preview.return_value = (offer, other)
+            self.press("down")
+            self.press("a")
+            self.assertTrue(preview.call_args.kwargs["include_empty"])
+            self.assertTrue(wizard.core_page.toggles[offer].get_active())
+            self.assertFalse(wizard.core_page.toggles[other].get_active())
+            preview.return_value = (offer,)
+            self.press("b")
+            self.assertIsNone(wizard.core_page)
+            self.assertEqual(wizard.section_entries["cores"].get_text(), "/chosen/folder")
+            self.press("a")
+            wizard._question = Mock(return_value=False)
+            self.press("a")
+            install.assert_not_called()
+            wizard._question.return_value = True
+            self.press("a")
+            self.assertEqual(install.call_args.args, (self.config, (offer,)))
+            self.assertTrue(wizard.section_saved)
+            self.assertEqual(self.config.read_text(), self.original)
+
+    def test_first_run_missing_cores_can_be_reviewed_without_losing_emulator_choices(self):
+        from embercade.core_install import Offer
+        from embercade.core_release import Build
+        wizard = self.open(None)
+        wizard.language = "en"
+        wizard.last_report = {"active_systems": ["xbox360", "mame"], "requirements": [],
+                              "cores": [{"label": "mame078plus", "available": False}]}
+        offers = tuple(Offer(f"test{i}", (f"test{i}",), ("MAME",), Build("2026-12-20", "12345678"))
+                       for i in range(67))
+        with patch("embercade.core_install.preview", return_value=offers) as preview, \
+                patch("embercade.core_install.install") as install:
+            wizard._go("emulators")
+            preview.assert_not_called()
+            self.assertEqual(wizard._focused_control().get_label(), "Check missing cores on Libretro")
+            self.press("down")
+            self.press("a")
+            self.assertFalse(wizard.emulator_page.checked["xenia"])
+            self.press("up")
+            self.press("a")
+            self.assertEqual(wizard._focused_control().get_label(), "Install missing cores  ·  67")
+            self.assertLessEqual(wizard.window.get_preferred_height()[0], 720)
+            self.assertLessEqual(wizard.window.get_preferred_width()[0], 1280)
+            self.press("b")
+            self.assertIsNone(wizard.core_page)
+            self.assertFalse(wizard.emulator_page.checked["xenia"])
+            install.assert_not_called()
+
     def test_initial_language_and_download_choices_are_reachable_with_the_dpad(self):
         wizard = self.open(None)
         self.press("a")
@@ -277,12 +341,46 @@ class SectionGtkTests(unittest.TestCase):
         self.assertEqual(page.view, "options")
         self.assertFalse(page.auto.get_active())
         self.assertEqual(page.count.get_active_id(), "10")
+        self.press("down")
+        self.assertIs(wizard._focused_control(), page.schedule)
+        self.assertEqual(page.schedule.get_active_id(), "off")
+        for label in ("Täglich", "Wöchentlich", "Vor Core-Updates"):
+            self.press("a")
+            self.assertIn(label, page.schedule.get_active_text())
+        self.assertLessEqual(wizard.window.get_preferred_height()[0], 720)
+        self.assertLessEqual(wizard.window.get_preferred_width()[0], 1280)
         page.folder.set_text(str(self.root))
         for action in ("down", "down", "down", "a"):
             self.press(action)
         self.assertEqual(page.view, "home")
-        self.assertEqual(backups.preferences(page.paths), backups.Preferences(self.root, False, 10))
+        self.assertEqual(backups.preferences(page.paths), backups.Preferences(self.root, False, 10, "core"))
         self.assertEqual(self.config.read_text(), self.original)
+
+    def test_backup_controller_scheduled_restore_in_english(self):
+        from embercade import backups
+        self.config.write_text(self.original.replace('"de"', '"en"'))
+        wizard = self.open("backups")
+        page = wizard.backup_page
+        for action in ("down", "down", "a", "down", "down", "a"):
+            self.press(action)
+        self.assertEqual(page.schedule.get_active_text(), "Automatic save backups · Daily")
+        self.press("b")
+        self.assertEqual(backups.preferences(page.paths).schedule, "off")
+        for action in ("a", "down", "down", "a", "down", "down", "down", "a"):
+            self.press(action)
+        self.assertEqual(backups.preferences(page.paths).schedule, "daily")
+        save = page.paths.saves / "test.sav"
+        save.parent.mkdir(parents=True)
+        save.write_bytes(b"earlier")
+        self.assertIsNotNone(backups.on_library_exit(page.paths))
+        save.write_bytes(b"later")
+        self.press("up")
+        self.press("a")
+        self.assertIn("Saved games  ·  Scheduled", wizard._focused_control().get_label())
+        with patch.object(wizard, "_question", return_value=True):
+            self.press("a")
+        self.assertEqual(save.read_bytes(), b"earlier")
+        self.assertEqual(backups.snapshots(page.paths)[0].reason, "safety")
 
     def test_back_from_every_page_preserves_the_original_profile_in_both_languages(self):
         for language in ("de", "en"):

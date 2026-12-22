@@ -57,7 +57,8 @@ class InstallerLanguageTests(unittest.TestCase):
                 self.assertTrue(german)
                 self.assertEqual(fields(english), fields(german))
         source = Path(__file__).resolve().parents[1] / "src/embercade/first_run_ui.py"
-        tree = ast.parse(source.read_text() + "\n" + source.with_name("emulator_setup_ui.py").read_text())
+        tree = ast.parse(source.read_text() + "\n" + source.with_name("emulator_setup_ui.py").read_text()
+                         + "\n" + source.with_name("core_setup_ui.py").read_text())
         visible = {"_label", "_button", "_field", "_message", "_question", "_t"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in visible:

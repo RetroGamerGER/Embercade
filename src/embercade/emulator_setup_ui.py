@@ -277,7 +277,7 @@ class Transfer:
             self.label.set_text(text)
         return True
 
-    def run(self, action, callback, cleanup=None):
+    def run(self, action, callback, cleanup=None, *, report_cancel=False):
         ui = self.ui
         ui.message_dialog = self.dialog
         self.dialog.show_all()
@@ -295,7 +295,8 @@ class Transfer:
             ui.message_dialog = None
             self.dialog.destroy()
             value, error = result
-            if not self.cancelled.is_set() and error is None:
+            # A core batch may already have activated some of its files.
+            if (report_cancel or not self.cancelled.is_set()) and error is None:
                 callback(value)
                 return
             if cleanup:

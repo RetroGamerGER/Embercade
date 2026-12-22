@@ -160,6 +160,7 @@ def _gtk():
 class Wizard:
     section: str | None = None
     section_saved = False
+    core_page = None
     _controller_activation = False
 
     def __init__(self, config_path: Path, GLib, Gtk, *, section: str | None = None) -> None:
@@ -486,6 +487,9 @@ class Wizard:
         self._render()
 
     def _back(self) -> None:
+        if self.core_page is not None:
+            self.core_page.back()
+            return
         if self.section:
             if self.section == "backups" and self.backup_page.back():
                 return
@@ -551,10 +555,14 @@ class Wizard:
             label.get_style_context().add_class("step")
             if index == current: label.get_style_context().add_class("active")
             self.steps_box.pack_start(label, False, False, 0)
+        if self.core_page is not None:
+            pages[self.page] = "RetroArch cores"
         title = pages[self.page] if self.section else "Setup"
         self.window.set_title(f"{FRONTEND_PRODUCT_LABEL} – {self._t(title)}")
         self._header(pages[self.page])
-        if self.page == "backups":
+        if self.core_page is not None:
+            self.core_page.render()
+        elif self.page == "backups":
             from embercade.backups_ui import BackupPage
             if not hasattr(self, "backup_page"):
                 self.backup_page = BackupPage(self)
@@ -608,6 +616,9 @@ class Wizard:
             self._button('Back', self._back)
         elif self.page == "emulators":
             from embercade.emulator_setup_ui import EmulatorPage
+            if any(not entry["available"] for entry in (self.last_report or {}).get("cores", ())):
+                from embercade.core_setup_ui import CorePage
+                self._button("Check missing cores on Libretro", CorePage(self).start)
             if self.emulator_page is None:
                 self.emulator_page = EmulatorPage(self)
             self.emulator_page.render()
@@ -743,7 +754,7 @@ class Wizard:
                 self._button('Start Embercade', self._launch)
             self._button('Finish', self.window.destroy)
             self._button('Change settings', lambda: self._go("paths"))
-        if not self.section and self.page != "language":
+        if not self.section and self.page != "language" and self.core_page is None:
             self._button("Language", self._language_settings)
         if not self.section:
             self.controls_hint.set_text(self._t('Controller: ↑/↓ select  ·  A confirm  ·  B back  ·  X use folder'))
@@ -781,6 +792,8 @@ class Wizard:
                      "canary": "Xenia Canary AppImage",
                      "shadps4": "shadPS4 AppImage", "psp": "PPSSPP assets folder", "xemu": "Xbox system files"}[self.page]
             if self.page == "cores":
+                from embercade.core_setup_ui import CorePage
+                self._button("Check missing cores on Libretro", CorePage(self).start)
                 self._label(self._t("RetroArch cores already imported: {count}", count=self.state.managed_cores), muted=True)
                 self._label("Select the folder containing your trusted *_libretro.so files. Existing cores are kept.")
             elif self.page in PROVIDERS:

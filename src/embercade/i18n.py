@@ -1175,6 +1175,17 @@ GERMAN.update({
     "Emulator settings": "Emulator-Einstellungen",
     "Saved games": "Spielstände",
     "Manual backup": "Manuelle Sicherung",
+    "Scheduled": "Zeitgesteuert",
+    "Before core updates": "Vor Core-Updates",
+    "Daily": "Täglich",
+    "Weekly": "Wöchentlich",
+    "Automatic save backups · {schedule}": "Spielstände automatisch sichern · {schedule}",
+    "Daily and weekly backups run on normal exit when due. Only changed saves are copied.":
+        "Tägliche und wöchentliche Sicherungen erfolgen beim regulären Beenden. Nur geänderte Spielstände werden kopiert.",
+    "Scheduled backup failed. Check the drive and free space. Embercade will retry on exit.":
+        "Geplante Sicherung fehlgeschlagen. Prüfe Laufwerk und freien Speicher. Beim Beenden versucht es Embercade erneut.",
+    "Use a trusted folder outside your game and BIOS folders. Backups are unencrypted. To move automatic backups, copy the entire folder.":
+        "Wähle einen vertrauenswürdigen Ordner außerhalb deiner Spiele- und BIOS-Ordner. Sicherungen sind unverschlüsselt. Kopiere beim Umzug automatischer Sicherungen den gesamten Ordner.",
     "Before switching": "Vor dem Wechsel",
     "Before update": "Vor dem Update",
     "Before restore": "Vor der Wiederherstellung",
@@ -1200,8 +1211,6 @@ GERMAN.update({
     "Storage location": "Speicherort",
     "Default Embercade folder": "Standardordner von Embercade",
     "Use default folder": "Standardordner verwenden",
-    "Choose a trusted folder outside your game and BIOS folders. Backups are private ZIP files without encryption. Changing the location leaves existing copies where they are.":
-        "Wähle einen vertrauenswürdigen Ordner außerhalb deiner Spiele- und BIOS-Ordner. Die privaten ZIP-Dateien sind unverschlüsselt. Vorhandene Sicherungen bleiben beim Wechsel am bisherigen Ort.",
     "Nothing to back up": "Nichts zu sichern",
     "This selection contains no eligible files yet.": "Für diese Auswahl gibt es noch keine Dateien.",
     "Backup verified": "Sicherung erstellt und geprüft",
@@ -1235,6 +1244,20 @@ GERMAN.update({
     "Use own file": "Eigene Datei wählen",
     "Edge and Canary share your Xbox 360 profiles and saves.": "Edge und Canary nutzen dieselben Xbox 360-Profile und Spielstände.",
     "Install selected emulators": "Ausgewählte Emulatoren installieren",
+    "Check missing cores on Libretro": "Fehlende Cores bei Libretro suchen",
+    "Checking Libretro cores…": "Libretro-Cores werden geprüft…",
+    "No missing cores suitable for download were found. Existing files and overrides are kept.":
+        "Keine fehlenden Cores für den Download gefunden. Vorhandene Dateien und eigene Einstellungen bleiben erhalten.",
+    "Libretro Nightlies are test builds. Select the missing cores to install. Existing files are kept.":
+        "Libretro-Nightlys sind Testversionen. Wähle die fehlenden Cores aus. Vorhandene Dateien bleiben erhalten.",
+    "Install missing cores": "Fehlende Cores installieren",
+    "Include systems without games": "Systeme ohne Spiele einbeziehen",
+    "No download available": "Kein Download verfügbar",
+    "Download and install the selected Libretro test builds? ({count})":
+        "Ausgewählte Libretro-Testversionen herunterladen und installieren? ({count})",
+    "Installing and checking cores…": "Cores werden installiert und geprüft…",
+    "More unsuccessful downloads · {count}": "Weitere fehlgeschlagene Downloads · {count}",
+    "Installed and checked · {count}": "Installiert und geprüft · {count}",
     "Checking GitHub versions…": "Versionen auf GitHub abrufen…",
     "Total from GitHub · {size}": "Download von GitHub insgesamt · {size}",
     "Only install files you trust. Your originals are kept.": "Installiere nur Dateien, denen du vertraust. Deine Originaldateien bleiben erhalten.",
