@@ -285,6 +285,8 @@ class SetupHandoffTests(unittest.TestCase):
             cfg.write_text(f'[paths]\nroms="{root}/roms"\nbios="{root}/bios"\n')
             visits = []
 
+            direct = ("desktop", "language", "emulator-downloads", "core-downloads")
+
             def frontend(layout, paths, config, *, config_path, frontend_arguments, open_setup):
                 self.assertEqual(config_path, cfg)
                 self.assertEqual(frontend_arguments, ("--windowed",))
@@ -295,6 +297,8 @@ class SetupHandoffTests(unittest.TestCase):
                     return open_setup("controller")
                 if len(visits) == 3:
                     return open_setup("core-updates")
+                if len(visits) <= 3 + len(direct):
+                    return open_setup(direct[len(visits) - 4])
                 return 0
 
             def editor(args, **kw):
@@ -307,14 +311,14 @@ class SetupHandoffTests(unittest.TestCase):
                 if args[-1] == "bios":
                     cfg.write_text(cfg.read_text().replace('/bios"', '/bios2"'))
                     return subprocess.CompletedProcess(args, 0)
-                self.assertEqual(args[-1], "controller")
+                self.assertEqual(args[-1], "controller" if len(visits) == 2 else direct[len(visits) - 4])
                 return subprocess.CompletedProcess(args, 3)
 
             with patch("embercade.cli.run_production", side_effect=frontend), \
                     patch("embercade.cli.ProductionLayout.from_environment"), \
                     patch("embercade.cli.subprocess.run", side_effect=editor):
                 self.assertEqual(main(["--config", str(cfg), "start", "--windowed"]), 0)
-            self.assertEqual(visits, ["bios", "bios2", "bios2", "bios2"])
+            self.assertEqual(visits, ["bios"] + ["bios2"] * (3 + len(direct)))
 
     def test_disconnected_library_only_requests_folders_and_back_leaves_settings_untouched(self):
         with TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home, "DISPLAY": ":1"}, clear=True):

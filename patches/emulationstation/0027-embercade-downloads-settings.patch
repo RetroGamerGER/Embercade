@@ -1,0 +1,214 @@
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -214,6 +214,4 @@
+ 		Embercade::InterfaceLanguage, true, nullptr);
+ 	s->addEntry(_("OPEN EMULATOR SETTINGS"), true, [window] { openEmbercadeEmulators(window); });
+-	if (EmbercadeUpdates::enabled())
+-		s->addEntry(_("SOFTWARE UPDATES"), true, [window] { window->pushGui(new GuiEmbercadeUpdates(window)); });
+ 	s->addEntry(pgettext("embercade-check", "SYSTEM CHECK"), true, [window] { EmbercadeChecks::open(window); });
+ 	s->addEntry(pgettext("embercade-check", "BACKUPS"), true, [window] { EmbercadeChecks::openBackups(window); });
+@@ -301,5 +299,6 @@
+ 		addEntry(_("SCRAPER").c_str(), true, [this] { openScraperSettings(); }, "iconScraper");		
+ 
+-		if (ApiSystem::getInstance()->isScriptingSupported(ApiSystem::BATOCERASTORE) || ApiSystem::getInstance()->isScriptingSupported(ApiSystem::THEMESDOWNLOADER) ||
++		if (embercadePolicyEnabled("EMBERCADE_DESKTOP_POLICY") ||
++			ApiSystem::getInstance()->isScriptingSupported(ApiSystem::BATOCERASTORE) || ApiSystem::getInstance()->isScriptingSupported(ApiSystem::THEMESDOWNLOADER) ||
+ 			(ApiSystem::getInstance()->isScriptingSupported(ApiSystem::THEBEZELPROJECT) && ApiSystem::getInstance()->isScriptingSupported(ApiSystem::DECORATIONS)) ||
+ 			ApiSystem::getInstance()->isScriptingSupported(ApiSystem::UPGRADE))
+@@ -1271,10 +1270,6 @@
+ }
+ 
+-void GuiMenu::openUpdatesSettings(bool selectTorrentService)
+-{
+-	GuiSettings *updateGui = new GuiSettings(mWindow, _("UPDATES & DOWNLOADS").c_str());
+-
+-	updateGui->addGroup(_("DOWNLOADS"));
+-
++void GuiMenu::addDownloadEntries(GuiSettings* updateGui)
++{
+ 	if (ApiSystem::getInstance()->isScriptingSupported(ApiSystem::BATOCERASTORE))
+ 	{
+@@ -1311,4 +1306,20 @@
+ 		});
+ 	}
++}
++
++void GuiMenu::openUpdatesSettings(bool selectTorrentService)
++{
++	if (embercadePolicyEnabled("EMBERCADE_DESKTOP_POLICY"))
++	{
++		if (UIModeController::getInstance()->isUIModeFull())
++			mWindow->pushGui(new GuiEmbercadeUpdates(mWindow, "", [this](GuiSettings* menu) {
++				addDownloadEntries(menu);
++			}));
++		return;
++	}
++
++	auto updateGui = new GuiSettings(mWindow, _("UPDATES & DOWNLOADS"));
++	updateGui->addGroup(_("DOWNLOADS"));
++	addDownloadEntries(updateGui);
+ 
+ 	if (ApiSystem::getInstance()->isScriptingSupported(ApiSystem::UPGRADE))
+--- a/es-app/src/guis/GuiMenu.h
++++ b/es-app/src/guis/GuiMenu.h
+@@ -51,4 +51,5 @@
+         void openSoundSettings();
+         void openUISettings();
++        void addDownloadEntries(GuiSettings* updateGui);
+         void openUpdatesSettings(bool selectTorrentService = false);
+         
+--- a/es-app/src/guis/GuiEmbercadeUpdates.h
++++ b/es-app/src/guis/GuiEmbercadeUpdates.h
+@@ -1,4 +1,5 @@
+ #pragma once
+ 
++#include <functional>
+ #include "EmbercadeUpdates.h"
+ #include "guis/GuiEmbercadeSystemCheck.h"
+@@ -13,4 +14,5 @@
+ 	using Options = std::vector<std::pair<std::string, std::string>>;
+ 	const std::string page;
++	const std::function<void(GuiSettings*)> addDownloads;
+ 	unsigned int seen = 0;
+ 	EmbercadeUpdates::Status snapshot;
+@@ -120,4 +122,9 @@
+ 	void overview(EmbercadeUpdates::Status data)
+ 	{
++		if (data["state"] == "unsupported" && !data["available"].empty())
++			data["state"] = "available";
++		mMenu.addWithDescription("Embercade  " + data["version"], statusText(data), makeArrow(mWindow), [window = mWindow] {
++			window->pushGui(new GuiEmbercadeUpdates(window, "app"));
++		}, "", false, true, "app");
+ 		auto core = EmbercadeUpdates::emulator(data, "core");
+ 		std::string info = statusText(core);
+@@ -129,9 +136,4 @@
+ 			EmbercadeChecks::openCoreUpdates(window);
+ 		}, "", false, true, "cores");
+-		if (data["state"] == "unsupported" && !data["available"].empty())
+-			data["state"] = "available";
+-		mMenu.addWithDescription("Embercade  " + data["version"], statusText(data), makeArrow(mWindow), [window = mWindow] {
+-			window->pushGui(new GuiEmbercadeUpdates(window, "app"));
+-		}, "", false, true, "app");
+ 		bool check = false, fetch = false;
+ 		for (const std::string id : { "edge", "canary", "ps" })
+@@ -260,4 +262,20 @@
+ 	void populate(EmbercadeUpdates::Status data)
+ 	{
++		populateUpdates(data);
++		if (!page.empty()) return;
++
++		addGroup(_("DOWNLOADS"));
++		mMenu.addEntry(tr("DOWNLOAD EMULATOR APPIMAGES"), true, [window = mWindow] {
++			EmbercadeChecks::openEmulatorDownloads(window);
++		}, "", false, false, "emulator-downloads");
++		mMenu.addEntry(tr("DOWNLOAD RETROARCH CORES"), true, [window = mWindow] {
++			EmbercadeChecks::openCoreDownloads(window);
++		}, "", false, false, "core-downloads");
++		if (addDownloads) addDownloads(this);
++	}
++
++	void populateUpdates(EmbercadeUpdates::Status& data)
++	{
++		if (page.empty()) addGroup(_("SOFTWARE UPDATES"));
+ 		if (page.empty() && data.empty())
+ 			addEntry(tr("RETROARCH CORE UPDATES"), true, [window = mWindow] {
+@@ -364,9 +382,15 @@
+ 	}
+ 
+-	explicit GuiEmbercadeUpdates(Window* window, const std::string& id = {}) :
+-		GuiSettings(window, id.empty() ? _("SOFTWARE UPDATES") :
+-			id == "app" ? std::string("Embercade") : nameOf(id)), page(id)
++	explicit GuiEmbercadeUpdates(Window* window, const std::string& id = {},
++		std::function<void(GuiSettings*)> downloads = {}) :
++		GuiSettings(window, id.empty() ? _("UPDATES & DOWNLOADS") :
++			id == "app" ? std::string("Embercade") : nameOf(id)), page(id), addDownloads(downloads)
+ 	{
+ 		auto& monitor = EmbercadeUpdates::monitor();
++		if (!EmbercadeUpdates::enabled())
++		{
++			populate({});
++			return;
++		}
+ 		monitor.viewing = true;
+ 		monitor.refresh = true;
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -167,4 +167,6 @@
+ 	{ "software", "INSTALL MISSING SOFTWARE", false },
+ 	{ "programs", "EMULATOR PROGRAMS", false },
++	{ "desktop", "DESKTOP AND STEAM", false },
++	{ "language", "SETUP LANGUAGE", false },
+ 	{ "xenia", "XENIA EDGE (XBOX 360)", false },
+ 	{ "canary", "XENIA CANARY (XBOX 360)", false },
+@@ -490,4 +492,16 @@
+ 	else if (id == "edge") requestSetup(window, "xenia");
+ 	else if (id == "ps") requestSetup(window, "shadps4");
++}
++
++void openEmulatorDownloads(Window* window)
++{
++	if (UIModeController::getInstance()->isUIModeFull())
++		requestSetup(window, "emulator-downloads");
++}
++
++void openCoreDownloads(Window* window)
++{
++	if (UIModeController::getInstance()->isUIModeFull())
++		requestSetup(window, "core-downloads");
+ }
+ 
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -11,4 +11,6 @@
+ 	void chooseEmulatorFile(Window* window, const std::string& id);
+ 	void openBackups(Window* window);
++	void openEmulatorDownloads(Window* window);
++	void openCoreDownloads(Window* window);
+ 	void openCoreUpdates(Window* window);
+ 	void openXboxChoice(Window* window, const std::string& rom = {});
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4703,4 +4703,20 @@
+ 
+ msgctxt "embercade-emulators"
++msgid "DOWNLOAD EMULATOR APPIMAGES"
++msgstr "EMULATOR-APPIMAGES HERUNTERLADEN"
++
++msgctxt "embercade-emulators"
++msgid "DOWNLOAD RETROARCH CORES"
++msgstr "RETROARCH-CORES HERUNTERLADEN"
++
++msgctxt "embercade-check"
++msgid "DESKTOP AND STEAM"
++msgstr "DESKTOP UND STEAM"
++
++msgctxt "embercade-check"
++msgid "SETUP LANGUAGE"
++msgstr "SPRACHE DER EINRICHTUNG"
++
++msgctxt "embercade-emulators"
+ msgid "RETROARCH CORE UPDATES"
+ msgstr "RETROARCH-CORE-UPDATES"
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4669,4 +4669,20 @@
+ 
+ msgctxt "embercade-emulators"
++msgid "DOWNLOAD EMULATOR APPIMAGES"
++msgstr "DOWNLOAD EMULATOR APPIMAGES"
++
++msgctxt "embercade-emulators"
++msgid "DOWNLOAD RETROARCH CORES"
++msgstr "DOWNLOAD RETROARCH CORES"
++
++msgctxt "embercade-check"
++msgid "DESKTOP AND STEAM"
++msgstr "DESKTOP AND STEAM"
++
++msgctxt "embercade-check"
++msgid "SETUP LANGUAGE"
++msgstr "SETUP LANGUAGE"
++
++msgctxt "embercade-emulators"
+ msgid "RETROARCH CORE UPDATES"
+ msgstr "RETROARCH CORE UPDATES"

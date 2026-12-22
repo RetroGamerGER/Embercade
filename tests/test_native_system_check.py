@@ -120,6 +120,8 @@ int main(int argc, char** argv)
         sections = additions.read_text().split("diff --git ")
         text = source.read_text() + "\n".join(section for section in sections
                                             if not section.startswith("a/es-app/src/guis/GuiEmbercadeUpdates.h"))
+        direct, = PATCHES.glob("0027-*.patch")
+        text += direct.read_text().split("--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp")[1]
         destinations = re.findall(r'^\+\s*\{ "(\w+)", "([^"]+)", (?:false|true) \},?$', text, re.M)
         self.assertCountEqual([row[0] for row in destinations], WIZARD_SECTIONS)
         labels = {row[1] for row in destinations}
@@ -128,6 +130,23 @@ int main(int argc, char** argv)
         catalog = previous.read_text() + text
         for label in labels:
             self.assertEqual(catalog.count(f'+msgid "{label}"'), 2, label)
+
+    def test_updates_and_downloads_share_the_main_menu_and_keep_existing_downloads(self):
+        from embercade.first_run import DOWNLOAD_SECTIONS
+        direct, = PATCHES.glob("0027-*.patch")
+        diff = direct.read_text()
+        added = "\n".join(line[1:] for line in diff.splitlines() if line.startswith("+"))
+        self.assertIn('-\t\ts->addEntry(_("SOFTWARE UPDATES")', diff)
+        self.assertIn('id.empty() ? _("UPDATES & DOWNLOADS")', added)
+        self.assertIn("addDownloadEntries(menu);", added)
+        self.assertIn("if (addDownloads) addDownloads(this);", added)
+        self.assertIn("if (!page.empty()) return;", added)
+        self.assertIn("if (!EmbercadeUpdates::enabled())", added)
+        self.assertEqual(added.count("isUIModeFull()"), 3)
+        self.assertCountEqual(re.findall(r'requestSetup\(window, "([a-z-]+)"\)', added), DOWNLOAD_SECTIONS)
+        for label in ("DOWNLOAD EMULATOR APPIMAGES", "DOWNLOAD RETROARCH CORES"):
+            self.assertIn(f'tr("{label}")', added)
+            self.assertEqual(added.count(f'msgid "{label}"'), 2)
 
     def test_xbox_choice_is_limited_to_system_and_game_context_menus(self):
         patch, = PATCHES.glob("0023-*.patch")

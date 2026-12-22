@@ -1,4 +1,4 @@
-"""Controller-first emulator setup, shared by first run and the three individual editors."""
+"""Controller-first emulator setup shared by first run, downloads and individual editors."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -39,9 +39,12 @@ class EmulatorPage:
             self.checked.clear()
             self.collection = ui.roms
         if available:
-            ui._label("Select a GitHub download or use your own file. You can also install later in Change Setup.")
+            if ui.section:
+                ui._label("Select GitHub downloads or use your own files. Review versions and sizes before installing.")
+            else:
+                ui._label("Select a GitHub download or use your own file. You can also install later in Updates & Downloads.")
         else:
-            ui._label("Existing programs are kept. Manage them in Change Setup or Emulator Updates.")
+            ui._label("Existing programs are kept. Manage them in Change Setup or Updates & Downloads.")
         self.toggles = {}
         for section, name in setup.NAMES.items():
             system = "PlayStation 4" if section == "shadps4" else "Xbox 360"
@@ -52,7 +55,9 @@ class EmulatorPage:
                 status = "Already installed" if report.get(section) in setup.READY else "Check in Change Setup"
                 ui._label(f"{title}  ·  {ui._t(status)}", muted=True)
                 continue
-            self.checked.setdefault(section, section in suggested)
+            # The direct editor first opens while the local collection check is pending.
+            if not ui.section or ui.last_report is not None:
+                self.checked.setdefault(section, section in suggested)
             row = ui.Gtk.Box(orientation=ui.Gtk.Orientation.HORIZONTAL, spacing=12)
             toggle = ui.Gtk.CheckButton()
             toggle.get_style_context().add_class("emulator")
@@ -61,7 +66,7 @@ class EmulatorPage:
             label.set_line_wrap(True)
             label.set_max_width_chars(55)
             toggle.add(label)
-            toggle.set_active(self.checked[section])
+            toggle.set_active(self.checked.get(section, False))
             toggle.connect("toggled", self._changed, section)
             self.toggles[section] = toggle
             row.pack_start(toggle, True, True, 0)
@@ -81,8 +86,8 @@ class EmulatorPage:
         ui._label("Edge and Canary share your Xbox 360 profiles and saves.", muted=True)
         if available:
             self.install_button = ui._button("Install selected emulators", self._install_selected)
-        self.proceed_button = ui._button("Continue", self.proceed)
-        ui._button("Back", ui._back)
+        self.proceed_button = None if ui.section else ui._button("Continue", self.proceed)
+        self.back_button = ui._button("Back", ui._back)
         self._refresh()
 
     def _refresh(self):
@@ -93,9 +98,11 @@ class EmulatorPage:
             (style.add_class if selected else style.remove_class)("primary")
             controls = self.ui.focusables
             if selected and self.install_button not in controls:
-                controls.insert(controls.index(self.proceed_button), self.install_button)
+                controls.insert(controls.index(self.proceed_button or self.back_button), self.install_button)
             elif not selected and self.install_button in controls:
                 controls.remove(self.install_button)
+        if self.proceed_button is None:
+            return
         self.proceed_button.set_label(self.ui._t("Skip for now" if selected else "Continue"))
         style = self.proceed_button.get_style_context()
         (style.remove_class if selected else style.add_class)("primary")
@@ -125,7 +132,7 @@ class EmulatorPage:
         self.ui._go("host")
 
     def _install_selected(self):
-        self.start([setup.Selection(k, self.local.get(k)) for k in self.toggles if self.checked[k]])
+        self.start([setup.Selection(k, self.local.get(k)) for k in self.toggles if self.checked.get(k)])
 
     def start(self, selected):
         if not selected or self.ui.busy:
@@ -218,6 +225,15 @@ class EmulatorPage:
         if ui.section:
             if not failed:
                 ui._section_done()
+            elif ui.section == "emulator-downloads":
+                # Each install commits separately. Refresh the snapshot and only
+                # offer still-missing programs for retry after a partial success.
+                for section, error in results.items():
+                    if error is None:
+                        ui.section_saved = True
+                        if ui.last_report is not None:
+                            ui.last_report[section] = "MANAGED"
+                ui._render()
             return
         # Do not keep an old download action live if the subsequent host probe fails.
         try:

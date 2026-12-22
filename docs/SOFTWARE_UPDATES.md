@@ -1,17 +1,22 @@
 # Embercade software updates
 
-The 1.0.3 release adds a setup step and **Embercade Settings → Software Updates**.
+Choose **Updates & Downloads → Embercade** from the main menu.
 The menu shows the installed package version, last check, available version,
 download size and release notes. The product label remains EMBERCADE 1.0.
 
-In 1.0.12, **Software Updates** opens an overview. Select **Embercade** for
+In 1.0.12, **Updates & Downloads** opens an overview. Select **Embercade** for
 the application policy or choose a specific emulator. **Check all for updates**
 requests all eligible checks together. Core results belong to the library
 session. Opening the overview alone never requests a Libretro comparison.
 
+To install a missing emulator or core, choose **Download Emulator AppImages**
+or **Download RetroArch Cores** below the update actions. Downloading requires
+confirmation. On 1.0.11, use **Embercade Settings → Software Updates** to
+install 1.0.12.
+
 ## RetroArch core updates
 
-Starting with 1.0.11, **Software Updates → RetroArch Core Updates** has a
+**Updates & Downloads → RetroArch Core Updates** has a
 separate, manual workflow for installed cores used by the Embercade catalog.
 The local scan identifies the selected file for each core, including aliases.
 It excludes external folders, overrides, links and unrelated binaries.
@@ -149,7 +154,7 @@ Starting with 1.0.5, open the new, verified official AppImage with the
    directory change. The AppID, title, controller settings, artwork, favorites
    and play time stay with the entry. No new Steam entry is created.
 3. Use the menu or the updated shortcut to start Embercade. Choose your
-   preferred schedule under **Embercade Settings → Software Updates**.
+   preferred schedule under **Updates & Downloads → Embercade**.
    The one-time setup option disappears once the switch is complete.
 
 The wizard checks the classic or earlier desktop installation receipt and
@@ -219,7 +224,7 @@ path. Otherwise the earlier manifest stays with the backup.
 
 The classic launcher and existing Steam entries remain in place. Direct
 AppImage launches continue to require manual upgrades. Verify the installed
-package version using **Software Updates** or run the displayed path with
+package version using **Updates & Downloads** or run the displayed path with
 `--version`. A warning about another Steam target means the shortcut needs
 separate review. To change it, exit Steam and select Steam integration in the
 full wizard.

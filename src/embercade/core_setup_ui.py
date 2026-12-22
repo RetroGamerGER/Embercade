@@ -20,7 +20,7 @@ class CorePage:
         ui = self.ui
         if ui.busy:
             return
-        if ui.section and ui.core_page is None:
+        if ui.section == "cores" and ui.core_page is None:
             self.entry = ui.section_entries["cores"].get_text()
 
         def request(task):
@@ -44,7 +44,7 @@ class CorePage:
         ui = self.ui
         ui.core_page = None
         ui._render()
-        if ui.section:
+        if ui.section == "cores":
             ui.section_entries["cores"].set_text(self.entry)
 
     def render(self):
@@ -135,6 +135,9 @@ class CorePage:
             ui._section_done()
             return
         if result.installed:
+            if ui.section:
+                # A cancelled or failed batch can still have committed some cores.
+                ui.section_saved = True
             try:
                 ui.state = read_state(self.path)
             except FirstRunError:

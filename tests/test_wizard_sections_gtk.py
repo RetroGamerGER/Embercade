@@ -1,6 +1,7 @@
 """Opt-in controller navigation on a private GTK display with disposable files."""
 
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +10,7 @@ import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
-from embercade.first_run import WIZARD_SECTIONS
+from embercade.first_run import SETTINGS_SECTIONS
 from embercade.first_run_ui import Wizard, _gtk
 
 
@@ -72,6 +73,143 @@ class SectionGtkTests(unittest.TestCase):
             time.sleep(.01)
             self.flush()
         self.assertFalse(self.wizard.busy)
+
+    def test_direct_core_download_from_empty_profile_offline_then_success(self):
+        from embercade import core_release
+        from embercade.cores import LibretroCoreResolver
+        from embercade.paths import EmbercadePaths
+        from tests.test_core_install import system
+        from tests.test_core_updates import DATE, NAME, NEW, archive, crc
+
+        project = self.root / "project"
+        catalog = project / "resources/emulationstation/es_systems.cfg"
+        catalog.parent.mkdir(parents=True)
+        catalog.write_text("<systemList>" + system("mame", "mame078plus") + "</systemList>")
+        os.environ.update(EMBERCADE_PROJECT_ROOT=str(project),
+                          EMBERCADE_RETROARCH_SYSTEM_CONFIG=str(self.root / "unused.cfg"))
+        original = LibretroCoreResolver.from_host
+        self.enterContext(patch.object(LibretroCoreResolver, "from_host", side_effect=lambda config, env:
+                                      original(config, env, fallback_core_directories=(self.root / "empty",))))
+        target = EmbercadePaths.from_environment().data / "cores" / NAME
+        offline = True
+
+        def transfer(name, stream, *_args, **_kwargs):
+            if offline:
+                raise core_release.CoreUpdateError("network")
+            stream.write(f"{DATE} {crc(NEW)} {NAME}.zip\n".encode() if name == ".index-extended" else archive())
+
+        with patch.object(core_release, "_transfer", side_effect=transfer) as network, \
+                patch.object(core_release, "inspect"):
+            wizard = self.open("core-downloads")
+            self.assertFalse(target.parent.exists())
+            self.assertFalse(wizard.steps_box.get_visible())
+            self.assertNotIn("cores", vars(wizard).get("section_entries", {}))
+            self.press("a")  # Empty library: no remote lookup until other systems are included.
+            network.assert_not_called()
+            self.assertEqual(wizard._focused_control().get_label(), "Systeme ohne Spiele einbeziehen")
+            self.press("a")
+            self.assertIn("nicht erreichbar", wizard._message.call_args.args[1])
+            self.assertFalse(wizard.closed)
+            offline = False
+            self.press("a")
+            self.assertFalse(wizard.core_page.install_button.get_sensitive())
+            self.press("a")
+            self.press("up")
+            wizard._question = Mock(return_value=False)
+            self.press("a")
+            self.assertFalse(target.exists())
+            wizard._question.return_value = True
+            self.press("a")
+            self.assertEqual(target.read_bytes(), NEW)
+            self.assertTrue(wizard.section_saved and wizard.closed)
+            self.assertEqual(self.config.read_text(), self.original)
+
+    def test_direct_appimage_download_uses_controller_and_one_confirmation_for_multiple_programs(self):
+        from embercade import emulator_release as github
+        from tests.test_emulator_install import metadata as desktop_metadata
+        from tests.test_emulator_release import EDGE, CANARY, IMAGE, Response, metadata
+
+        images = [IMAGE + key.encode() for key in (EDGE, CANARY)]
+        info = [json.dumps(metadata(key, image)).encode() for key, image in zip((EDGE, CANARY), images)]
+        responses = [github.NetworkError(), *map(Response, info)]
+        for data, image in zip(info, images):
+            responses.extend((Response(data), Response(image)))
+        with patch.object(github, "_open", side_effect=responses) as network, \
+                patch("embercade.imports._provider_metadata", side_effect=desktop_metadata), \
+                patch("embercade.emulator_install._check_payload"), \
+                patch("embercade.emulator_install.inspection_available", return_value=True), \
+                patch("embercade.wizard_sections.seed_canary_default") as change_default:
+            wizard = self.open("emulator-downloads")
+            report = dict(requirements=[], cores=[dict(label="MAME", available=False)], active_systems=["xbox360"],
+                          rpcs3=False, xemu_firmware=False, xemu_hdd=False, xemu_eeprom=False)
+            self.backend.call_args.args[1](Mock(stdout=json.dumps(report), returncode=0))
+            page = wizard.emulator_page
+            self.assertIsNone(page.proceed_button)
+            self.assertIs(wizard._focused_control(), page.toggles["xenia"])
+            self.assertEqual(page.checked, {"xenia": True, "canary": False, "shadps4": False})
+            self.press("down")
+            self.press("down")
+            self.press("a")
+            self.assertTrue(page.checked["canary"])
+            for _ in range(4):
+                self.press("down")
+            self.assertIs(wizard._focused_control(), page.install_button)
+            network.assert_not_called()
+            wizard._question = Mock(return_value=True)
+            self.press("a")
+            self.assertIn("nicht erreichbar", wizard._message.call_args.args[1])
+            self.assertIs(wizard._focused_control(), page.install_button)
+            self.assertEqual(self.config.read_text(), self.original)
+            self.press("a")
+            wizard._question.assert_called_once()
+            prompt = wizard._question.call_args.args[1]
+            self.assertIn("Xenia Edge", prompt)
+            self.assertIn("Xenia Canary", prompt)
+            self.assertNotIn("shadPS4", prompt)
+            self.assertIn("Download von GitHub insgesamt", prompt)
+            installed = tomllib.loads(self.config.read_text())["emulators"]
+            self.assertEqual(set(installed), {EDGE, CANARY})
+            for key, image in zip((EDGE, CANARY), images):
+                self.assertEqual(Path(installed[key]["executable"]).read_bytes(), image)
+            self.assertTrue(wizard.section_saved and wizard.closed)
+            change_default.assert_not_called()
+
+    def test_direct_local_appimages_retry_only_the_failed_install_even_without_host_status(self):
+        from tests.test_emulator_install import metadata
+        from tests.test_emulator_release import IMAGE, PS_FILE, archive
+        wizard = self.open("emulator-downloads")
+        page = wizard.emulator_page
+        sources = {"canary": self.root / "Canary.AppImage", "shadps4": self.root / "emulator.zip"}
+        sources["canary"].write_bytes(IMAGE + b"xenia-canary")
+        sources["shadps4"].write_bytes(b"invalid")
+        with patch("embercade.emulator_release._open") as network, \
+                patch("embercade.imports._provider_metadata", side_effect=metadata), \
+                patch("embercade.wizard_sections.seed_canary_default") as change_default, \
+                patch.object(wizard, "_question", return_value=True) as consent:
+            for key, path in sources.items():
+                with patch.object(wizard, "_choose_directory", side_effect=lambda e, file: e.set_text(str(path))):
+                    page.toggles[key].grab_focus()
+                    self.press("down")
+                    self.press("a")
+            page.install_button.grab_focus()
+            self.press("a")
+            self.assertTrue(wizard.section_saved)
+            self.assertFalse(wizard.closed)
+            self.assertNotIn("canary", page.toggles)
+            self.assertEqual(page.local, {"shadps4": sources["shadps4"]})
+            installed = tomllib.loads(self.config.read_text())["emulators"]
+            self.assertEqual(set(installed), {"xenia-canary"})
+            canary = Path(installed["xenia-canary"]["executable"])
+            stamp = canary.stat().st_mtime_ns
+            sources["shadps4"].write_bytes(archive((PS_FILE, IMAGE + b"shadps4")))
+            page.install_button.grab_focus()
+            self.press("a")
+            self.assertNotIn("Canary", consent.call_args.args[1])
+            self.assertEqual(set(tomllib.loads(self.config.read_text())["emulators"]), {"xenia-canary", "shadps4"})
+            self.assertEqual(canary.stat().st_mtime_ns, stamp)
+            self.assertTrue(wizard.closed)
+            change_default.assert_not_called()
+            network.assert_not_called()
 
     def test_cores_editor_uses_controller_preview_confirmation_and_return(self):
         from embercade.core_install import Offer, Result
@@ -387,7 +525,7 @@ class SectionGtkTests(unittest.TestCase):
             text = self.original.replace('"de"', f'"{language}"')
             self.config.write_text(text)
             stamp = self.config.stat().st_mtime_ns
-            for section in WIZARD_SECTIONS:
+            for section in SETTINGS_SECTIONS:
                 with self.subTest(section=section, language=language):
                     self.backend.reset_mock()
                     wizard = self.open(section)
@@ -402,7 +540,7 @@ class SectionGtkTests(unittest.TestCase):
                     if section == "controller":
                         self.button("a")
                         self.assertEqual(wizard.hotkey, "back-start")
-                    if section in ("software", "xbox", "ps3"):
+                    if section in ("software", "xbox", "ps3", "emulator-downloads"):
                         self.assertEqual(self.backend.call_args.args[0][-2:], ("installer", "status"))
                     else:
                         self.backend.assert_not_called()
@@ -412,6 +550,72 @@ class SectionGtkTests(unittest.TestCase):
                     self.flush()
                     self.assertEqual(self.config.read_text(), text)
                     self.assertEqual(self.config.stat().st_mtime_ns, stamp)
+
+    def test_installer_language_is_independent_and_returns_directly_to_library(self):
+        from embercade.installer_preferences import save_language
+        with patch("embercade.first_run_ui.frontend_language", return_value="en"):
+            wizard = self.open("language")
+        self.assertEqual(wizard.language_choice.get_active_id(), "de")
+        self.assertIn("Sprache der Einrichtung", wizard.window.get_title())
+        self.press("a")
+        self.assertEqual(wizard.language_choice.get_active_id(), "en")
+        self.press("down")
+        self.assertEqual(wizard._focused_control().get_label(), "Save and return")
+        self.press("a")
+        args, done = self.backend.call_args.args
+        self.assertEqual(args, ("--config", str(self.config), "installer", "language", "--language", "en"))
+        done(Mock(returncode=1))
+        self.assertFalse(wizard.closed)
+        self.assertEqual(self.config.read_text(), self.original)
+        save_language(self.config, "en")
+        done(Mock(returncode=0))
+        self.assertTrue(wizard.section_saved and wizard.closed)
+        self.assertEqual(wizard.page, "language")
+        expected = tomllib.loads(self.original)
+        expected["installer"]["language"] = "en"
+        self.assertEqual(tomllib.loads(self.config.read_text()), expected)
+
+    def test_managed_shortcuts_use_the_starter_without_wizard_or_nested_launch(self):
+        import json
+        with patch("embercade.first_run_ui.update_starter.managed_version", return_value="1.0.12"):
+            wizard = self.open("desktop")
+        self.assertIn("Desktop und Steam", wizard.window.get_title())
+        self.assertNotIn("local_image_enabled", wizard.desktop_toggles)
+        wizard._question = Mock(return_value=True)
+        with patch.dict(os.environ, {"EMBERCADE_PREFIX": "/fixture/usr"}):
+            for action in ("down", "a", "down", "a", "down", "a"):
+                self.press(action)
+        args, done = self.backend.call_args.args
+        self.assertEqual(args[-4:], ("installer", "desktop", "--shortcut", "--shortcuts-only"))
+        launcher = "/fixture/application/embercade-start"
+        done(Mock(returncode=0, stdout=json.dumps({"launcher": launcher})))
+        self.assertFalse(wizard.closed)
+        self.assertEqual(self.backend.call_args.kwargs["command"], (launcher,))
+        self.assertIn("--dry-run", self.backend.call_args.args[0])
+        self.backend.call_args.args[1](Mock(returncode=0))
+        wizard._question.assert_called_once()
+        self.assertIn("--yes", self.backend.call_args.args[0])
+        self.backend.call_args.args[1](Mock(returncode=0))
+        self.assertTrue(wizard.section_saved and wizard.closed)
+        self.assertFalse(wizard.launch_after_close)
+        self.assertEqual(wizard.page, "desktop")
+        self.assertEqual(self.config.read_text(), self.original)
+
+    def test_steam_only_can_be_declined_without_saving_or_entering_wizard(self):
+        wizard = self.open("desktop")
+        wizard._question = Mock(return_value=False)
+        with patch.dict(os.environ, {"EMBERCADE_PREFIX": "/fixture/usr"}):
+            for action in ("a", "down", "down", "a", "down", "a"):
+                self.press(action)
+        self.backend.assert_called_once()
+        self.assertIn("--dry-run", self.backend.call_args.args[0])
+        self.backend.call_args.args[1](Mock(returncode=0))
+        wizard._question.assert_called_once()
+        self.backend.assert_called_once()
+        self.assertFalse(wizard.closed or wizard.section_saved)
+        self.assertEqual(wizard.page, "desktop")
+        self.press("b")
+        self.assertTrue(wizard.closed)
 
     def test_explicit_frontend_language_overrides_setup_only_for_individual_sections(self):
         path = self.root / ".config/embercade/emulators/emulationstation/es_settings.cfg"

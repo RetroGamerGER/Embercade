@@ -158,7 +158,7 @@ def _project_runtime(project_root: Path) -> ProjectRuntime:
 
 
 def _parser() -> argparse.ArgumentParser:
-    from embercade.first_run import SETUP_TARGETS, WIZARD_SECTIONS
+    from embercade.first_run import SETTINGS_SECTIONS, SETUP_TARGETS, WIZARD_SECTIONS
     parser = argparse.ArgumentParser(prog="embercade")
     parser.add_argument("--version", action="version", version=f"Embercade {__version__}")
     parser.add_argument("--config", type=Path, help="TOML configuration file")
@@ -214,6 +214,8 @@ def _parser() -> argparse.ArgumentParser:
     installer.add_argument("--no-menu", action="store_true")
     installer.add_argument("--shortcut", action="store_true")
     installer.add_argument("--original-image", action="store_true")
+    installer.add_argument("--shortcuts-only", action="store_true",
+                           help="refresh shortcuts for an active managed installation")
     installer.add_argument("--replace-legacy", type=Path, metavar="PATH",
                            help="confirm replacing the verified AppImage referenced by the classic menu")
     installer.add_argument("--migrate-to-starter", type=Path, metavar="PATH",
@@ -241,6 +243,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     core_updates = subparsers.add_parser("core-updates", help="check, replace or restore managed RetroArch cores")
     core_updates.add_argument("--language", choices=("de", "en"))
+    settings = subparsers.add_parser("settings", help="edit one setting or open a download page")
+    settings.add_argument("--section", required=True, choices=SETTINGS_SECTIONS)
     wizard = subparsers.add_parser("wizard", help="open the graphical first-run setup")
     wizard.add_argument("--section", choices=WIZARD_SECTIONS, help="edit a single setting")
     install = subparsers.add_parser("install", help=argparse.SUPPRESS)
@@ -573,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
             config_path = Path(session_config)
     if config_path is None:
         config_path = _default_config_path(base_paths)
-    if args.command in ("wizard", "core-updates"):
+    if args.command in ("settings", "wizard", "core-updates"):
         if not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
             print("Graphical setup needs an active desktop session. The terminal setup remains available: embercade setup", file=sys.stderr)
             return 2
@@ -899,7 +903,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(integrate(os.environ, menu=not args.no_menu,
                     shortcut=args.shortcut, local_image=not args.original_image,
                     replace_legacy=args.replace_legacy, migrate_to_starter=args.migrate_to_starter,
-                    migrate_steam=args.migrate_steam)))
+                    migrate_steam=args.migrate_steam, shortcuts_only=args.shortcuts_only)))
                 return 0
             resolver = ExecutableResolver(executable_config(config), providers=emulator_provider_config(config),
                                           environment=os.environ)
@@ -977,8 +981,9 @@ def main(argv: list[str] | None = None) -> int:
             reopen = section is not None
             if section == "core-updates":
                 return main(["--config", str(config_path), "core-updates"])
-            options = ["--section", section] if section else []
-            return main(["--config", str(config_path), "wizard", *options])
+            if section:
+                return main(["--config", str(config_path), "settings", "--section", section])
+            return main(["--config", str(config_path), "wizard"])
 
         try:
             while True:

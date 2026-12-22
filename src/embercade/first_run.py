@@ -24,9 +24,12 @@ from embercade.installer_preferences import saved_language
 
 
 WIZARD_SECTIONS = ("folders", "bios", "controller", "software", "programs", "cores",
-                   "xenia", "canary", "shadps4", "psp", "xemu", "xbox", "ps3", "backups")
+                   "xenia", "canary", "shadps4", "psp", "xemu", "xbox", "ps3", "backups",
+                   "desktop", "language")
 
-SETUP_TARGETS = (*WIZARD_SECTIONS, "core-updates")
+DOWNLOAD_SECTIONS = ("core-downloads", "emulator-downloads")
+SETTINGS_SECTIONS = (*WIZARD_SECTIONS, *DOWNLOAD_SECTIONS)
+SETUP_TARGETS = (*SETTINGS_SECTIONS, "core-updates")
 
 
 class FirstRunError(RuntimeError):

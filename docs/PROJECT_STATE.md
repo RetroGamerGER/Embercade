@@ -13,8 +13,13 @@ an optional first installation flow for missing cores from the catalog.
 Frontend patch 0025 passes an optional core ID to the launcher for one launch.
 It also passes that choice to the game check on failure. The launcher checks
 the catalog, extension and binary again. The diagnostic uses the same MAME
-matching logic as a normal start. Patch 0026 groups updates on the existing
-settings page. [Controller instructions](GETTING_STARTED.md#updating-embercade)
+matching logic as a normal start. Patch 0026 groups update status and actions. Patch 0027 places
+this overview and the existing download entries under **Updates & Downloads**.
+The app, managed emulator providers and managed cores remain separate targets.
+The two download pages, desktop integration and setup language use the
+same allowlisted single-page handoff as **Change Setup**. Only an explicit
+request for the full wizard starts the setup sequence. A running managed
+installation can refresh shortcuts without replacing its AppImage or starter. [Controller instructions](GETTING_STARTED.md#updating-embercade)
 
 Optional save snapshots are disabled by default. Daily and weekly schedules
 run on normal library exit. The pre-core policy runs once per confirmed update

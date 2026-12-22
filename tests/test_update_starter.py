@@ -131,6 +131,64 @@ if os.environ.get('NO_QUIT') != '1':
         self.assertEqual(self.paths.receipt.read_bytes(), prior)
         self.assertEqual(starter.managed_launcher(self.env), self.launcher)
 
+    def test_managed_shortcuts_preserve_active_session_and_scheduled_upgrade(self):
+        env = self.session()
+        self.plan('exit')
+        shortcut = self.root/'home/Schreibtisch/embercade.desktop'
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in
+                  (self.paths.image, self.paths.starter, self.paths.key, self.paths.plan)}
+        self.paths.desktop_entry.unlink()
+        with starter.shared_session(env):
+            result = integrate(env, menu=False, shortcut=True, shortcuts_only=True)
+            self.assertFalse(self.paths.desktop_entry.exists())
+            self.assertEqual(result['launcher'], str(self.launcher))
+            self.assertIn(f'Exec="{self.launcher}"', shortcut.read_text())
+            integrate(env, shortcuts_only=True)
+            self.assertEqual(self.paths.desktop_entry.read_bytes(), shortcut.read_bytes())
+            self.assertEqual(starter.managed_version(env), __version__)
+            self.assertEqual(starter.planned_action(env), 'exit')
+            self.assertEqual(before, {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in before})
+            shortcut.write_text('custom entry')
+            with self.assertRaises(starter.DesktopError):
+                integrate(env, shortcut=True, shortcuts_only=True)
+            self.assertEqual(shortcut.read_text(), 'custom entry')
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(self.paths.registered(verify=True)['updates']['version'], NEW)
+
+    def test_interrupted_shortcut_edit_retries_without_losing_the_update_plan(self):
+        env = self.session()
+        self.plan('exit')
+        shortcut = self.root/'home/Schreibtisch/embercade.desktop'
+        with patch('embercade.desktop_integration.os.link', side_effect=OSError('interrupted')):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                integrate(env, shortcut=True, shortcuts_only=True)
+        self.assertFalse(shortcut.exists())
+        self.assertFalse(self.paths.journal.exists())
+        self.assertEqual(starter.managed_version(env), __version__)
+        self.assertEqual(starter.planned_action(env), 'exit')
+        self.assertEqual(self.launch().returncode, 0)
+        self.assertEqual(self.paths.registered(verify=True)['updates']['version'], NEW)
+        with patch('embercade.desktop_integration.__version__', NEW):
+            integrate(self.session(), shortcut=True, shortcuts_only=True)
+        self.assertEqual(self.paths.registered()['files'][str(shortcut)], starter._hash(shortcut))
+
+    def test_managed_shortcuts_refuse_unverified_or_interrupted_installs(self):
+        env = self.session()
+        before = self.paths.receipt.read_bytes()
+        for data in (self.env, self.desktop_env, dict(env, APPIMAGE=str(self.source))):
+            with self.assertRaises(starter.DesktopError):
+                integrate(data, shortcut=True, shortcuts_only=True)
+        self.paths.journal.write_text('{}')
+        with self.assertRaises(starter.DesktopError):
+            integrate(env, shortcut=True, shortcuts_only=True)
+        self.assertEqual(self.paths.journal.read_text(), '{}')
+        self.paths.journal.unlink()
+        self.paths.image.write_bytes(self.paths.image.read_bytes() + b'unverified')
+        with self.assertRaises(starter.DesktopError):
+            integrate(env, shortcut=True, shortcuts_only=True)
+        self.assertEqual(before, self.paths.receipt.read_bytes())
+        self.assertFalse((self.root/'home/Schreibtisch/embercade.desktop').exists())
+
     def test_setup_respects_a_running_emulator_session(self):
         profile = self.paths.state_root / 'emulator-sessions/xemu'
         profile.mkdir(parents=True)

@@ -211,7 +211,7 @@ and the difference between automated probes and user-confirmed results.
 
 ## Updates and removal
 
-The 1.0.3 release adds **Embercade Settings → Software Updates**. The first
+Choose **Updates & Downloads → Embercade** to change your update preferences. The first
 setup defaults to daily notifications. See [Software updates](SOFTWARE_UPDATES.md)
 for schedules, signed AppImage installation, recovery and release preparation.
 For a [manual AppImage upgrade](GETTING_STARTED.md#updating-embercade), close

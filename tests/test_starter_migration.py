@@ -104,6 +104,19 @@ class StarterMigrationTests(unittest.TestCase):
                 self.assertEqual(state, before[path])
         self.assertIsNone(migration_offer(self.env))
 
+    def test_deferred_steam_shortcut_can_finish_from_the_running_library(self):
+        self.assertEqual(self.migrate(False)['steam_target'], 'ready')
+        env = dict(self.env, APPIMAGE=str(self.app.image), EMBERCADE_START_TOKEN='a'*32)
+        _Installation(env).session().write_text(json.dumps({'transaction': self.app.registered()['transaction']}))
+        before = self.snapshot()
+        with shared_session(env):
+            result = integrate(env, migrate_to_starter=self.old, migrate_steam=True, shortcuts_only=True)
+        self.assertTrue(result['steam_migrated'])
+        self.assertIn(str(self.app.starter).encode(), self.vdf.read_bytes())
+        for path, state in self.snapshot().items():
+            if path != self.vdf:
+                self.assertEqual(state, before[path])
+
     def test_steam_needs_explicit_consent_and_can_retry_on_failure(self):
         original = self.vdf.read_bytes()
         self.assertEqual(self.migrate(False)['steam_target'], 'ready')

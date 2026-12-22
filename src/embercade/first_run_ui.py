@@ -20,7 +20,7 @@ import threading
 import time
 
 from embercade.first_run import (
-    FirstRunError, WIZARD_SECTIONS, action_arguments, branding_icon, launcher_command,
+    FirstRunError, SETTINGS_SECTIONS, action_arguments, branding_icon, launcher_command,
     read_state, run_action, setup_arguments, validate_asset_sources,
 )
 from embercade.version import FRONTEND_PRODUCT_LABEL, __version__
@@ -164,7 +164,7 @@ class Wizard:
     _controller_activation = False
 
     def __init__(self, config_path: Path, GLib, Gtk, *, section: str | None = None) -> None:
-        if section is not None and section not in WIZARD_SECTIONS:
+        if section is not None and section not in SETTINGS_SECTIONS:
             raise FirstRunError("Unknown settings section")
         self.section = section
         if section:
@@ -180,7 +180,8 @@ class Wizard:
         self.cores = ""
         self.emulator_page = None
         self.ppsspp, self.xemu = self.state.ppsspp_assets, ""
-        interface_language = frontend_language() if section else None
+        # The installer has its own saved language, independent of the library.
+        interface_language = frontend_language() if section and section != "language" else None
         self.language = interface_language or self.state.language or system_language()
         self._language_return: str | None = None
         self.page = "host" if section == "software" else section or "language"
@@ -286,7 +287,7 @@ class Wizard:
         self.window.connect("set-focus", self._section_focus)
         self._render()
         self.pad_source = GLib.timeout_add(70, self._poll_gamepad)
-        if section in {"software", "xbox", "ps3"}:
+        if section in {"software", "xbox", "ps3", "emulator-downloads"}:
             self._run("host-status", self._refresh_page)
 
     def _t(self, message: str, **fields) -> str:
@@ -544,6 +545,10 @@ class Wizard:
                      cores="RetroArch cores", xenia="Xbox 360 · Xenia Edge", canary="Xbox 360 · Xenia Canary",
                      psp="PSP system files", xemu="Xbox system files")
         pages["backups"] = "Backups"
+        if self.section:
+            pages.update(desktop="Desktop and Steam", language="Setup language")
+        pages["core-downloads"] = "Download RetroArch cores"
+        pages["emulator-downloads"] = "Download emulator AppImages"
         groups = () if self.section else STEPS
         current = next((index for index, (_, group) in enumerate(groups) if self.page in group), 0)
         self.step_progress.set_fraction(self._step_fraction())
@@ -555,7 +560,7 @@ class Wizard:
             label.get_style_context().add_class("step")
             if index == current: label.get_style_context().add_class("active")
             self.steps_box.pack_start(label, False, False, 0)
-        if self.core_page is not None:
+        if self.core_page is not None and self.page != "core-downloads":
             pages[self.page] = "RetroArch cores"
         title = pages[self.page] if self.section else "Setup"
         self.window.set_title(f"{FRONTEND_PRODUCT_LABEL} – {self._t(title)}")
@@ -570,7 +575,10 @@ class Wizard:
         elif self.section and self.page in FIELD_SECTIONS:
             self._render_fields()
         elif self.page == "language":
-            self._label("Choose your language before setup. You can change it at any time.")
+            if self.section:
+                self._label("Choose the installer language. The library language stays unchanged.")
+            else:
+                self._label("Choose your language before setup. You can change it at any time.")
             self.language_choice = self.Gtk.ComboBoxText()
             for code, name in (("de", "Deutsch"), ("en", "English")):
                 self.language_choice.append(code, name)
@@ -578,7 +586,7 @@ class Wizard:
             self.language_choice.connect("changed", self._preview_language)
             self.root.pack_start(self.language_choice, False, False, 0)
             self.focusables.append(self.language_choice)
-            self._button("Save language and continue", self._save_language)
+            self._button("Save and return" if self.section else "Save language and continue", self._save_language)
             self._button("Back", self._back)
         elif self.page == "welcome":
             self._label('Installer supports Arch-based Linux distributions.')
@@ -614,9 +622,14 @@ class Wizard:
             self.core_entry = self._field('Import another folder of RetroArch cores (optional)', self.cores, directory=True)
             self._button('Continue', self._save_sources)
             self._button('Back', self._back)
-        elif self.page == "emulators":
+        elif self.page == "core-downloads":
+            from embercade.core_setup_ui import CorePage
+            self._label("Check your games for missing cores. You can also include systems without games.")
+            self._button("Check missing cores on Libretro", CorePage(self).start)
+            self._button("Back", self._back)
+        elif self.page in {"emulators", "emulator-downloads"}:
             from embercade.emulator_setup_ui import EmulatorPage
-            if any(not entry["available"] for entry in (self.last_report or {}).get("cores", ())):
+            if not self.section and any(not item["available"] for item in (self.last_report or {}).get("cores", ())):
                 from embercade.core_setup_ui import CorePage
                 self._button("Check missing cores on Libretro", CorePage(self).start)
             if self.emulator_page is None:
@@ -682,7 +695,10 @@ class Wizard:
                 self._button("Continue", self._continue_xbox)
             self._button("Back", self._back)
         elif self.page == "ps3":
-            self._label("Install official PS3 firmware in Embercade's isolated RPCS3 profile. You can also select your own PUP or skip this step.")
+            if self.section:
+                self._label("Download the official PS3 firmware or choose your PUP file for Embercade's RPCS3 profile.")
+            else:
+                self._label("Install official PS3 firmware in Embercade's isolated RPCS3 profile. You can also select your own PUP or skip this step.")
             ready = (self.last_report or {}).get("rpcs3", False)
             self._label(self._t("PS3 firmware: {status}", status=self._badge("Ready" if ready else "Setup required")))
             self._label("Existing firmware is preserved. Close RPCS3 when its installation has finished to return here.", muted=True)
@@ -696,20 +712,31 @@ class Wizard:
             self._button("Back", self._back)
         elif self.page == "desktop":
             self._label("Keep Embercade easy to find in Games, on your desktop or in Steam.")
-            if self._migration_button(quick=False):
+            migration = self._migration_button(quick=False)
+            if self.section:
+                self._label("Select the shortcuts to create or refresh. Unselected shortcuts stay unchanged.", muted=True)
+                self._label("Close Steam completely before changing its shortcut.", muted=True)
+            elif migration:
                 self._label("For manual setup, select the options below and choose Continue.", muted=True)
             else:
                 self._label("A local AppImage copy keeps your launcher working when the original drive is disconnected. Existing classic installations keep their verified launcher.", muted=True)
             self.desktop_toggles = {}
+            self.managed_desktop = bool(self.section and update_starter.managed_version())
             for key, label in (("menu_enabled", "Application menu · Games (recommended)"),
                                ("local_image_enabled", "Keep a stable local AppImage copy"),
                                ("shortcut_enabled", "Desktop shortcut"), ("steam_enabled", "Add to Steam with Embercade artwork")):
+                if key == "local_image_enabled" and self.section and (
+                        self.managed_desktop or os.environ.get("EMBERCADE_APPIMAGE") != "1"):
+                    self.local_image_enabled = False
+                    continue
                 toggle = self.Gtk.CheckButton(label=self._t(label))
+                if self.section:
+                    toggle.get_style_context().add_class("emulator")
                 toggle.set_active(getattr(self, key))
                 self.root.pack_start(toggle, False, False, 0)
                 self.focusables.append(toggle)
                 self.desktop_toggles[key] = toggle
-            self._button("Continue", self._save_desktop)
+            self._button("Save and return" if self.section else "Continue", self._save_desktop)
             self._button("Back", self._back)
         elif self.page == "updates":
             self._render_updates()
@@ -826,7 +853,7 @@ class Wizard:
             return
         if page in PROVIDERS:
             if not self._question("Use this emulator file?",
-                                  "Only continue if you trust this file. If it replaces a managed copy, you can restore the old version in Emulator Updates."):
+                                  "Only continue if you trust this file. If it replaces a managed copy, you can restore the old version in Updates & Downloads."):
                 return
         elif page in {"programs", "cores", "xemu"}:
             prompt = ("Embercade will use the selected programs to start games. Only continue if you trust these files."
@@ -891,7 +918,7 @@ class Wizard:
         self.update_buttons[self.update_choice].set_active(True)
         if not self._uses_update_starter():
             self._label("Automatic updates require a managed local copy of the official AppImage. Other installations can only check for updates.", muted=True)
-        self._label("Change this anytime under Embercade Settings → Software Updates.", muted=True)
+        self._label("Change this anytime under Updates & Downloads → Embercade.", muted=True)
         self._button("Continue", self._save_updates)
         self._button("Back", self._back)
 
@@ -1383,6 +1410,8 @@ class Wizard:
     def _show_result(self, result) -> None:
         self._message("Action unavailable" if result.returncode else "Check complete",
                       self._failure(result) if result.returncode else self._t("Steam shortcut saved."), error=bool(result.returncode))
+        if self.section == "desktop" and not result.returncode:
+            self._section_done()
 
     def _language_settings(self) -> None:
         self._remember_visible_fields()
@@ -1401,6 +1430,9 @@ class Wizard:
     def _language_saved(self, result) -> None:
         if result.returncode:
             self._message("Setup needs attention", "Language could not be saved. Check that your settings file is writable. Your existing setup is preserved.", error=True)
+            return
+        if self.section:
+            self._section_done()
             return
         self.state = read_state(self.state.config_path)
         if getattr(self, "last_report", None) is not None:
@@ -1620,6 +1652,8 @@ class Wizard:
                 "--migrate-to-starter", offer["old"])
         if switch:
             args += ("--migrate-steam",)
+            if pending and self.section and self.managed_desktop:
+                args += ("--shortcuts-only",)
         self._run_arguments(args, lambda result: self._desktop_done(
             result, quick=quick, migration=offer, switch_steam=switch,
         ))
@@ -1631,6 +1665,9 @@ class Wizard:
             self._remember_visible_fields()
             menu, shortcut, local_image = self.menu_enabled, self.shortcut_enabled, self.local_image_enabled
         if not os.environ.get("EMBERCADE_PREFIX"):
+            if self.section:
+                self._message("Desktop and Steam", "Open the installed application or AppImage to create shortcuts.")
+                return
             self._message("Desktop integration", "Desktop integration is available from the installed application or AppImage. You can continue setup here.")
             if not quick:
                 self._go("updates")
@@ -1638,12 +1675,18 @@ class Wizard:
         if not menu and not shortcut and not local_image:
             self.integration_launcher = None
             if self.steam_enabled: self._steam()
-            self._go("updates")
+            if not self.section:
+                self._go("updates")
+            elif not self.steam_enabled:
+                self._back()
             return
         extra = []
         if not menu: extra.append("--no-menu")
         if shortcut: extra.append("--shortcut")
-        if not local_image: extra.append("--original-image")
+        if self.section and self.managed_desktop:
+            extra.append("--shortcuts-only")
+        elif not local_image:
+            extra.append("--original-image")
         if local_image and os.environ.get("EMBERCADE_APPIMAGE") == "1":
             from embercade.desktop_integration import legacy_menu_image
 
@@ -1741,6 +1784,15 @@ class Wizard:
             self._message("Classic installation preserved", summary)
             return
         self.integration_launcher = launcher
+        if self.section:
+            self.section_saved = True
+            if summary:
+                self._message("Desktop and Steam", summary)
+            if self.steam_enabled and not migration:
+                self._steam()
+            else:
+                self._section_done()
+            return
         if quick:
             self.desktop_result = data
             self._go("image_done")
@@ -1869,7 +1921,7 @@ class Wizard:
 def main(argv: list[str] | None = None, *, section: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog="embercade wizard")
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--section", choices=WIZARD_SECTIONS, default=section)
+    parser.add_argument("--section", choices=SETTINGS_SECTIONS, default=section)
     args = parser.parse_args(argv)
     try:
         GLib, Gtk = _gtk()

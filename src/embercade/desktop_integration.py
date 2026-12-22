@@ -22,7 +22,7 @@ from embercade.paths import EmbercadePaths
 from embercade.update_starter import (
     KEY, STARTER, DesktopError, _commit, _finish, _hash, _is_shortcut,
     _backup, _lock, _lock_emulators, _manifest, _safe, _stage, _sync_directory,
-    public_key, starter_source, version_tuple,
+    _Installation, _write_json, managed_version, public_key, starter_source, version_tuple,
 )
 from embercade.version import FRONTEND_PRODUCT_LABEL, __version__
 
@@ -207,9 +207,12 @@ def migration_offer(environment) -> dict | None:
 
 
 def integrate(environment, *, menu=True, shortcut=False, local_image=True, replace_legacy=None,
-              migrate_to_starter=None, migrate_steam=False) -> dict:
+              migrate_to_starter=None, migrate_steam=False, shortcuts_only=False) -> dict:
     from embercade.steam import steam_target_status
 
+    if shortcuts_only and (not local_image or replace_legacy is not None
+                           or (migrate_to_starter is not None and not migrate_steam)):
+        raise DesktopError('Cannot change the installed AppImage while editing shortcuts')
     if migrate_to_starter is not None:
         if not menu or not local_image or shortcut or replace_legacy is not None:
             raise DesktopError('Choose starter migration separately from manual installation')
@@ -222,16 +225,28 @@ def integrate(environment, *, menu=True, shortcut=False, local_image=True, repla
     paths.state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         with ExitStack() as locks:
-            installing = local_image and environment.get('EMBERCADE_APPIMAGE') == '1'
+            installing = not shortcuts_only and local_image and environment.get('EMBERCADE_APPIMAGE') == '1'
             if installing:
                 locks.enter_context(_lock(paths.state_root / 'appimage.lock'))
             locks.enter_context(_lock(paths.state_root / 'desktop.lock'))
             if installing:
                 _lock_emulators(paths, locks)
+            if shortcuts_only:
+                # The update starter holds appimage.lock for the whole session.
+                # Never replace its image or replay an interrupted install here.
+                app = _Installation(environment)
+                _safe(app.journal)
+                if (environment.get('EMBERCADE_APPIMAGE') != '1' or app.journal.exists()
+                        or managed_version(environment) != __version__):
+                    raise DesktopError('This installation needs an official AppImage with its update starter')
+                prior = app.registered(verify=True)
+                if migrate_to_starter is None:
+                    result = _refresh_shortcuts(environment, paths, app, prior, menu, shortcut)
             if migrate_to_starter is not None:
                 from embercade.starter_migration import migrate
                 return migrate(environment, paths, Path(migrate_to_starter), migrate_steam)
-            result = _integrate(environment, paths, menu, shortcut, local_image, replace_legacy)
+            if not shortcuts_only:
+                result = _integrate(environment, paths, menu, shortcut, local_image, replace_legacy)
     except BlockingIOError as error:
         raise DesktopError('Close Embercade and all running games before updating') from error
 
@@ -239,6 +254,43 @@ def integrate(environment, *, menu=True, shortcut=False, local_image=True, repla
     result.update(menu=menu, shortcut=shortcut, version=__version__,
                   steam_target=steam_target_status(environment, launcher))
     return result
+
+
+def _refresh_shortcuts(env, paths, app, prior, menu, shortcut):
+    """Only update selected launcher entries for the already verified installation."""
+    text = _menu_text(app.starter)
+    digest = hashlib.sha256(text).hexdigest()
+    targets = set()
+    if menu:
+        targets.add(paths.desktop_entry)
+    if shortcut:
+        targets.add(_desktop_folder(env)/'embercade.desktop')
+    EmbercadePaths.from_environment(env).validate_application_boundary(env, targets=tuple(targets))
+    with ExitStack() as staged:
+        missing = {}
+        for target in targets:
+            _safe(target)
+            if target.exists():
+                _owned_file(target)
+                if _hash(target) != digest or not os.access(target, os.X_OK):
+                    raise DesktopError('An integration file already exists and is not managed or has changed; nothing overwritten')
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            folder = staged.enter_context(tempfile.TemporaryDirectory(dir=target.parent, prefix='.embercade-link-'))
+            missing[target] = Path(folder) / target.name
+            _stage(missing[target], text, digest, 0o755)
+        # The installed starter can predate this editor. Keep the existing
+        # receipt format and transaction, including any scheduled update. Record
+        # missing entries before publication, so an interruption is equivalent
+        # to a deleted shortcut and a retry is safe. Never replace a racing file.
+        files = {**prior['files'], **{str(path): digest for path in missing}}
+        if files != prior['files']:
+            _write_json(app.receipt, dict(prior, files=files))
+        for target, source in missing.items():
+            os.link(source, target)
+            _sync_directory(target.parent)
+    return dict(launcher=str(app.starter), local_image=True, image=str(app.image),
+                image_status='', backup='')
 
 
 def _integrate(environment, paths, menu, shortcut, local_image, replace_legacy) -> dict:

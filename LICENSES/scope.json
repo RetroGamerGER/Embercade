@@ -178,6 +178,7 @@
       "patches/emulationstation/0018-embercade-software-updates.patch",
       "patches/emulationstation/0019-embercade-system-check.patch",
       "patches/emulationstation/0023-embercade-xenia-choice-backups.patch",
+      "patches/emulationstation/0027-embercade-downloads-settings.patch",
       "patches/emulationstation/0025-embercade-try-core.patch",
       "patches/emulationstation/0026-embercade-update-overview.patch",
       "patches/emulationstation/0024-embercade-core-updates.patch",

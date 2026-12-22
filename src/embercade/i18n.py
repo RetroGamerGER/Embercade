@@ -283,6 +283,18 @@ GERMAN = {
  'Installable repository packages: {packages}': 'Installierbare Repository-Pakete: {packages}',
  'Invalid or unreadable': 'Ungültig oder nicht lesbar',
  'Language': 'Sprache',
+ 'Setup language': 'Sprache der Einrichtung',
+ 'Choose the installer language. The library language stays unchanged.':
+     'Wähle die Sprache für die Einrichtung. Die Sprache der Spielebibliothek bleibt unverändert.',
+ 'Desktop and Steam': 'Desktop und Steam',
+ 'Open the installed application or AppImage to create shortcuts.':
+     'Öffne die installierte Anwendung oder die AppImage, um Verknüpfungen zu erstellen.',
+ 'Select the shortcuts to create or refresh. Unselected shortcuts stay unchanged.':
+     'Wähle die Verknüpfungen aus, die du erstellen oder aktualisieren möchtest. Alle anderen bleiben unverändert.',
+ 'Close Steam completely before changing its shortcut.':
+     'Beende Steam vollständig, bevor du die Steam-Verknüpfung änderst.',
+ "Download the official PS3 firmware or choose your PUP file for Embercade's RPCS3 profile.":
+     'Lade die offizielle PS3-Firmware herunter oder wähle deine PUP-Datei für Embercades RPCS3-Profil aus.',
  'Language could not be saved. Check that your settings file is writable. Your existing setup is preserved.': 'Die '
                                                                                                               'Sprache '
                                                                                                               'konnte '
@@ -1080,8 +1092,8 @@ GERMAN.update({
         "Meine Auswahl aus den Embercade-Einstellungen übernehmen.",
     "Automatic updates require a managed local copy of the official AppImage. Other installations can only check for updates.":
         "Automatische Updates erfordern eine verwaltete lokale Kopie der offiziellen AppImage. Andere Installationen können nur nach Updates suchen.",
-    "Change this anytime under Embercade Settings → Software Updates.":
-        "Du kannst deine Auswahl jederzeit unter Embercade-Einstellungen → Software-Updates ändern.",
+    "Change this anytime under Updates & Downloads → Embercade.":
+        "Du kannst deine Auswahl jederzeit unter „Updates & Downloads → Embercade“ ändern.",
     "Could not save your update settings. Check the folder permissions and try again.":
         "Die Update-Einstellungen konnten nicht gespeichert werden. Prüfe die Ordnerrechte und versuche es erneut.",
 })
@@ -1115,8 +1127,8 @@ GERMAN.update({
     "Select the Linux AppImage for Xenia Canary or clear the field to skip it.":
         "Wähle die Linux-AppImage von Xenia Canary oder leere das Feld, um diesen Schritt zu überspringen.",
     "Use this emulator file?": "Diese Emulator-Datei verwenden?",
-    "Only continue if you trust this file. If it replaces a managed copy, you can restore the old version in Emulator Updates.":
-        "Fahre nur fort, wenn du der Datei vertraust. Eine ersetzte Kopie kannst du unter „Emulator-Updates“ wiederherstellen.",
+    "Only continue if you trust this file. If it replaces a managed copy, you can restore the old version in Updates & Downloads.":
+        "Fahre nur fort, wenn du der Datei vertraust. Eine ersetzte Kopie kannst du unter „Updates & Downloads“ wiederherstellen.",
     "Select a trusted AppImage. Embercade keeps a backup when you replace the installed copy.":
         "Wähle eine vertrauenswürdige AppImage. Beim Austausch sichert Embercade die bisherige Version.",
     "You can also select the official Linux SDL ZIP file.": "Du kannst auch die offizielle Linux-SDL-ZIP-Datei auswählen.",
@@ -1234,8 +1246,13 @@ GERMAN.update({
     "Xenia Edge: {path}": "Xenia Edge: {path}",
     "Download and install": "Herunterladen und installieren",
     "Check the GitHub version and download size before confirming.": "Vor dem Bestätigen siehst du die Version auf GitHub und die Downloadgröße.",
-    "Select a GitHub download or use your own file. You can also install later in Change Setup.": "Wähle einen Download von GitHub oder eine eigene Datei. Unter „Einrichtung ändern“ kannst du Emulatoren später installieren.",
-    "Existing programs are kept. Manage them in Change Setup or Emulator Updates.": "Vorhandene Programme bleiben erhalten. Du findest sie unter „Einrichtung ändern“ und „Emulator-Updates“.",
+    "Download emulator AppImages": "Emulator-AppImages herunterladen",
+    "Select GitHub downloads or use your own files. Review versions and sizes before installing.":
+        "Wähle Downloads von GitHub oder eigene Dateien. Vor dem Download siehst du Versionen und Größen.",
+    "Select a GitHub download or use your own file. You can also install later in Updates & Downloads.":
+        "Wähle einen Download von GitHub oder eine eigene Datei. Unter „Updates & Downloads“ kannst du Emulatoren später installieren.",
+    "Existing programs are kept. Manage them in Change Setup or Updates & Downloads.":
+        "Vorhandene Programme bleiben erhalten. Du findest sie unter „Einrichtung ändern“ und „Updates & Downloads“.",
     "Already installed": "Bereits installiert",
     "Check in Change Setup": "Unter „Einrichtung ändern“ prüfen",
     "Own file": "Eigene Datei",
@@ -1244,6 +1261,9 @@ GERMAN.update({
     "Use own file": "Eigene Datei wählen",
     "Edge and Canary share your Xbox 360 profiles and saves.": "Edge und Canary nutzen dieselben Xbox 360-Profile und Spielstände.",
     "Install selected emulators": "Ausgewählte Emulatoren installieren",
+    "Download RetroArch cores": "RetroArch-Cores herunterladen",
+    "Check your games for missing cores. You can also include systems without games.":
+        "Prüfe, welche Cores für deine Spiele fehlen. Du kannst auch Systeme ohne Spiele einbeziehen.",
     "Check missing cores on Libretro": "Fehlende Cores bei Libretro suchen",
     "Checking Libretro cores…": "Libretro-Cores werden geprüft…",
     "No missing cores suitable for download were found. Existing files and overrides are kept.":

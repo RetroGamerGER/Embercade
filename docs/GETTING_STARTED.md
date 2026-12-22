@@ -273,7 +273,7 @@ The **Software Updates** page is new in the 1.0.3 release. Users of v1.0.2 or ea
 
 Automatic updates require a managed local copy of the official AppImage. Other installations can check for releases and follow the [manual update instructions](#updating-embercade).
 
-Select **Continue** to save. You can change your choice anytime in **Embercade Settings → Software Updates**. If you already set a custom schedule there, the wizard offers **Keep my custom settings**.
+Select **Continue** to save. You can change your choice anytime in **Updates & Downloads → Embercade**. If you already set a custom schedule there, the wizard offers **Keep my custom settings**.
 
 ## 14. Review your setup
 
@@ -353,6 +353,8 @@ Open **Embercade Settings → Change Setup**. Choose a setting and confirm. Embe
 
 | To change | Choose |
 | --- | --- |
+| Application menu, desktop shortcut or Steam entry | **Desktop and Steam**. A managed installation keeps its update starter and any scheduled update. Close Steam before changing its shortcut. |
+| Language for setup | **Setup Language**. This leaves your library language unchanged. |
 | Games or BIOS location | **Games and BIOS Folders** |
 | Exit combination | **Controller and Hotkeys**. Choose a combination and try **Test Exit Combination** before saving. |
 | A program that is already installed | **Emulator Programs**. Choose **Automatic** to clear a manual selection. |
@@ -362,7 +364,9 @@ Open **Embercade Settings → Change Setup**. Choose a setting and confirm. Embe
 
 Use **↑/↓** to move, **A** to select and **B** to go back. In the controller file chooser, open a folder with **A**, go up one level with **←**, select with **X** and show or hide hidden files with **Y**. If an external games drive is missing at startup, reconnect it and save the current folder choices or select a different location.
 
-Interface language, emulator settings and software updates are still in **Embercade Settings**. The language you chose for the interface also applies to the individual editors. The full wizard keeps its own language preference.
+Change the interface language or open emulator settings in **Embercade Settings**. Individual editors use the interface language. The setup wizard has a separate language preference.
+
+For new installations, open **Updates & Downloads** from the main menu. Choose **Download Emulator AppImages** or **Download RetroArch Cores**. Review the selection and confirm the download. You can also use **Change Setup** to import your own files.
 
 # System Check
 
@@ -395,7 +399,9 @@ From 1.0.5 onward, System Check also flags damaged frontend settings and conflic
 
 # Updating Embercade
 
-Open **Embercade Settings → Software Updates**. **Check all for updates** checks Embercade, configured managed emulators and managed RetroArch cores. Select a row to see its actions. Your existing automatic update preferences still apply. Core installation always needs confirmation.
+Open **Updates & Downloads** from the main menu. On 1.0.11, start with **Embercade Settings → Software Updates** to get this release.
+
+**Check all for updates** checks Embercade, configured managed emulators and managed RetroArch cores. Select a row to see its actions. Your existing automatic update preferences still apply. Core installation always needs confirmation.
 
 Select **Embercade** to change your mode at any time. You can also set how often Embercade checks (manually, at every start, daily or weekly), whether it downloads automatically and when to install. **Notify me only** is the default.
 
@@ -430,7 +436,7 @@ The default location is `~/.local/share/embercade/backups` with standard Linux p
 
 ## Updating RetroArch cores
 
-Open **Embercade Settings → Software Updates → RetroArch Core Updates**.
+Open **Updates & Downloads → RetroArch Core Updates**.
 The library briefly closes and returns when you leave this page. You can
 review your installed cores and restore a backup offline.
 
@@ -470,9 +476,9 @@ and launch it again. A different core may use a different save format.
 
 ## Updating emulators
 
-Open **Embercade Settings → Software Updates**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
+Open **Updates & Downloads**. Use the D-pad to move, **A** to choose and **B** to return. You can leave the menu during a download.
 
-1. Choose **Xenia Edge**, **Xenia Canary** or **shadPS4**. If the emulator is missing, [install it through Change Setup](#8-install-emulators-optional). Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
+1. Choose **Xenia Edge**, **Xenia Canary** or **shadPS4**. If the emulator is missing, choose **Download Emulator AppImages** or [import your own file](#8-install-emulators-optional). Embercade only updates a single configured AppImage that it manages. Programs stored elsewhere remain untouched.
 2. Select **Check now** or use **Check all emulators** on the overview. Open **View changes** to see release notes. An unknown installed version needs manual review. Check the version and source before continuing.
 3. Choose **Download update**. You can pause, resume or cancel. **Download emulator updates** on the overview leaves skipped versions and installations needing review alone.
 4. Choose **Install and reopen library** or **Install on exit**. For the latter, select **Quit Embercade** when finished. No Steam restart is needed. A running game or open emulator settings can postpone a switch.
@@ -496,7 +502,7 @@ To update manually, follow these steps.
 2. Download the new AppImage from the [latest GitHub release](https://github.com/RetroGamerGER/Embercade/releases/latest).
 3. [Verify your download](SOFTWARE_UPDATES.md#verifying-the-first-download) and make the AppImage executable if needed.
 4. Open the **new download** with the [setup wizard](#optional-using-the-terminal) using the `wizard` argument. To keep the current layout, choose **Update local AppImage** on the welcome page (1.0.5 or later). **Check existing setup** runs checks only. The full setup also offers **Keep a stable local AppImage copy** under **Desktop integration**.
-5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Embercade Settings → Software Updates**.
+5. Check the version and destination shown by the wizard. For a recognized older AppImage, confirm the exact file to replace. The wizard keeps a backup and reuses the existing filename so Steam and the Games menu can keep opening it. The filename may still contain `1.0`. Check the package version in **Updates & Downloads**.
 
 The quick update keeps your Steam shortcuts and update preferences. If Steam points elsewhere, check its target before starting Embercade. [Older installations that open an AppImage directly](SOFTWARE_UPDATES.md#older-menu-entries) continue to use manual updates. If you prefer a portable file, keep it in your chosen location and update shortcuts yourself.
 

@@ -42,7 +42,8 @@ ZIP while keeping explicit system and game choices. See the
 
 ## 1.0.12 — simpler core maintenance and save protection
 
-[Check for updates](docs/GETTING_STARTED.md#updating-embercade) in one place.
+[Check for updates](docs/GETTING_STARTED.md#updating-embercade) under **Updates & Downloads**.
+Download missing emulator AppImages and cores here. Open individual [setup pages](docs/GETTING_STARTED.md#change-one-setting) from the library, including shortcuts and the setup language.
 Install missing cores for systems in the library, update eligible cores
 together, keep a working version and retry interrupted downloads. Inspect
 the automatic selection for an arcade game or try a core for one launch.

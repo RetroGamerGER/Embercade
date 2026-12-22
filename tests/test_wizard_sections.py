@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from embercade import emulator_install as files, emulator_release as github, emulator_updates as updates
 from embercade.emulator_settings import profile_session
 from embercade.executables import ExecutableResolver
-from embercade.first_run import WIZARD_SECTIONS, read_state, run_action, setup_arguments
+from embercade.first_run import SETTINGS_SECTIONS, WIZARD_SECTIONS, read_state, run_action, setup_arguments
 from embercade.first_run_ui import Wizard, main
 from embercade.host_requirements import _active_routes
 from embercade.paths import EmbercadePaths
@@ -54,8 +54,11 @@ class WizardSectionTests(unittest.TestCase):
         return save_fields(self.config, self.config.read_text(), section, values, self.env)
 
     def test_api_forwards_section_and_separates_cancel_save_and_regular_setup(self):
-        self.assertEqual(set(WIZARD_SECTIONS), set(FIELD_SECTIONS) | {"software", "controller", "ps3", "xbox", "backups"})
-        for section in (*WIZARD_SECTIONS, None):
+        self.assertEqual(set(WIZARD_SECTIONS), set(FIELD_SECTIONS) | {
+            "software", "controller", "ps3", "xbox", "backups", "desktop", "language",
+        })
+        self.assertEqual(set(SETTINGS_SECTIONS) - set(WIZARD_SECTIONS), {"core-downloads", "emulator-downloads"})
+        for section in (*SETTINGS_SECTIONS, None):
             with self.subTest(section=section), patch("embercade.first_run_ui._gtk", return_value=(Mock(), Mock())), \
                     patch("embercade.first_run_ui.Wizard") as cls:
                 wizard = cls.return_value
