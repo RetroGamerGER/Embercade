@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 import threading
 
-from embercade import core_updates
+from embercade import core_adoption, core_updates
 from embercade.first_run import FirstRunError, branding_icon
 from embercade.first_run_ui import Gamepad, _gtk
 from embercade.paths import EmbercadePaths
@@ -34,6 +34,7 @@ _ERRORS = {
                 "Ein Kern hat sich seit der Prüfung geändert. Prüfe vor dem Installieren erneut."),
     "storage": ("Check free space and write access to the core folder.",
                 "Prüfe den freien Speicherplatz und die Schreibrechte für den Kernordner."),
+    "space": ("Not enough free space for the copies.", "Zu wenig freier Speicherplatz für die Kopien."),
     "busy": ("The cores are in use. Try again when the other operation has finished.",
              "Die Kerne werden gerade verwendet. Versuche es nach Abschluss des Vorgangs erneut."),
     "incompatible": ("This core is incompatible with your system.",
@@ -75,6 +76,7 @@ class CoreUpdatesWindow:
         self.config_path = config_path
         self.GLib, self.Gtk = GLib, Gtk
         self.rows = []
+        self.offers = ()
         self.pending = set()
         self.checked = False
         self.cancel = None
@@ -178,6 +180,14 @@ class CoreUpdatesWindow:
             if changed:
                 self._button(t("Different builds", "Abweichende Versionen") + f"  ·  {changed}",
                              lambda: self._list("changes"))
+        if self.offers:
+            if not self.rows:
+                self._label(t("Games can already use external cores. Embercade can update local copies.",
+                              "Spiele können externe Kerne bereits nutzen. Embercade kann lokale Kopien aktualisieren."))
+            index = len(self.buttons)
+            self._button(t("Import existing cores", "Vorhandene Kerne übernehmen") + f"  ·  {len(self.offers)}",
+                         lambda: self._confirm_import(index))
+        if self.rows:
             count = sum(row.backup for row in self.rows)
             if count:
                 self._button(t("Restore previous core", "Vorherigen Kern wiederherstellen") + f"  ·  {count}",
@@ -185,11 +195,25 @@ class CoreUpdatesWindow:
             self._button(t("Installed cores", "Installierte Kerne") + f"  ·  {len(self.rows)}",
                          lambda: self._list("all"))
         else:
-            if not message:
+            if not message and not self.offers:
                 self._label(t("No cores managed by Embercade found.", "Keine von Embercade verwalteten Kerne gefunden."))
             self._button(t("Reload installed cores", "Installierte Kerne neu laden"), lambda: self._start("local"))
         self._button(t("Back", "Zurück"), self.back)
         self._show(focus)
+
+    def _confirm_import(self, index):
+        t = self._t
+        self._page(t("Import existing cores", "Vorhandene Kerne übernehmen"), lambda: self._home(focus=index))
+        size = (sum(item.size for item in self.offers) + 1024**2 - 1) // 1024**2
+        self._label(t("Cores", "Kerne") + f"  ·  {len(self.offers)}  ·  {size} MiB")
+        self._label(t("Embercade will use these copies for games and updates. Your originals stay in place.",
+                      "Embercade nutzt die Kopien für Spiele und Updates. Die Originale bleiben erhalten."))
+        self._label(t("Only import cores from trusted folders.", "Übernimm nur Kerne aus vertrauenswürdigen Ordnern."), True)
+        for folder in sorted({item.path.parent for item in self.offers}):
+            self._label(str(folder))
+        self._button(t("Keep using external cores", "Externe Kerne weiter nutzen"), self.back)
+        self._button(t("Import", "Übernehmen"), lambda: self._start("adopt", self.offers))
+        self._show()
 
     def _list(self, mode, focus=0, selected=None):
         t = self._t
@@ -317,13 +341,14 @@ class CoreUpdatesWindow:
             return
         t = self._t
         titles = {"batch": t("Preparing core updates", "Core-Updates werden vorbereitet"),
+                  "adopt": t("Copying cores", "Kerne werden kopiert"),
                   "pin": t("Saving selection", "Auswahl wird gespeichert"),
                   "local": t("Reading installed cores", "Installierte Kerne werden gelesen"),
                   "check": t("Checking with Libretro", "Vergleich mit Libretro"),
                   "update": t("Installing core", "Kern wird installiert"),
                   "restore": t("Restoring core", "Kern wird wiederhergestellt")}
         self.current = ""
-        self._page(_name(row) if row and action != "batch" else self.heading, self._cancel)
+        self._page(_name(row) if row and action not in ("batch", "adopt") else self.heading, self._cancel)
         self.cancel = threading.Event()
         self.percent = 0
         self.status = self._label(titles[action])
@@ -341,8 +366,12 @@ class CoreUpdatesWindow:
 
         def worker():
             options = {"cancel": self.cancel.is_set, "progress": progress, "config_path": self.config_path}
+            config = self.config_path or self.paths.config / "embercade.toml"
+            offers = None
             try:
-                if action == "batch":
+                if action == "adopt":
+                    rows = core_adoption.adopt(config, row, cancel=self.cancel.is_set, progress=batch_progress)
+                elif action == "batch":
                     options["progress"] = batch_progress
                     rows = core_updates.update_all(self.paths, row, **options)
                 elif action == "pin":
@@ -350,6 +379,7 @@ class CoreUpdatesWindow:
                                             config_path=self.config_path)
                     rows = None
                 elif action in ("local", "check"):
+                    offers = core_adoption.preview(config, cancel=self.cancel.is_set, expected_paths=self.paths)
                     rows = core_updates.scan(self.paths, online=action == "check", **options)
                 else:
                     method = core_updates.update if action == "update" else core_updates.restore
@@ -360,14 +390,26 @@ class CoreUpdatesWindow:
             except Exception:
                 self.GLib.idle_add(self._finish, action, row, None, message, "failed")
             else:
-                self.GLib.idle_add(self._finish, action, row, rows, message, "")
+                self.GLib.idle_add(self._finish, action, row, rows, message, "", offers)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _finish(self, action, selected, rows, message, error):
+    def _finish(self, action, selected, rows, message, error, offers=None):
         self.cancel = None
         if self.closing:
             self._close()
+            return
+        if offers is not None:
+            self.offers = offers
+        if action == "adopt":
+            self.rows, self.offers, self.checked = [], (), False
+            if rows is not None:
+                done, total = len(rows.installed), len(selected)
+                message = self._t(f"Imported {done} of {total}.", f"{done} von {total} übernommen.")
+                error = rows.stopped or (rows.failures[0][1] if rows.failures else "")
+            if error:
+                message += " " + self._t(*_ERRORS.get(error, _ERRORS["failed"]))
+            self._start("local", message=message.strip())
             return
         if action == "batch":
             self._result(selected, core_updates.BatchResult(stopped=error) if error else rows)

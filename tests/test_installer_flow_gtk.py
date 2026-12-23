@@ -55,11 +55,15 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         self.assertIn(Translator(language)(notice),labels)
                 def begin():
                     try:
+                        visit("quick")
+                        wizard._language_settings()
                         visit("language")
                         self.assertEqual(wizard.language, "de")
                         self.assertFalse(config.exists())
                         wizard.language_choice.set_active_id(language)
                         wizard._save_language()
+                        visit("quick")
+                        wizard._go("welcome")
                         visit("welcome")
                         self.assertEqual(read_state(config, environment).language, language)
                         wizard._go("paths"); visit("paths")
@@ -134,7 +138,7 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         self.assertTrue(reopened.configured)
                         wizard._launch()
                         self.assertTrue(wizard.launch_after_close)
-                        self.assertEqual(visited, ["language", "welcome", "paths", "sources", "assets", "emulators", "host", "controller", "controller", "xbox", "ps3", "desktop", "updates", "checks", "finish"])
+                        self.assertEqual(visited, ["quick", "language", "quick", "welcome", "paths", "sources", "assets", "emulators", "host", "controller", "controller", "xbox", "ps3", "desktop", "updates", "checks", "finish"])
                     except BaseException as error:
                         failures.append(error); wizard.window.destroy()
                     return False
@@ -189,6 +193,9 @@ class BilingualInstallerFlowTests(unittest.TestCase):
 
                         def inspect_and_continue():
                             try:
+                                initial = "welcome" if configured else "quick"
+                                self.assertEqual(wizard.page, initial)
+                                wizard._language_settings()
                                 self.assertEqual(wizard.page, "language")
                                 self.assertEqual(wizard.language_choice.get_active_id(), language)
                                 self.assertEqual(wizard.language, language)
@@ -201,7 +208,7 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                                 selected = "en" if language == "de" else "de"
                                 wizard.language_choice.set_active_id(selected)
                                 wizard._save_language()
-                                self.assertEqual(wizard.page, "welcome")
+                                self.assertEqual(wizard.page, initial)
                                 self.assertEqual(wizard.state.configured, configured)
                                 expected = tomllib.loads(text)
                                 expected["installer"]["language"] = selected

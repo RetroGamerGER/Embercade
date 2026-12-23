@@ -202,6 +202,12 @@ XENIA_FUSE_REQUIREMENT = HostRequirement(
     "fuse2", "AppImage FUSE 2 runtime", "fuse2", probe="fuse2",
     reason="user-supplied Xenia AppImage mounting"
 )
+XRANDR_REQUIREMENT = HostRequirement(
+    "display-query", "Display size detection", "xorg-xrandr", executable="xrandr"
+)
+KSCREEN_REQUIREMENT = HostRequirement(
+    "display-query", "Display size detection", "kscreen", executable="kscreen-doctor"
+)
 
 # Only exact logical-core/file mappings verified from repository file lists.
 CORE_ARCH_PACKAGES: Mapping[str, str] = {
@@ -559,9 +565,9 @@ def assess_host(
         requirements.append(HostRequirement("python-cairo", "Standalone decoration drawing", "python-cairo",
                                            probe="python-cairo", required=False))
     if environment.get("GAMESCOPE_WAYLAND_DISPLAY") or (environment.get("DISPLAY") and not environment.get("WAYLAND_DISPLAY")):
-        requirements.append(HostRequirement("display-query", "Display size detection", "xorg-xrandr", executable="xrandr"))
+        requirements.append(XRANDR_REQUIREMENT)
     elif environment.get("WAYLAND_DISPLAY") and "KDE" in desktop:
-        requirements.append(HostRequirement("display-query", "Display size detection", "kscreen", executable="kscreen-doctor"))
+        requirements.append(KSCREEN_REQUIREMENT)
     canary_needed = "xbox360" in active_systems and "xenia-canary" in emulators
     provider_status = inspect_xenia_provider(
         resolver, environment, needed="xbox360" in active_systems and not canary_needed,

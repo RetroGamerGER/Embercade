@@ -104,16 +104,20 @@ def preview(config_path: Path, *, include_empty=False, cancel=None) -> tuple[Off
         missing, resolver = _recommendations(paths, config, cancel, include_empty)
         if not missing:
             return ()
-        builds = core_release.index(cancel)
-        combined = {}
-        for logical, systems in missing.items():
-            names = resolver.binary_candidates(logical)
-            key = next((name for name in names if name in builds), names[0])
-            keys, titles = combined.setdefault(key, (set(), set()))
-            keys.add(logical)
-            titles.update(systems)
-        return tuple(Offer(key, tuple(sorted(keys)), tuple(sorted(titles)), builds.get(key))
-                     for key, (keys, titles) in sorted(combined.items()))
+        return _offers(missing, resolver, core_release.index(cancel))
+
+
+def _offers(missing, resolver, builds):
+    """Group logical aliases, even before a wizard user requests the build list."""
+    combined = {}
+    for logical, systems in missing.items():
+        names = resolver.binary_candidates(logical)
+        key = next((name for name in names if name in builds), names[0])
+        keys, titles = combined.setdefault(key, (set(), set()))
+        keys.add(logical)
+        titles.update(systems)
+    return tuple(Offer(key, tuple(sorted(keys)), tuple(sorted(titles)), builds.get(key))
+                 for key, (keys, titles) in sorted(combined.items()))
 
 
 def _ensure_missing(paths, config_path, item):

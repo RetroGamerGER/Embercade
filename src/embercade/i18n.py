@@ -1297,6 +1297,76 @@ GERMAN.update({
 })
 
 
+GERMAN.update({
+    "Where are your games?": "Wo sind deine Spiele?",
+    "Home network": "Heimnetzwerk",
+    "On this device or a USB drive": "Auf diesem Gerät oder einem USB-Laufwerk",
+    "Choose a collection": "Spielesammlung auswählen",
+    "Your setup": "Deine Einrichtung",
+    "Copy missing Xbox files · {size}": "Fehlende Xbox-Dateien kopieren · {size}",
+    "Application runtime": "Embercade-Laufzeitumgebung",
+    "BIOS verification": "BIOS-Prüfung",
+    "Customize": "Anpassen",
+    "Setup details": "Details zur Einrichtung",
+    "Other systems": "Weitere Systeme",
+    "Games": "Spiele",
+    "Add games later": "Spiele später hinzufügen",
+    "Add games later in {path}": "Spiele kannst du später in {path} hinzufügen.",
+    "All required checks passed.": "Alle erforderlichen Prüfungen bestanden.",
+    "Cancelled": "Abgebrochen",
+    "Check available downloads": "Verfügbare Downloads prüfen",
+    "Check your Internet connection and try again.": "Prüfe deine Internetverbindung und versuche es erneut.",
+    "Check your folders and reconnect the drive if needed. You can try again or choose another folder.": "Prüfe die Ordner und verbinde das Laufwerk bei Bedarf erneut. Du kannst es noch einmal versuchen oder einen anderen Ordner auswählen.",
+    "Checking downloads…": "Downloads werden geprüft…",
+    "Checking your collection…": "Deine Sammlung wird geprüft…",
+    "Choose another folder": "Anderen Ordner auswählen",
+    "Choose another program folder": "Weiteren Ordner mit Emulatoren oder Cores auswählen",
+    "Choose one folder. Embercade will find your games and the programs they need.": "Wähle einen Ordner aus. Embercade sucht darin nach Spielen und den passenden Programmen.",
+    "Choose the folder containing your systems, for example snes and megadrive.": "Wähle den Ordner aus, der deine Systemordner enthält, zum Beispiel snes und megadrive.",
+    "Close the emulator and try again.": "Schließe den Emulator und versuche es erneut.",
+    "Continue without downloads": "Ohne Downloads fortfahren",
+    "Copy missing Xbox files and keep existing saves.": "Fehlende Xbox-Dateien kopieren und Spielstände behalten",
+    "Copy {name} · {size} · {file}": "{name} kopieren · {size} · {file}",
+    "Could not verify or install this item. Try again later.": "Prüfung oder Installation fehlgeschlagen. Versuche es später erneut.",
+    "Details": "Details",
+    "Download missing emulators and cores": "Fehlende Emulatoren und Cores herunterladen",
+    "Downloads · {items}": "Downloads · {items}",
+    "Find games and set up": "Spiele suchen und einrichten",
+    "Free up space and try again.": "Gib Speicherplatz frei und versuche es erneut.",
+    "Import cores for updates (recommended)": "Cores für Updates übernehmen (empfohlen)",
+    "Import for updates · {count} cores · {size}": "Für Updates übernehmen · {count} Cores · {size}",
+    "Install Embercade locally and add it to the Games menu.": "Embercade lokal installieren und ins Spielemenü aufnehmen",
+    "Install required system software": "Benötigte Systemsoftware installieren",
+    "Install with system approval · {packages}": "Mit Systemfreigabe installieren · {packages}",
+    "Installed · {count}": "Installiert · {count}",
+    "Libretro cores · {count}": "Libretro-Cores · {count}",
+    "Libretro provides test builds. Their size is unknown until download.": "Libretro bietet Testversionen an. Die Größe ist erst beim Download bekannt.",
+    "Looking for games and programs…": "Spiele und Programme werden gesucht…",
+    "Manual setup": "Manuell einrichten",
+    "Multiple local versions found. Choose one in manual setup.": "Mehrere Versionen gefunden. Wähle eine davon in der manuellen Einrichtung aus.",
+    "Needs attention · {items}": "Noch offen · {items}",
+    "No supported games found here. Choose a different folder or add games later.": "Hier wurden keine unterstützten Spiele gefunden. Wähle einen anderen Ordner oder füge Spiele später hinzu.",
+    "On my home network (NAS)": "Im Heimnetzwerk (NAS)",
+    "Only import programs you trust. See the sources under Details.": "Übernimm nur Programme, denen du vertraust. Unter „Details“ findest du die Quellen.",
+    "Only part of this folder could be checked. Choose a more specific folder.": "Nur ein Teil des Ordners konnte geprüft werden. Wähle bei Bedarf einen Unterordner.",
+    "Reconnect your drive or network folder, then try again.": "Verbinde dein Laufwerk oder den Netzwerkordner und versuche es erneut.",
+    "Review choices": "Auswahl prüfen",
+    "Set up and start": "Einrichten und starten",
+    "Setting up Embercade…": "Embercade wird eingerichtet…",
+    "Settings changed. Check your selection again.": "Die Einstellungen haben sich geändert. Prüfe deine Auswahl erneut.",
+    "Some items need attention. You can set them up later.": "Einige Dinge fehlen noch. Du kannst sie später einrichten.",
+    "Some programs are unavailable. See Details or continue with the rest.": "Einige Programme sind nicht verfügbar. Öffne „Details“ oder fahre mit den übrigen fort.",
+    "Systems found · {count}   {systems}": "Gefundene Systeme · {count}   {systems}",
+    "Try again": "Erneut versuchen",
+    "Turn off to keep using external cores already found by RetroArch. Originals are preserved.": "Deaktivieren, um bereits erkannte externe Cores weiter zu verwenden. Die Originale bleiben erhalten.",
+    "Use local emulator files": "Vorhandene Emulatoren verwenden",
+    "Use the detected PSP system files.": "Gefundene PSP-Systemdateien verwenden",
+    "Your games stay where they are. You can change every setting later.": "Deine Spiele bleiben an ihrem Speicherort. Du kannst alle Einstellungen später ändern.",
+    "System software": "Systemsoftware",
+    "Your system will install these packages and their dependencies after authorization.\n{packages}": "Nach deiner Freigabe installiert dein System diese Pakete und die dafür benötigte Software.\n{packages}"
+})
+
+
 def system_language(environment: Mapping[str, str] | None = None) -> str:
     env = os.environ if environment is None else environment
     locale = next((env[key] for key in ("LC_ALL", "LC_MESSAGES", "LANG") if env.get(key)), "en")
@@ -1312,3 +1382,31 @@ class Translator:
     def __call__(self, message: str, **fields) -> str:
         text = GERMAN.get(message, message) if self.language == "de" else message
         return text.format(**fields) if fields else text
+
+
+_NETWORK_DE = {
+    "Opening the folder… Sign in if your computer asks.":
+        "Ordner wird geöffnet… Melde dich an, wenn dein Computer danach fragt.",
+    "You may need to reconnect this folder after signing in again.":
+        "Nach der nächsten Anmeldung musst du diesen Ordner eventuell neu verbinden.",
+    "Folder with your collection": "Ordner mit deiner Sammlung",
+    "Enter a name such as NAS or NAS/Games. Leave out your username and password.":
+        "Gib einen Namen wie NAS oder NAS/Spiele ein. Lass Benutzername und Passwort weg.",
+    "Server or server/folder": "Server oder Server/Ordner",
+    "Connect": "Verbinden",
+    "Choose a shared folder on {server}.": "Wähle einen freigegebenen Ordner auf {server}.",
+    "Folder · {name}": "Ordner · {name}",
+    "Already connected": "Bereits verbunden",
+    "Looking for network storage…": "Netzwerkspeicher werden gesucht…",
+    "Connect only to a server you know.": "Verbinde dich nur mit einem Server, den du kennst.",
+    "Server · {name}": "Server · {name}",
+    "No server found. Check your home network or enter a name.":
+        "Kein Server gefunden. Prüfe dein Heimnetz oder gib einen Namen ein.",
+    "Enter a server name": "Servernamen eingeben",
+    "Choose a connected folder": "Verbundenen Ordner auswählen",
+    "Search again": "Erneut suchen",
+    "Check the name. For example, enter NAS/Games.": "Prüfe den Namen. Gib zum Beispiel NAS/Spiele ein.",
+    "Cannot open the folder. Try NAS/Games or connect it in your file manager first.":
+        "Ordner nicht erreichbar. Probiere NAS/Spiele oder verbinde den Ordner zuerst im Dateimanager.",
+}
+GERMAN.update(_NETWORK_DE)

@@ -277,6 +277,10 @@ class SectionGtkTests(unittest.TestCase):
 
     def test_initial_language_and_download_choices_are_reachable_with_the_dpad(self):
         wizard = self.open(None)
+        self.press("up")
+        self.assertEqual(wizard._focused_control().get_label(), wizard._t("Language"))
+        self.press("a")
+        self.assertEqual(wizard.page, "language")
         self.press("a")
         self.assertEqual(wizard.language, "en")
         self.press("down")
@@ -307,6 +311,7 @@ class SectionGtkTests(unittest.TestCase):
         from tests.test_emulator_install import metadata
         from tests.test_emulator_release import IMAGE, PS_FILE, archive
         wizard = self.open(None)
+        wizard._go("assets")
         wizard._go("emulators")
         page = wizard.emulator_page
         self.assertFalse(page.install_button.get_sensitive())
@@ -635,7 +640,7 @@ class SectionGtkTests(unittest.TestCase):
                 self.button("b")
                 full = self.open(None)
                 self.assertEqual(full.language, saved or "en")
-                self.assertEqual(full.page, "language")
+                self.assertEqual(full.page, "quick")
                 self.button("b")
                 self.assertEqual(path.read_text(), xml)
                 self.assertEqual(self.config.read_text(), text)

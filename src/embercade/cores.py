@@ -284,11 +284,13 @@ class LibretroCoreResolver:
             overrides[name] = Path(value).expanduser().absolute()
 
         core_entries: list[SearchDirectory] = []
-        if configured_directory:
-            core_entries.append(
-                SearchDirectory(Path(configured_directory).expanduser().absolute(), "embercade-config", "user", True)
-            )
         managed = EmbercadePaths.from_environment(env, config=config).data / "cores"
+        if configured_directory:
+            configured = Path(configured_directory).expanduser().absolute()
+            # A profile can explicitly name the standard managed directory.
+            # Only an exact path is managed. Linked aliases remain external.
+            if configured != managed:
+                core_entries.append(SearchDirectory(configured, "embercade-config", "user", True))
         core_entries.append(SearchDirectory(managed, "embercade-managed", "user", True))
         if path := user_settings.get("libretro_directory"):
             core_entries.append(SearchDirectory(path, "retroarch-user-config", "user", True))

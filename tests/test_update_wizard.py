@@ -380,6 +380,7 @@ class WizardUpdatesGtkTests(unittest.TestCase):
 
     def test_controller_choice_and_unsubmitted_navigation(self):
         w = self.wizard
+        w._go("desktop")
         w._go("updates")
         self.assertTrue(w.update_buttons["notify"].get_active())
         self.press("down")

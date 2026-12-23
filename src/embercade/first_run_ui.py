@@ -26,6 +26,7 @@ from embercade.first_run import (
 from embercade.version import FRONTEND_PRODUCT_LABEL, __version__
 from embercade.i18n import Translator, system_language
 from embercade.paths import EmbercadePaths
+from embercade.guided_setup_ui import Guide, GUIDE_PAGES, GUIDE_STEPS
 from embercade.host_install import TerminalInstallation
 from embercade.host_requirements import PACMAN_UNAVAILABLE, Pacman, read_os_release
 from embercade.file_chooser import controller_picker_input, create_chooser, native_portal_available, validate_selection
@@ -184,7 +185,10 @@ class Wizard:
         interface_language = frontend_language() if section and section != "language" else None
         self.language = interface_language or self.state.language or system_language()
         self._language_return: str | None = None
-        self.page = "host" if section == "software" else section or "language"
+        self.history = []
+        self.network_page = None
+        self.guide = Guide(self)
+        self.page = "host" if section == "software" else section or ("welcome" if self.state.configured else "quick")
         self.busy = False
         self.folder_dialog = None
         self.message_dialog = None
@@ -241,6 +245,7 @@ class Wizard:
             checkbutton.emulator check { min-width: 20px; min-height: 20px; margin-right: 10px; }
             checkbutton.emulator:checked { background: #49241f; }
             checkbutton.emulator:checked check { background: #b84324; color: white; }
+            label.current-control { background: #49241f; border-radius: 6px; }
             .current-control, combobox.current-control button {
                 border-color: #ffba72; box-shadow: inset 0 0 0 2px #ffba72;
             }
@@ -299,6 +304,8 @@ class Wizard:
 
     def _quit(self, *_args) -> None:
         self.closed = True
+        if self.network_page:
+            self.network_page.cancel()
         self.GLib.source_remove(self.pad_source)
         self.pad.close()
         if self.Gtk.main_level():
@@ -331,6 +338,8 @@ class Wizard:
             if not self.pad.previous:
                 self._controller_release_pending = False
             return True
+        if getattr(self, "network_page", None) and self.page == "network" and self.network_page.dialog_input(buttons):
+            return True
         for button in buttons:
             # A nested modal loop may consume a whole new sequence of input.
             # Never replay the remaining edges from the tick that opened it.
@@ -361,6 +370,8 @@ class Wizard:
                             self._gamepad_activation_pending = True
                             self.GLib.idle_add(self._activate_gamepad_button, focused)
                         return True
+                    elif self.page == "details":
+                        self._focus_step(1)
                     elif self.focusables:
                         self.focusables[0].grab_focus()
         return True
@@ -394,7 +405,7 @@ class Wizard:
         control = focused.get_ancestor(self.Gtk.ComboBox) or focused
         self._marked_control = control
         control.get_style_context().add_class("current-control")
-        if not self.section and self.page != "emulators" and not isinstance(control, self.Gtk.ComboBox):
+        if not self.section and self.page not in GUIDE_PAGES and self.page != "emulators" and not isinstance(control, self.Gtk.ComboBox):
             self.controls_hint.set_text(self._t("Controller: ↑/↓ select  ·  A confirm  ·  B back  ·  X use folder"))
         elif isinstance(control, self.Gtk.ComboBox):
             self.controls_hint.set_text(self._t("↑/↓ Select  ·  A Change selection  ·  B Back"))
@@ -425,6 +436,9 @@ class Wizard:
         label.set_xalign(0)
         label.set_line_wrap(True)
         label.set_max_width_chars(85)
+        if self.page in GUIDE_PAGES:
+            from gi.repository import Pango
+            label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         label.set_selectable(False)
         if title:
             label.get_style_context().add_class("title")
@@ -482,6 +496,22 @@ class Wizard:
         return entry
 
     def _go(self, page: str) -> None:
+        if not self.section and self.page != page and hasattr(self, "history"):
+            focused = self._focused_control()
+            index = self.focusables.index(focused) if focused in self.focusables else 0
+            self.history.append((self.page, index))
+        self._show_page(page)
+
+    def _previous(self):
+        if not self.history:
+            self.window.destroy()
+            return
+        page, index = self.history.pop()
+        self._show_page(page)
+        if page != "updates" and index < len(self.focusables):
+            self.focusables[index].grab_focus()
+
+    def _show_page(self, page):
         self.page = page
         if page == "controller":
             self.controller_report = controller_compat.status()
@@ -499,7 +529,13 @@ class Wizard:
             else:
                 self.window.destroy()
             return
+        if self.page == "network":
+            self.network_page.back()
+            return
         self._remember_visible_fields()
+        if getattr(self, "history", None) or self.page in GUIDE_PAGES:
+            self._previous()
+            return
         pages = {"paths": "welcome", "controller": "host", "sources": "paths",
                  "assets": "sources", "emulators": "assets", "host": "emulators", "xbox": "controller",
                  "ps3": "xbox", "desktop": "ps3", "updates": "desktop", "checks": "updates", "finish": "checks",
@@ -534,6 +570,7 @@ class Wizard:
 
     def _render(self) -> None:
         self._clear()
+        self.root.set_spacing(10 if self.page in {"details", "review", "customize", "ready"} else 14)
         pages = {"welcome": 'Welcome', "paths": 'Your games and system files',
                  "controller": 'Controller & Hotkeys', "sources": 'More emulator files',
                  "assets": 'Additional system files',
@@ -549,7 +586,8 @@ class Wizard:
             pages.update(desktop="Desktop and Steam", language="Setup language")
         pages["core-downloads"] = "Download RetroArch cores"
         pages["emulator-downloads"] = "Download emulator AppImages"
-        groups = () if self.section else STEPS
+        pages.update(GUIDE_PAGES)
+        groups = () if self.section else self._steps()
         current = next((index for index, (_, group) in enumerate(groups) if self.page in group), 0)
         self.step_progress.set_fraction(self._step_fraction())
         # A wrapping sidebar can make GTK reserve more than 720px of height
@@ -567,6 +605,8 @@ class Wizard:
         self._header(pages[self.page])
         if self.core_page is not None:
             self.core_page.render()
+        elif self.page in GUIDE_PAGES:
+            self.guide.render()
         elif self.page == "backups":
             from embercade.backups_ui import BackupPage
             if not hasattr(self, "backup_page"):
@@ -592,7 +632,8 @@ class Wizard:
             self._label('Installer supports Arch-based Linux distributions.')
             if self.state.configured:
                 self._label('Your existing setup was found. You can check it now or change its settings.')
-                self._button('Check existing setup', lambda: self._go("checks"))
+                self._button('Check existing setup', self.guide.check)
+                self._button("Find games and set up", lambda: self._go("quick"))
                 if os.environ.get("EMBERCADE_APPIMAGE") == "1" and os.environ.get("APPIMAGE"):
                     self._migration_button(quick=True)
                     self._button("Update local AppImage", lambda: self._save_desktop(quick=True))
@@ -781,9 +822,11 @@ class Wizard:
                 self._button('Start Embercade', self._launch)
             self._button('Finish', self.window.destroy)
             self._button('Change settings', lambda: self._go("paths"))
-        if not self.section and self.page != "language" and self.core_page is None:
+        if not self.section and self.page not in {"language", "network", "customize", "details"} and self.core_page is None:
             self._button("Language", self._language_settings)
-        if not self.section:
+        if self.page in GUIDE_PAGES:
+            self.controls_hint.set_text(self._t("↑/↓ Select  ·  A Confirm  ·  B Back"))
+        elif not self.section:
             self.controls_hint.set_text(self._t('Controller: ↑/↓ select  ·  A confirm  ·  B back  ·  X use folder'))
         self.window.show_all()
         if self.page == "updates" and self.update_buttons:
@@ -797,6 +840,7 @@ class Wizard:
         if self.page in {"folders", "bios"}:
             if self.page == "folders" and not self.state.configured:
                 self._label("A saved folder is unavailable. Reconnect your drive or choose another folder, then save.")
+                self._button("Try again", self.guide.retry)
             else:
                 self._label("Choose your existing folders. Embercade only reads them; nothing is copied.", muted=True)
             if self.page == "folders":
@@ -988,7 +1032,8 @@ class Wizard:
         self.controller_test_summary = self._label("Exit combination detected and released." if tested else "The exit combination has not been tested in this session.", muted=True)
         self._button("Test exit combination", self._start_controller_test)
         self._label("The test checks the controller shown in the dialog. Then test exiting a real game from Player 1.", muted=True)
-        self._button("Save and return" if self.section else "Continue", self._save_controller)
+        direct = self.section or (self.history and self.history[-1][0] == "welcome")
+        self._button("Save and return" if direct else "Continue", self._save_controller)
         self._button("Back", self._back)
 
     def _save_controller(self) -> None:
@@ -1009,7 +1054,10 @@ class Wizard:
             self._section_done()
             return
         self.state = read_state(self.state.config_path)
-        self._go("xbox")
+        if getattr(self, "history", None) and self.history[-1][0] == "welcome":
+            self._previous()
+        else:
+            self._go("xbox")
 
     def _adjust_controller(self, operation: str) -> None:
         if self.busy or self.message_dialog is not None:
@@ -1437,7 +1485,12 @@ class Wizard:
         self.state = read_state(self.state.config_path)
         if getattr(self, "last_report", None) is not None:
             self.doctor_output = self._status_text(self.last_report)
-        self._go(self._language_return or "welcome")
+        if getattr(self, "history", None) and self._language_return:
+            self._previous()
+            if self.page == "review":
+                self.guide.refresh()
+        else:
+            self._go(self._language_return or "welcome")
 
     def _bootstrap(self) -> None:
         if self.busy or self.message_dialog is not None:
@@ -1517,10 +1570,14 @@ class Wizard:
         if self.section and outcome == "success":
             self._section_done()
 
+    def _steps(self):
+        return GUIDE_STEPS if self.page in GUIDE_PAGES or self.page == "welcome" else STEPS
+
     def _step_fraction(self):
         if self.section:
             return 0.0
-        return next(index / (len(STEPS) - 1) for index, (_, group) in enumerate(STEPS) if self.page in group)
+        groups = self._steps()
+        return next(index / (len(groups) - 1) for index, (_, group) in enumerate(groups) if self.page in group)
 
     def _refresh_page(self, result, page=None):
         report = self._status(result)
@@ -1838,7 +1895,7 @@ class Wizard:
         self.launch_after_close = True
         self.window.destroy()
 
-    def _choose_directory(self, entry, *, file: bool = False) -> None:
+    def _choose_directory(self, entry, *, file: bool = False) -> str | None:
         if self.folder_dialog is not None:
             return
         Gtk = self.Gtk
@@ -1894,6 +1951,8 @@ class Wizard:
             self._message("Location unavailable", "Choose an available local folder or file. Mount network shares before selecting them. Your previous selection is unchanged.", error=True)
         if not parent_closed:
             getattr(entry, "browse_button", entry).grab_focus()
+            return selected if accepted else None
+        return None
 
     def _folder_input(self, button: str) -> None:
         dialog = self.folder_dialog
