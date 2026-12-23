@@ -4,146 +4,102 @@
 
 <h1 align="center">Embercade</h1>
 
-![Embercade – classic consoles against an orange sunset](docs/images/embercade-poster.jpg)
-
 <p align="center"><strong>Your retro games. Your Linux desktop.</strong></p>
 
-Embercade brings the console-style experience of Batocera and RetroBat to your existing Linux desktop. Browse your collection with a controller, launch a game and return to your library or desktop when you're done. No separate gaming operating system or dual boot required.
+Browse your collection with a controller, launch a game and come back to your library when you quit. Embercade brings Batocera’s EmulationStation frontend and your emulators together on the Linux desktop you already use.
 
-**[Download Embercade](https://github.com/RetroGamerGER/Embercade/releases/latest)** · [Getting started](docs/GETTING_STARTED.md) · [Supported systems](docs/COMPATIBILITY_1_0.md)
+**[Download Embercade](https://github.com/RetroGamerGER/Embercade/releases/latest)** · [First setup](#download-and-installation) · [Supported systems](docs/COMPATIBILITY_1_0.md) · [Get help](#help-and-feedback) · [AI and maintenance](#development-and-maintenance)
+
+**Embercade 1.0.12** · x86-64 · Pacman · CPython 3.14 at `/usr/bin/python`<br>
+**Installer supports Arch-based Linux distributions.**
+
+![Embercade — classic consoles against an orange sunset](docs/images/embercade-poster.jpg)
 
 ## Why I created Embercade
 
-After switching from Windows to Linux, there was one thing I really missed: **RetroBat**.
+When I switched from Windows to Linux, I missed **RetroBat**. I loved being able to browse my games by their covers, watch a preview and start playing from the couch. I wanted to keep that experience, right down to the artwork and videos, on my everyday Linux desktop.
 
-I loved having my games, artwork, videos and emulators together in one place. Batocera offered much of that experience, but I wanted to use it without leaving my regular Linux desktop.
+I built Embercade for my own collection. Now I can launch it from my desktop or Steam and do the rest with a controller.
 
-So I started building Embercade.
-
-What began as something I wanted for my own computer eventually became a project I wanted to share with other Linux users.
-
-**Embercade isn't intended to replace Batocera, RetroBat or ES-DE.** It's another way to enjoy retro gaming on Linux, built on work from the communities behind these projects.
-
-## What Embercade offers
-
-### 🎮 Your games in one place
-
-Browse your collection through Batocera's EmulationStation frontend using a controller. Embercade supports RetroArch/Libretro and a range of standalone emulator routes, including Dolphin, PCSX2, RPCS3 and Xemu. Actual compatibility depends on the game, emulator and your installed software.
-
-### 🖼️ ScreenScraper integration
-
-A game library feels better when it's more than a list of filenames. ScreenScraper can add artwork, descriptions, screenshots, videos and other information right from the frontend.
-
-Already using RetroBat or Batocera? Embercade can reuse compatible `gamelist.xml` files and their existing media, provided the referenced paths remain accessible on Linux. **You don't have to scrape everything again.**
-
-### 🏆 RetroAchievements
-
-Sign in with your RetroAchievements account to earn achievements in supported emulators. You can also view your profile, achievement lists and progress directly in the frontend by entering your **own optional Web API key**.
-
-Emulator achievements continue to use the normal player login; a Web API key is only needed for the additional frontend views. Embercade doesn't distribute a shared personal key.
-
-### 🎨 Themes, bezels and shaders
-
-- **Theme Downloader:** Browse, preview and install community themes from within EmulationStation.
-- **Console decorations:** Select from the official RetroBat bezel collection where supported.
-- **Shaders:** Choose optional effects from your host's `libretro-shaders-slang` package. Effects are off by default.
-
-Embercade includes **Carbon** as its default theme. You can download another look whenever you like.
-
-### 🖥️ Stay on your Linux desktop
-
-Start Embercade from your desktop or add it to Steam, complete with library artwork. Play with a controller and return to EmulationStation when you're done. Embercade keeps its managed settings and saves separate from your normal emulator profiles where supported.
-
-### 🛠️ Guided setup
-
-The English/German setup wizard helps you configure game and BIOS folders, controller shortcuts, optional host software and desktop integration. Bring your own legally obtained games and system files. Embercade bundles no games, BIOS files, firmware, emulators or Libretro cores.
-
-**Version 1.0.12** brings Embercade, emulator and [core updates](docs/GETTING_STARTED.md#updating-retroarch-cores) together in **Updates & Downloads**. Download missing AppImages and cores from this menu or [change a single setting](docs/GETTING_STARTED.md#change-one-setting) without repeating setup. You can update eligible cores together or keep a working version. Try another core for one launch and opt into [automatic save backups](docs/GETTING_STARTED.md#backups).
-
-**Version 1.0.11** adds [RetroArch core updates](docs/GETTING_STARTED.md#updating-retroarch-cores) with a backup for each core. [MAME Auto](docs/GETTING_STARTED.md#choosing-a-mame-core) checks arcade ZIPs against the installed cores. You can still choose a core for one game or the whole system.
-
-**Version 1.0.10** adds an optional [Install emulators](docs/GETTING_STARTED.md#8-install-emulators-optional) step for Xenia Edge, Xenia Canary and shadPS4. Choose with your controller, review the GitHub versions and download sizes, then confirm. You can also use your own files or add a missing emulator later under **Embercade Settings → Change Setup**. Existing installations stay in place.
-
-Embercade focuses on older systems. Consoles still sold new at retail are outside its scope.
-
-### Check a system before playing
-
-Open **Embercade Settings → System Check** to find missing emulators, cores, libraries and system files. Start with systems in your library, show only issues or include all supported systems. Select a result for the expected file and suggested next step. If a game fails to start, open the check from the error message to include that game's settings. [How to use System Check](docs/GETTING_STARTED.md#system-check)
-
-**Version 1.0.9** adds [Xenia Canary and per-game selection](docs/GETTING_STARTED.md#choosing-an-xbox-360-emulator). Hold **A** on an Xbox 360 game to choose Edge or Canary. They share your existing profiles and saves. Open **Embercade Settings → [Backups](docs/GETTING_STARTED.md#backups)** to protect or recover saves and emulator settings.
-
-**Version 1.0.8** adds [Emulator Updates](docs/GETTING_STARTED.md#updating-emulators) for your managed Xenia Edge and shadPS4 AppImages. Select the emulator under **Updates & Downloads**. Set a different update mode for each emulator, install when you quit or return to the previous version with your controller.
-
-**Version 1.0.7** adds [Change Setup](docs/GETTING_STARTED.md#change-one-setting), **Recent Launch Errors** and **System Information** to Embercade Settings. Use your controller to change a folder or exit shortcut and return to the library. You can also check an affected system directly from its last error.
-
-[Changes in 1.0.5](docs/RELEASE_1_0_5.md) cover profile recovery, controller reconnection, display changes and catalog corrections. Older installations can [switch to the update starter](docs/SOFTWARE_UPDATES.md#one-time-setup-for-older-installations) once and keep their Steam shortcuts.
-
-## Screenshots
-
-These are screenshots from a real Embercade 1.0 installation — not mockups.
-
-**Theme shown:** Most frontend screenshots use **AI-Hypertocera**, an optional community theme available through Embercade's built-in **Theme Downloader**. The included default theme is **Carbon**.
-
-### Browse consoles and games
-
-![Mega Drive system selection using AI-Hypertocera](docs/images/showcase/console-selection.jpg)
-
-*Choose a system with your controller.*
-
-![Super Nintendo game library with information and a video preview](docs/images/showcase/game-library.jpg)
-
-*Browse your games with artwork, descriptions, videos and metadata.*
-
-### Console decorations
-
-![Great Giana Sisters running with a Commodore 64 bezel](docs/images/showcase/c64-gameplay.jpg)
-
-*Great Giana Sisters with a Commodore 64 decoration from the RetroBat collection.*
-
-### Themes and achievements
-
-| Theme Downloader | RetroAchievements |
-| --- | --- |
-| <img src="docs/images/showcase/theme-downloader.jpg" alt="Embercade Theme Downloader" width="470"> | <img src="docs/images/showcase/retroachievements.jpg" alt="RetroAchievements settings with personal Web API key" width="470"> |
-| Download and switch community themes. | Use your account and optionally add your own Web API key for frontend progress views. |
-
-### Setup wizard
-
-| Host-software checks | Optional Xbox setup |
-| --- | --- |
-| <img src="docs/images/showcase/host-software.jpg" alt="Host software readiness checks" width="470"> | <img src="docs/images/showcase/xbox-setup.jpg" alt="Xbox setup options in the Embercade wizard" width="470"> |
-| Check host requirements and offer optional software. | Configure a separate Xbox profile and import or create EEPROM data. |
+**Coming from RetroBat or Batocera?** You can [reuse a compatible library](docs/ADVANCED_USAGE.md#reuse-a-retrobat-or-batocera-library), including `gamelist.xml` and existing media, as long as Linux can reach the paths they reference.
 
 ## Download and installation
 
-**[Get the latest AppImage and matching sources](https://github.com/RetroGamerGER/Embercade/releases/latest)**
+Bring your own legally obtained games and any required BIOS or firmware files. The AppImage bundles no games, BIOS files, firmware, emulators or Libretro cores. The wizard can help install selected emulators and download missing cores.
 
-Embercade targets **x86-64 Linux**. **Installer supports Arch-based Linux distributions.**
+1. **Check your system.** You need the host Python version listed above, GTK3 with PyGObject for setup, and Bubblewrap at runtime. See the [full requirements](docs/APPIMAGE.md#bundle-and-host-boundary).
+2. **Get the AppImage.** Under [Release assets](https://github.com/RetroGamerGER/Embercade/releases/latest), choose the file ending in `-x86_64.AppImage`. Follow the [first-download signature check](docs/SOFTWARE_UPDATES.md#verifying-the-first-download) before running it. That check currently uses the terminal.
+3. **Allow it to run.** In Dolphin, right-click the file and choose **Properties → Permissions → Allow executing file as program**. In GNOME Files, enable execution in **Properties**. Double-click the AppImage.
+4. **Point Embercade at your collection.** Choose English or German, then select your games and BIOS folders. Your games stay in place. You can skip the PSP and Xbox files for now. Review any optional Pacman packages before confirming.
+5. **Test your way back.** Set an exit shortcut such as **Back/Select + Start** and choose **Test exit combination**. Select **Start Embercade**, launch a game, then try the shortcut to return to your library.
 
-Optional host software uses your configured Pacman repositories and is installed only after your confirmation.
+[Illustrated setup guide](docs/GETTING_STARTED.md) · [Terminal alternative](docs/GETTING_STARTED.md#optional-using-the-terminal) · [Steam integration](docs/STEAM_INTEGRATION.md)
 
-PSP and Xbox system files are optional during general setup. Leave their fields empty or choose **Skip for now**; add complete system-specific files later when you want to use those systems. Existing working settings are kept.
+<details>
+<summary>Preview the setup wizard</summary>
 
-The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Handheld Edition with Steam/Gamescope**. This is not a guarantee of compatibility with every GPU, distribution or game.
+| Check host software | Configure Xbox when you need it |
+| --- | --- |
+| <img src="docs/images/showcase/host-software.jpg" alt="The wizard lists installed and missing software" width="470"> | <img src="docs/images/showcase/xbox-setup.jpg" alt="Optional Xbox profile and EEPROM settings" width="470"> |
 
-The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
+</details>
 
-Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.12. Substitute the exact filename you downloaded.
+## What Embercade offers
 
-```sh
-chmod +x Embercade-1.0.12-x86_64.AppImage
-./Embercade-1.0.12-x86_64.AppImage
-```
+![Super Nintendo library showing box art, game information and a video preview](docs/images/showcase/game-library.jpg)
 
-See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.
+*From a real Embercade installation. The theme shown here is **AI-Hypertocera**, available through the Theme Downloader. Embercade ships with **Carbon**.*
 
-Manage application updates under **Updates & Downloads → Embercade**. First setup selects **Notify me only**. A managed official AppImage can also download updates automatically and install them on exit. Existing downloads through v1.0.2 need a [first manual upgrade](docs/GETTING_STARTED.md#updating-embercade).
+- **Browse and play.** Launch games with RetroArch or standalone emulators including Dolphin, PCSX2, RPCS3 and Xemu. Hold **A** and choose **Launch once with core** to try an alternative without changing your default. [MAME Auto](docs/GETTING_STARTED.md#choosing-a-mame-core) can explain which core it chose.
+- **Fill in missing artwork.** Use [ScreenScraper](docs/GETTING_STARTED.md#add-artwork-and-videos-with-screenscraper) to add covers, descriptions and videos. Scraping can update `gamelist.xml` and save media in your collection.
+- **Earn achievements.** Sign in to [RetroAchievements](docs/GETTING_STARTED.md#enable-retroachievements) to earn achievements in supported emulators. Your own optional Web API key adds profile and progress views inside Embercade.
+- **Make it yours.** Browse community themes, choose a RetroBat bezel or turn on shaders from the host’s `libretro-shaders-slang` package. Shaders are off by default.
 
-### Known limitation: 16:10 bezels
+### Screenshots
 
-Some decorations designed for 16:9 displays may be cropped or incorrectly aligned on 16:10 screens. This was observed on the test laptop in both RetroArch and standalone emulators. The issue is documented and isn't yet fixed. You can disable the decoration using **Decoration → None**.
+| Choose a console | Play with a console bezel |
+| --- | --- |
+| <img src="docs/images/showcase/console-selection.jpg" alt="Mega Drive selected in the AI-Hypertocera theme" width="470"> | <img src="docs/images/showcase/c64-gameplay.jpg" alt="Great Giana Sisters with a Commodore 64 bezel from RetroBat" width="470"> |
+| **Theme Downloader** | **RetroAchievements** |
+| <img src="docs/images/showcase/theme-downloader.jpg" alt="Browse community themes in the Theme Downloader" width="470"> | <img src="docs/images/showcase/retroachievements.jpg" alt="RetroAchievements settings for account and frontend progress" width="470"> |
 
-For detailed system coverage, see [Compatibility 1.0](docs/COMPATIBILITY_1_0.md).
+### A simple rule
+
+Embercade focuses on older systems. Consoles still sold new at retail are outside the project’s scope.
+
+## Updates and save backups
+
+**Upgrading from 1.0.11?** Start in **Embercade Settings → Software Updates**. On 1.0.12, open **Updates & Downloads** from the main menu. Versions up to 1.0.2 need a [first manual upgrade](docs/SOFTWARE_UPDATES.md#one-time-setup-for-older-installations).
+
+| What you want to do | Where to go in 1.0.12 |
+| --- | --- |
+| Update Embercade | **Updates & Downloads → Embercade**. The default is **Notify me only**. A managed installation can install updates on exit. |
+| Install or update Xenia Edge, Xenia Canary or shadPS4 | Choose the emulator under [Updates & Downloads](docs/GETTING_STARTED.md#updating-emulators). |
+| Keep a working core | Open [RetroArch Core Updates](docs/GETTING_STARTED.md#updating-retroarch-cores) and select **Keep this version**. You can update the rest together or restore the previous core. |
+| Protect saves before changing cores | In **Embercade Settings → [Backups](docs/GETTING_STARTED.md#backups) → Backup options**, set **Automatic save backups** to **Before core updates**. The default is **Disabled**. |
+
+The Embercade release signature covers Embercade itself. Third-party downloads have [separate checks](docs/SOFTWARE_UPDATES.md#retroarch-core-updates). Libretro nightly builds can introduce regressions.
+
+## Help and feedback
+
+**A game won’t launch?** Open **Embercade Settings → [System Check](docs/GETTING_STARTED.md#system-check)** or run the check from the launch error. Select a result to see which file or program is missing. You can [change one setting](docs/GETTING_STARTED.md#change-one-setting) without repeating setup.
+
+**A bezel is cropped on a 16:10 display?** Some 16:9 decorations still misalign in RetroArch and standalone emulators. Choose **Decoration → None** to disable them.
+
+[Report a problem](https://github.com/RetroGamerGER/Embercade/issues) with your Embercade version, distribution, GPU, desktop or Gamescope session, emulator or core, and steps to reproduce it. Please remove private paths and account details. Keep games, BIOS files and API keys out of reports.
+
+## Development and maintenance
+
+I’m [RetroGamerGER](https://github.com/RetroGamerGER). I use ChatGPT and Codex extensively to develop Embercade. Dot helps me follow issues and pull requests. Astra and Codex help reproduce bugs, prepare patches and run tests. As the maintainer, I review changes, test on my own hardware and take responsibility for what I merge and release.
+
+I use Embercade myself and plan to maintain it for the long term. Even in quiet months, a Python update or a new graphics driver can affect a working library. My [maintenance plan](MAINTENANCE.md) covers compatibility checks, security reports and recovery tests.
+
+| Project health | Current scope |
+| --- | --- |
+| Active development and maintenance | [1.0.12 release notes](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.12) · [Release history](https://github.com/RetroGamerGER/Embercade/releases) |
+| Tested environments | Garuda KDE Plasma on Wayland and CachyOS Handheld Edition with Steam/Gamescope. See [game and system coverage](docs/COMPATIBILITY_1_0.md). |
+| Hardware check · 10 Dec 2026 | [Graphics fix for 1.0.2](https://github.com/RetroGamerGER/Embercade/issues/1#issuecomment-7593212562) tested on an RTX 4080 Laptop GPU and an RX 9070 XT. |
+| Planned for 1.1 | Installation and update tests on Debian, Ubuntu, Linux Mint and Fedora. Track progress in the [roadmap](ROADMAP.md). |
 
 ## A special thank you to the community ❤️
 
@@ -167,16 +123,11 @@ Embercade wouldn't exist without the developers, artists and communities who hav
 
 ## Licensing and source code
 
-Embercade is a **free, non-commercial, source-available community project**. Its independently developed client code uses **PolyForm Noncommercial 1.0.0**. Original Embercade documentation and branding use **CC BY-NC-SA 4.0** for rights held by the project owner.
+Embercade is a **free, non-commercial, source-available community project**. The independent client uses **PolyForm Noncommercial 1.0.0**, which is not an OSI-approved open-source license. The specified original integration contributions use **MIT**. Original documentation and branding use **CC BY-NC-SA 4.0** to the extent that the project holds those rights.
 
-Third-party software and artwork retain their own licenses and permissions. The AppImage does not have a single blanket non-commercial license, and the project's terms do not change the commercial-use rights granted by GPL, LGPL, MIT or other upstream licenses. PolyForm Noncommercial is **not** an OSI-approved open-source license.
+Each third-party component and artwork retains its own terms. Upstream permissions, including commercial rights granted by GPL, LGPL, MIT and other licenses, remain intact. Each [release](https://github.com/RetroGamerGER/Embercade/releases) includes a matching source and notices archive.
 
-The complete matching source and third-party notice archive is available alongside the AppImage download.
-
-- [License assignment](docs/LICENSING_1_0.md)
-- [Third-party credits and notices](THIRD_PARTY_NOTICES.md)
-- [Sources and rebuild information](docs/SOURCE_ACCESS.md)
-- [Development roadmap](ROADMAP.md)
+[License assignment](docs/LICENSING_1_0.md) · [Third-party credits and notices](THIRD_PARTY_NOTICES.md) · [Sources and rebuild information](docs/SOURCE_ACCESS.md) · [Development checks](docs/ADVANCED_USAGE.md#development-checks)
 
 Embercade is independent and is not affiliated with or officially endorsed by Batocera, RetroBat, RetroAchievements or the other projects mentioned here.
 
