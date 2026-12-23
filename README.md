@@ -58,6 +58,8 @@ Start Embercade from your desktop or add it to Steam, complete with library artw
 
 The English/German setup wizard helps you configure game and BIOS folders, controller shortcuts, optional host software and desktop integration. Bring your own legally obtained games and system files. Embercade bundles no games, BIOS files, firmware, emulators or Libretro cores.
 
+**Version 1.0.13** introduces [guided setup](docs/GETTING_STARTED.md#setting-up-embercade). Choose a collection on this device, a USB drive or your home network. Review the matching emulators and cores, then choose **Set up and start**. You can import trusted existing cores for updates, download missing programs or finish offline.
+
 **Version 1.0.12** brings Embercade, emulator and [core updates](docs/GETTING_STARTED.md#updating-retroarch-cores) together in **Updates & Downloads**. Download missing AppImages and cores from this menu or [change a single setting](docs/GETTING_STARTED.md#change-one-setting) without repeating setup. You can update eligible cores together or keep a working version. Try another core for one launch and opt into [automatic save backups](docs/GETTING_STARTED.md#backups).
 
 **Version 1.0.11** adds [RetroArch core updates](docs/GETTING_STARTED.md#updating-retroarch-cores) with a backup for each core. [MAME Auto](docs/GETTING_STARTED.md#choosing-a-mame-core) checks arcade ZIPs against the installed cores. You can still choose a core for one game or the whole system.
@@ -128,12 +130,7 @@ The tested environments include **Garuda KDE Plasma/Wayland** and **CachyOS Hand
 
 The AppImage requires **CPython 3.14 at `/usr/bin/python`** and compatible host libraries. Please check the [system requirements](docs/APPIMAGE.md#bundle-and-host-boundary) before starting.
 
-Under **Assets**, download the file ending in `-x86_64.AppImage`. Open a terminal in the download folder. These examples use version 1.0.12. Substitute the exact filename you downloaded.
-
-```sh
-chmod +x Embercade-1.0.12-x86_64.AppImage
-./Embercade-1.0.12-x86_64.AppImage
-```
+Under **Assets**, download the file ending in `-x86_64.AppImage`. In your file manager, open **Properties → Permissions**, allow the file to run as a program and double-click it.
 
 See [Getting Started](docs/GETTING_STARTED.md) for the setup wizard and [Advanced usage](docs/ADVANCED_USAGE.md) for checksums, updates and removal.
 

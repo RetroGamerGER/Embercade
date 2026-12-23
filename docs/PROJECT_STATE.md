@@ -1,5 +1,29 @@
 # Embercade Project State
 
+## Guided setup and managed core imports in 1.0.13
+
+Fresh profiles start at the choice of game location. A configured profile
+opens the welcome page. The language editor remains available separately.
+The short flow shares the catalog, system checks, standard folder picker,
+host requirements, emulator import validation and core update machinery.
+The complete manual workflow and the individual settings pages remain
+available.
+
+Discovery lists mounted network storage and advertised SMB servers.
+Desktop services own authentication. Only an accessible local directory
+can become a collection root. Collection search is bounded. An offline
+review uses a disposable configuration and asks before requesting release
+metadata. System packages require explicit approval and graphical
+authorization. The package list is restricted to known requirements
+available from configured repositories. The separate advanced host
+installation still supports an existing community helper.
+
+Existing external cores can be imported from the wizard or the update
+manager. Each copy is verified before activation. A changed source, a
+busy profile or a conflicting destination prevents the affected import.
+Completed copies survive cancellation. No emulator binaries or firmware
+are added to the application payload.
+
 ## Core management, one-time launches and save backups in 1.0.12
 
 The update service handles a manual combined check. The native overview

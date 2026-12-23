@@ -22,7 +22,7 @@ Before downloading, make sure you have:
 - An Arch-based Linux distribution with Pacman.
 - Python 3.14 available as `/usr/bin/python`.
 - A working graphical desktop.
-- Folders for your games and BIOS files, or somewhere to create them.
+- Your own games, if you want to add them now. You can add games and BIOS files later.
 
 Embercade also needs some Linux system libraries. Graphical setup needs GTK3/PyGObject; the runtime uses Bubblewrap. See the [full host requirements](APPIMAGE.md#bundle-and-host-boundary). The wizard can check many additional components once it opens.
 
@@ -32,7 +32,7 @@ Bring your own legally obtained games, BIOS files and firmware. Emulators are se
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.12-x86_64.AppImage`. Use the version shown on your release page.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.13-x86_64.AppImage`. Use the version shown on your release page.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -68,19 +68,27 @@ Other Linux file managers provide similar settings. Their exact labels may diffe
 
 # Setting up Embercade
 
-When you start Embercade for the first time, its setup wizard will help you configure your game library and system requirements.
+## 4. Where are your games?
 
-You can return to the wizard later to change your settings.
+Starting in 1.0.13, the wizard uses your saved setup language or the system language. **Language** switches between English and German. Use **↑/↓** to select, **A** to confirm and **B** to go back. In the folder picker, **A** opens a folder, **←** goes up one level and **X** accepts the folder.
 
-## 4. Choose your language
+1. Choose **On this device or a USB drive** or **On my home network (NAS)**. Select the folder containing your system folders, for example `snes` and `megadrive`. You can also select a parent folder containing `roms`, `bios` and emulator files. Choose **Add games later** to start with local folders under `~/Games/Embercade`.
+2. Review **Your setup**. Open **Details** to see paths and individual programs. **Customize** lets you skip imports, choose another program or BIOS folder, disable downloads or change desktop integration. For an existing setup, **Check existing setup** runs the check immediately and links to the relevant settings.
+3. If programs are missing, **Check available downloads** requests version information for the detected systems. **Set up and start** applies the displayed choices. Only import programs from trusted sources. You can **Continue without downloads** and install missing programs later in **Updates & Downloads**.
 
-[![Choose English or Deutsch in the Embercade setup wizard](images/getting-started/language.png)](images/getting-started/language.png)
+For example, a fresh collection with only SNES and Mega Drive games can use two recommended Libretro cores. Embercade can also offer RetroArch itself on supported systems. Libretro provides test builds. Their download size becomes known during transfer. Supported emulator AppImages come from GitHub. Downloads exclude games, BIOS and firmware.
 
-Select **English** or **Deutsch**, then click **Save language and continue**.
+The wizard reads the selected collection and keeps the games there. It offers local copies of eligible cores and AppImages. Existing managed copies and manual overrides stay in place. If a required file is missing, the completion page links to the relevant setting. **Other systems** opens additional downloads and setup pages even with an empty library.
 
-You can change the language later.
+### Using a network folder
 
-The next screen welcomes you and starts the setup process. Choose **Begin setup** to continue.
+Connected folders appear first. Select a familiar server to browse its SMB shares or use **Enter a server name**, for example `NAS/Games`. Sign in through the desktop prompt if asked. Never put passwords in the server name. Discovery depends on local network services. Opening a new share requires a desktop SMB connection that exposes a local folder through GVfs or KIO-Fuse. A folder already mounted by Linux, including CIFS or NFS, can be used directly.
+
+For Gamescope, prefer a folder accessible in the gaming session. A desktop connection can disappear after logout. Reconnect it and select **Try again** to keep your saved paths. If discovery misses a collection, choose a more specific folder. The search skips links, hidden folders and backup folders and limits how much it reads.
+
+### Manual setup
+
+Choose **Manual setup** to use the individual steps below. On older versions, choose the language first and select **Begin setup**. You can return to [individual settings](#change-one-setting) at any time.
 
 ## 5. Choose your games and BIOS folders
 
@@ -152,6 +160,8 @@ Embercade can use an existing 7-Zip tool or `unsquashfs`. On supported hosts
 it can offer [squashfs-tools](https://archlinux.org/packages/extra/x86_64/squashfs-tools/files/)
 when your package sources provide it. Review the proposed packages before
 confirming. Press **B** to return and retry.
+
+In guided setup, missing system software can be installed from the computer's existing package sources. Review the package names and approve the system prompt. Packages that need manual attention remain listed after the check. The advanced installation route below can open a terminal.
 
 ## 9. Check your system software
 
@@ -436,6 +446,8 @@ The default location is `~/.local/share/embercade/backups` with standard Linux p
 
 ## Updating RetroArch cores
 
+In 1.0.13 **Import existing cores** appears here when RetroArch already uses compatible external cores. Review the count, space and folders, then choose **Import**. The update list refreshes after copying. **Keep using external cores** leaves your current setup alone. Games can run from an external copy, while Embercade updates only its managed copies.
+
 Open **Updates & Downloads → RetroArch Core Updates**.
 The library briefly closes and returns when you leave this page. You can
 review your installed cores and restore a backup offline.
@@ -544,23 +556,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.12. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.13. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.12-x86_64.AppImage
-./Embercade-1.0.12-x86_64.AppImage
+chmod +x Embercade-1.0.13-x86_64.AppImage
+./Embercade-1.0.13-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.12-x86_64.AppImage wizard
+./Embercade-1.0.13-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.12-x86_64.AppImage doctor
+./Embercade-1.0.13-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

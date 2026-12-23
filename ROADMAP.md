@@ -50,6 +50,41 @@ the automatic selection for an arcade game or try a core for one launch.
 [Backups](docs/GETTING_STARTED.md#backups) can protect changed saves on a
 schedule or before core updates.
 
+## 1.0.13 — guided setup and core imports
+
+Choose a collection on this device, a USB drive or the home network.
+[Guided setup](docs/GETTING_STARTED.md#setting-up-embercade) offers a
+local review, trusted core and AppImage imports and optional downloads
+for the systems found. Keep the originals and return to individual
+settings at any time. The existing installation check links to repairs.
+A disconnected drive can be retried without changing the saved paths.
+
+The core updater can import eligible external copies. It also recognises
+Embercade's own core directory when set explicitly. Links and per-core
+overrides remain protected.
+
+### Other ideas for later review — stability first
+
+1. **Check free space before a batch.** Include space for downloads,
+   extracted cores and rollback copies. Label estimates clearly and
+   recheck space before each replacement. Keep completed updates if space
+   runs out and explain how to continue.
+2. **Resume after closing Embercade.** Remember unfinished cores from
+   the last batch across restarts. On request, recheck only those cores,
+   respect holds and rollbacks, and ask before downloading.
+
+### More ideas to consider
+
+- **Show where a core comes from.** In the game's existing System Check,
+  show whether Embercade manages the selected core, uses an external copy
+  or follows a manual override. Explain where to update it.
+- **Find a backup faster.** In Restore Backup, use left and right to
+  filter by reason, including manual, scheduled and pre-update copies.
+  Default to all backups and keep the restore confirmation.
+
+Keep the main menu unchanged. The list is open for more ideas before
+deciding the remaining scope of 1.0.13.
+
 ## 1.1.0 — planned distribution support
 
 Debian, Ubuntu, Linux Mint and Fedora are targets for installation and update
