@@ -78,7 +78,7 @@ class SetupFlowTests(unittest.TestCase):
             self.assertEqual(parsed["paths"]["bios"], str(bios))
             self.assertEqual(parsed["emulators"]["xenia-edge"]["executable"], str(provider))
             self.assertEqual(result.xenia_edge, provider)
-            self.assertEqual(parsed["controller"]["exit_hotkey"], "back-start")
+            self.assertEqual(parsed["controller"]["exit_hotkey"], "auto")
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)
 
     def test_ppsspp_source_is_referenced_read_only_and_survives_reconfigure(self) -> None:
@@ -328,21 +328,21 @@ class SetupFlowTests(unittest.TestCase):
                     exit_hotkey="custom",
                 )
 
-    def test_interactive_setup_offers_both_tested_exit_presets(self) -> None:
+    def test_interactive_setup_defers_to_controller_settings(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             roms = root / "roms"
             bios = root / "bios"
             roms.mkdir()
             bios.mkdir()
-            answers = iter((str(roms), str(bios), "2", ""))
+            answers = iter((str(roms), str(bios)))
             result = interactive_setup(
                 root / "embercade.toml",
                 input_function=lambda _prompt: next(answers),
                 output=StringIO(),
                 environment={"HOME": str(root), "PATH": ""},
             )
-            self.assertEqual(result.exit_hotkey, "guide-start")
+            self.assertEqual(result.exit_hotkey, "auto")
 
 
 if __name__ == "__main__":

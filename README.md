@@ -10,7 +10,7 @@ Browse your collection with a controller, launch a game and come back to your li
 
 **[Download Embercade](https://github.com/RetroGamerGER/Embercade/releases/latest)** · [First setup](#download-and-installation) · [Supported systems](docs/COMPATIBILITY_1_0.md) · [Get help](#help-and-feedback) · [AI and maintenance](#development-and-maintenance)
 
-**Embercade 1.0.13** · x86-64 · Pacman · CPython 3.14 at `/usr/bin/python`<br>
+**Embercade 1.0.14** · x86-64 · Pacman · CPython 3.14 at `/usr/bin/python`<br>
 **Installer supports Arch-based Linux distributions.**
 
 ![Embercade — classic consoles against an orange sunset](docs/images/embercade-poster.jpg)
@@ -52,6 +52,7 @@ Bring your own legally obtained games and any required BIOS or firmware files. T
 *From a real Embercade installation. The theme shown here is **AI-Hypertocera**, available through the Theme Downloader. Embercade ships with **Carbon**.*
 
 - **Browse and play.** Launch games with RetroArch or standalone emulators including Dolphin, PCSX2, RPCS3 and Xemu. Hold **A** and choose **Launch once with core** to try an alternative without changing your default. [MAME Auto](docs/GETTING_STARTED.md#choosing-a-mame-core) can explain which core it chose.
+- **Set your shortcuts.** Choose **Hotkeys** in Controller Settings. Player 1 holds the assigned hotkey and presses Start to return to the library. You can also [assign extra buttons](docs/GETTING_STARTED.md#10-set-up-your-controller) for supported emulator actions.
 - **Fill in missing artwork.** Use [ScreenScraper](docs/GETTING_STARTED.md#add-artwork-and-videos-with-screenscraper) to add covers, descriptions and videos. Scraping can update `gamelist.xml` and save media in your collection.
 - **Earn achievements.** Sign in to [RetroAchievements](docs/GETTING_STARTED.md#enable-retroachievements) to earn achievements in supported emulators. Your own optional Web API key adds profile and progress views inside Embercade.
 - **Make it yours.** Browse community themes, choose a RetroBat bezel or turn on shaders from the host’s `libretro-shaders-slang` package. Shaders are off by default.
@@ -72,7 +73,7 @@ Embercade focuses on older systems. Consoles still sold new at retail are outsid
 
 **Upgrading from 1.0.11?** Start in **Embercade Settings → Software Updates**. From 1.0.12 onward, open **Updates & Downloads** from the main menu. Versions up to 1.0.2 need a [first manual upgrade](docs/SOFTWARE_UPDATES.md#one-time-setup-for-older-installations).
 
-| What you want to do | Where to go in 1.0.13 |
+| What you want to do | Where to go in 1.0.14 |
 | --- | --- |
 | Update Embercade | **Updates & Downloads → Embercade**. The default is **Notify me only**. A managed installation can install updates on exit. |
 | Install or update Xenia Edge, Xenia Canary or shadPS4 | Choose the emulator under [Updates & Downloads](docs/GETTING_STARTED.md#updating-emulators). |

@@ -442,6 +442,12 @@ def production_command(
         gamescope_display,
     ) = _runtime_mounts(env)
     optional_mounts, optional_variables = _optional_host_sources(paths, config, env)
+    from embercade.exit_hotkey import resolve_exit_hotkey
+    preset = resolve_exit_hotkey(config).key
+    if preset == "auto":
+        optional_variables += ["--unsetenv", "EMBERCADE_LEGACY_EXIT"]
+    else:
+        optional_variables += ["--setenv", "EMBERCADE_LEGACY_EXIT", preset]
     if setup_request:
         optional_variables += ["--setenv", "EMBERCADE_SETUP_REQUEST", setup_request]
     else:

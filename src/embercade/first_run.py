@@ -13,7 +13,7 @@ import os
 import subprocess
 import sys
 
-from embercade.exit_hotkey import DEFAULT_EXIT_HOTKEY, resolve_exit_hotkey
+from embercade.exit_hotkey import DEFAULT_EXIT_HOTKEY, EXIT_HOTKEYS, resolve_exit_hotkey
 from embercade.paths import EmbercadePaths
 from embercade.ppsspp import PpssppAssetsError, validate_ppsspp_assets
 from embercade.runtime import load_config, emulator_provider_config
@@ -135,7 +135,7 @@ def setup_arguments(
         xemu_root = validate_collection_path(xemu_files_from, "Xbox system files") if xemu_files_from.strip() else None
     except SetupError as error:
         raise FirstRunError(str(error)) from error
-    if exit_hotkey not in {"back-start", "guide-start"}:
+    if exit_hotkey not in EXIT_HOTKEYS:
         raise FirstRunError("Choose a supported controller exit shortcut")
     validate_asset_sources(ppsspp_root, xemu_root)
     shadps4 = None

@@ -40,6 +40,7 @@ core_updates_patch="$patch_root/0024-embercade-core-updates.patch"
 try_core_patch="$patch_root/0025-embercade-try-core.patch"
 overview_patch="$patch_root/0026-embercade-update-overview.patch"
 downloads_settings_patch="$patch_root/0027-embercade-downloads-settings.patch"
+controller_hotkeys_patch="$patch_root/0028-embercade-controller-hotkeys.patch"
 personal_ra_header="$patch_root/EmbercadeRetroAchievements.h"
 decoration_header="$patch_root/EmbercadeDecorationAvailability.h"
 frontend_libraries="$project_root/.work/frontend-libs"
@@ -100,6 +101,7 @@ required=(
   "$try_core_patch"
   "$overview_patch"
   "$downloads_settings_patch"
+  "$controller_hotkeys_patch"
   "$personal_ra_header"
   "$decoration_header"
 )
@@ -121,7 +123,7 @@ if [[ "$(git -C "$es_repo" cat-file -t "$es_commit" 2>/dev/null || true)" != com
 fi
 
 mkdir -p "$ui_root"
-patch_checksum="$(sha256sum "$policy_patch" "$scraper_patch" "$scraper_header" "$startup_patch" "$user_secrets_patch" "$startup_header" "$notice_patch" "$notice_header" "$polish_patch" "$decoration_patch" "$system_decoration_patch" "$decoration_header" "$personal_ra_patch" "$personal_ra_header" "$clipboard_patch" "$gamelist_patch" "$media_patch" "$theme_patch" "$controller_save_patch" "$scraper_commit_patch" "$ui_language_patch" "$emulator_settings_patch" "$software_updates_patch" "$system_check_patch" "$stability_patch" "$diagnostics_patch" "$emulator_updates_patch" "$xenia_choice_patch" "$core_updates_patch" "$try_core_patch" "$overview_patch" "$downloads_settings_patch" | sha256sum | awk '{print $1}')"
+patch_checksum="$(sha256sum "$policy_patch" "$scraper_patch" "$scraper_header" "$startup_patch" "$user_secrets_patch" "$startup_header" "$notice_patch" "$notice_header" "$polish_patch" "$decoration_patch" "$system_decoration_patch" "$decoration_header" "$personal_ra_patch" "$personal_ra_header" "$clipboard_patch" "$gamelist_patch" "$media_patch" "$theme_patch" "$controller_save_patch" "$scraper_commit_patch" "$ui_language_patch" "$emulator_settings_patch" "$software_updates_patch" "$system_check_patch" "$stability_patch" "$diagnostics_patch" "$emulator_updates_patch" "$xenia_choice_patch" "$core_updates_patch" "$try_core_patch" "$overview_patch" "$downloads_settings_patch" "$controller_hotkeys_patch" | sha256sum | awk '{print $1}')"
 source_identity="$es_commit $patch_checksum"
 if [[ ! -f "$source_root/.embercade-source-commit" ]] || \
    [[ "$(<"$source_root/.embercade-source-commit")" != "$source_identity" ]]; then
@@ -161,6 +163,7 @@ if [[ ! -f "$source_root/.embercade-source-commit" ]] || \
   patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$try_core_patch"
   patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$overview_patch"
   patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$downloads_settings_patch"
+  patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$controller_hotkeys_patch"
   cp -- "$personal_ra_header" "$source_root/es-core/src/EmbercadeRetroAchievements.h"
   cp -- "$decoration_header" "$source_root/es-app/src/EmbercadeDecorationAvailability.h"
   cp -- "$scraper_header" "$source_root/es-core/src/EmbercadeScreenScraper.h"

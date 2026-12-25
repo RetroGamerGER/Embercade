@@ -1,0 +1,1099 @@
+--- /dev/null
++++ b/es-core/src/EmbercadeHotkeys.h
+@@ -0,0 +1,256 @@
++#pragma once
++
++#include <map>
++#include <set>
++#include <sstream>
++#include <string>
++#include <pugixml/src/pugixml.hpp>
++
++namespace EmbercadeHotkeys
++{
++struct Shortcut
++{
++    const char* key;
++    const char* standard;
++    const char* label;
++};
++
++// Defaults follow ES positions. Overrides are raw joystick buttons, not SDL
++// controller enum values. Never infer a physical button from the pad model.
++inline constexpr Shortcut shortcuts[] = {
++    {"menu", "b", "EMULATOR MENU"}, {"save", "y", "SAVE STATE"},
++    {"load", "x", "LOAD STATE"}, {"slot_next", "up", "NEXT SLOT"},
++    {"slot_prev", "down", "PREVIOUS SLOT"}, {"rewind", "left", "REWIND"},
++    {"fast_forward", "right", "FAST FORWARD"}, {"screenshot", "r3", "SCREENSHOT"},
++    {"disk_eject", "pageup", "EJECT / INSERT DISC"},
++    {"disk_prev", "l2", "PREVIOUS DISC"}, {"disk_next", "r2", "NEXT DISC"}
++};
++
++using Actions = std::map<std::string, std::string>;
++
++inline int button(const std::string& value)
++{
++    if (value.size() < 2 || value.size() > 4 || value[0] != 'b' ||
++        (value.size() > 2 && value[1] == '0')) return -1;
++    int id = 0;
++    for (size_t i = 1; i < value.size(); ++i)
++    {
++        if (value[i] < '0' || value[i] > '9') return -1;
++        id = id * 10 + value[i] - '0';
++    }
++    return id <= 255 ? id : -1;
++}
++
++inline std::set<std::string> logicalButtons(const std::string& mapping, int id)
++{
++    std::set<std::string> names;
++    std::istringstream entries(mapping);
++    std::string entry;
++    while (std::getline(entries, entry, ','))
++    {
++        auto sep = entry.find(':');
++        if (sep == std::string::npos || id < 0 || button(entry.substr(sep + 1)) != id) continue;
++        names.insert(entry.substr(0, sep));
++    }
++    return names;
++}
++
++inline std::string sdlLabel(const std::string& mapping, int id)
++{
++    auto names = logicalButtons(mapping, id);
++    for (const auto& name : names)
++    {
++        if (name == "guide") return "GUIDE";
++        if (name.size() == 7 && name.compare(0, 6, "paddle") == 0 &&
++            name[6] >= '1' && name[6] <= '4') return "PADDLE " + name.substr(6);
++    }
++    static constexpr const char* labels[][2] = {
++        {"back", "SELECT"}, {"start", "START"}, {"leftstick", "L3"}, {"rightstick", "R3"},
++        {"leftshoulder", "L1"}, {"rightshoulder", "R1"}, {"lefttrigger", "L2"}, {"righttrigger", "R2"},
++        {"dpup", "D-PAD UP"}, {"dpdown", "D-PAD DOWN"}, {"dpleft", "D-PAD LEFT"}, {"dpright", "D-PAD RIGHT"},
++        {"a", "SOUTH"}, {"b", "EAST"}, {"x", "WEST"}, {"y", "NORTH"}
++    };
++    for (const auto& label : labels) if (names.count(label[0])) return label[1];
++    return {};
++}
++
++inline std::string faceLabel(const std::string& position, const std::string& translated, bool xbox)
++{
++    if (!xbox) return translated;
++    const char* face = position == "SOUTH" ? "A" : position == "WEST" ? "X" :
++        position == "NORTH" ? "Y" : position == "EAST" ? "B" : nullptr;
++    return face ? std::string(face) + " (" + translated + ")" : translated;
++}
++
++// Before the per-controller marker was introduced, the global preset
++// coexisted with manually mapped ES profiles. Keep a distinct, recognized
++// modifier and never resurrect a disabled or single-button exit.
++inline int effectiveModifier(const std::string& mapping, int key, int select, int start,
++                             bool disabled, bool inheritBack)
++{
++    if (disabled || (key >= 0 && key == start)) return -1;
++    if (!inheritBack) return key;
++    auto names = logicalButtons(mapping, key);
++    if (key >= 0 && key != select && !names.count("back") && !names.count("guide"))
++        for (auto allowed : {"paddle1", "paddle2", "paddle3", "paddle4", "misc1",
++                             "leftstick", "rightstick", "leftshoulder", "rightshoulder",
++                             "a", "b", "x", "y"})
++            if (names.count(allowed)) return key;
++    return select == start ? -1 : select;
++}
++
++inline bool decode(const std::string& text, Actions& actions)
++{
++    actions.clear();
++    if (text.empty()) return true;
++    size_t pos = 0;
++    for (;;)
++    {
++        auto comma = text.find(',', pos);
++        auto pair = text.substr(pos, comma - pos);
++        auto equal = pair.find('=');
++        if (equal == std::string::npos) return false;
++        auto name = pair.substr(0, equal);
++        auto value = pair.substr(equal + 1);
++        bool known = false;
++        for (const auto& action : shortcuts) known |= name == action.key;
++        if (!known || (value != "off" && button(value) < 0) ||
++            !actions.emplace(name, value).second) return false;
++        if (comma == std::string::npos) return true;
++        pos = comma + 1;
++    }
++}
++
++inline std::string encode(const Actions& actions)
++{
++    std::string result;
++    for (const auto& action : shortcuts)
++    {
++        auto found = actions.find(action.key);
++        if (found == actions.end()) continue;
++        if (!result.empty()) result += ',';
++        result += found->first + "=" + found->second;
++    }
++    return result;
++}
++
++// Match launcher priority after a remap. A reserved or explicit button
++// shadows a default only while it is in use, without changing that default.
++struct Resolved
++{
++    std::set<std::string> active;
++    std::string first, second;
++};
++
++template<typename Lookup>
++inline Resolved resolve(const Actions& actions, int hotkey, int start, int count, Lookup standard)
++{
++    Resolved result;
++    if (hotkey < 0 || start < 0 || hotkey == start || hotkey >= count || start >= count) return result;
++    std::map<int, std::string> used{{start, "START"}, {hotkey, "HOTKEY"}};
++    for (bool custom : {true, false})
++        for (const auto& action : shortcuts)
++        {
++            auto found = actions.find(action.key);
++            if ((found != actions.end()) != custom) continue;
++            int id = custom ? button(found->second) : standard(action.standard);
++            if (id == -1 || id >= count) continue;
++            if (id >= 0 && !used.emplace(id, action.label).second)
++            {
++                if (custom && result.second.empty())
++                {
++                    result.first = used[id];
++                    result.second = action.label;
++                }
++                continue;
++            }
++            result.active.insert(action.key);
++        }
++    return result;
++}
++
++inline bool findProfile(pugi::xml_node root, const std::string& guid, const std::string& name, pugi::xml_node& found)
++{
++    found = {};
++    for (auto item : root.children("inputConfig"))
++    {
++        if (guid != item.attribute("deviceGUID").value() || name != item.attribute("deviceName").value()) continue;
++        if (found) return false;
++        found = item;
++    }
++    return true;
++}
++
++inline void set(pugi::xml_node node, const char* key, const char* value)
++{
++    auto attr = node.attribute(key);
++    if (!attr) attr = node.append_attribute(key);
++    attr.set_value(value);
++}
++
++inline bool deliberate(pugi::xml_node node)
++{
++    return std::string(node.attribute("embercadeHotkeys").value()) == "1";
++}
++
++struct Edit
++{
++    std::string previousActions, actions;
++    bool previousManual = false;
++    int previousButton = -1;
++};
++
++inline int physical(pugi::xml_node node)
++{
++    if (std::string(node.attribute("type").value()) != "button") return -1;
++    return node.attribute("id").as_int(-1);
++}
++
++// Merge a deliberate controller remap or a targeted hotkey edit while holding
++// the same directory lock as the Python input writer. Leave sibling profiles,
++// extra attributes, comments and extension nodes alone.
++inline pugi::xml_node merge(pugi::xml_node root, pugi::xml_node current, bool manual, const Edit* edit)
++{
++    pugi::xml_node profile;
++    if (!findProfile(root, current.attribute("deviceGUID").value(), current.attribute("deviceName").value(), profile))
++        return {};
++    if (!profile)
++        profile = root.append_copy(current);
++    else
++    {
++        if (edit && (deliberate(profile) != edit->previousManual ||
++            edit->previousActions != profile.attribute("embercadeActions").value() ||
++            physical(profile.find_child_by_attribute("input", "name", "hotkey")) != edit->previousButton ||
++            physical(profile.find_child_by_attribute("input", "name", "start")) !=
++                physical(current.find_child_by_attribute("input", "name", "start"))))
++            return {};
++        if (!edit)
++        {
++            for (auto attr : current.attributes()) set(profile, attr.name(), attr.value());
++            for (auto child = profile.child("input"); child;)
++            {
++                auto next = child.next_sibling("input");
++                if (!current.find_child_by_attribute("input", "name", child.attribute("name").value()))
++                    profile.remove_child(child);
++                child = next;
++            }
++        }
++        for (auto source : current.children("input"))
++        {
++            auto name = source.attribute("name").value();
++            if (edit && std::string(name) != "hotkey") continue;
++            auto dest = profile.find_child_by_attribute("input", "name", name);
++            if (!dest) dest = profile.append_child("input");
++            for (auto attr : source.attributes()) set(dest, attr.name(), attr.value());
++        }
++    }
++    if (manual && std::string(profile.attribute("type").value()) == "joystick")
++        set(profile, "embercadeHotkeys", "1");
++    if (edit)
++    {
++        if (edit->actions.empty()) profile.remove_attribute("embercadeActions");
++        else set(profile, "embercadeActions", edit->actions.c_str());
++    }
++    return profile;
++}
++}
+--- a/es-core/src/EmbercadeControllerSave.h
++++ b/es-core/src/EmbercadeControllerSave.h
+@@ -1,4 +1,5 @@
+ // Linux desktop controller profiles. Both Embercade writers lock the parent directory.
+ #pragma once
++#include "EmbercadeHotkeys.h"
+ #include <pugixml/src/pugixml.hpp>
+ #include <cerrno>
+@@ -104,3 +105,23 @@
+     bool ok = true;
+ };
++
++inline bool save(const std::string& path, const std::string& lastPath, pugi::xml_node mapping,
++                 bool manual, const EmbercadeHotkeys::Edit* edit = nullptr)
++{
++    DirectoryLock lock(path);
++    Output profile(path), last(lastPath);
++    if (!lock.locked || !profile.inspect() || !last.inspect()) return false;
++    pugi::xml_document doc, lastDoc;
++    pugi::xml_node root;
++    if (profile.exists())
++    {
++        if (!doc.load_file(path.c_str(), pugi::parse_default | pugi::parse_comments | pugi::parse_pi) ||
++            !(root = doc.child("inputList"))) return false;
++    }
++    else root = doc.append_child("inputList");
++    auto merged = EmbercadeHotkeys::merge(root, mapping, manual, edit);
++    if (!merged) return false;
++    lastDoc.append_child("inputList").append_copy(merged);
++    return profile.stage(doc) && last.stage(lastDoc) && last.publish() && profile.publish();
+ }
++}
+--- a/es-core/src/InputManager.cpp
++++ b/es-core/src/InputManager.cpp
+@@ -1173,38 +1173,16 @@
+ {
+     assert(initialized());
+-    const std::string path = getConfigPath();
+-    {
+-        EmbercadeController::DirectoryLock lock(path);
+-        EmbercadeController::Output profile(path), last(getTemporaryConfigPath());
+-        if (!lock.locked || !profile.inspect() || !last.inspect())
+-            return false;
+-
+-        pugi::xml_document doc;
+-        pugi::xml_node root;
+-        if (profile.exists())
+-        {
+-            if (!doc.load_file(path.c_str()) || !(root = doc.child("inputList")))
+-                return false;
+-            for (auto entry = root.child("inputConfig"); entry; entry = entry.next_sibling("inputConfig"))
+-            {
+-                if (config->getDeviceGUIDString() == entry.attribute("deviceGUID").value() &&
+-                    config->getDeviceName() == entry.attribute("deviceName").value())
+-                {
+-                    root.remove_child(entry);
+-                    break;
+-                }
+-            }
+-        }
+-        else
+-            root = doc.append_child("inputList");
+-
+-        config->writeToXML(root);
+-        pugi::xml_document lastdoc;
+-        auto lastroot = lastdoc.append_child("inputList");
+-        config->writeToXML(lastroot);
+-        if (!profile.stage(doc) || !last.stage(lastdoc) || !last.publish() || !profile.publish())
+-            return false;
+-    }
+-
++    pugi::xml_document doc;
++    auto root = doc.append_child("inputList");
++    config->writeToXML(root);
++    // In the Batocera build only the interactive remapper calls this
++    // method. SDL fallback generation is confined to the other build.
++#ifdef BATOCERA
++    constexpr bool manual = true;
++#else
++    constexpr bool manual = false;
++#endif
++    if (!EmbercadeController::save(getConfigPath(), getTemporaryConfigPath(), root.child("inputConfig"), manual))
++        return false;
+     Scripting::fireEvent("config-changed");
+     Scripting::fireEvent("controls-changed");
+--- a/es-core/src/Window.cpp
++++ b/es-core/src/Window.cpp
+@@ -218,5 +218,6 @@
+ 		return;
+ 	
+-	if (config->getDeviceIndex() >= 0 && Settings::getInstance()->getBool("FirstJoystickOnly"))
++	if (config->getDeviceIndex() >= 0 && Settings::getInstance()->getBool("FirstJoystickOnly") &&
++        !(peekGui() && peekGui()->getValue() == "EmbercadeButtonCapture"))
+ 	{
+ 		// Find first player controller info
+--- a/es-core/src/guis/GuiInputConfig.h
++++ b/es-core/src/guis/GuiInputConfig.h
+@@ -25,5 +25,7 @@
+ 	GuiInputConfig(Window* window, InputConfig* target, bool reconfigureAll, const std::function<void()>& okCallback);
+ 
+-	void update(int deltaTime) override;
++	~GuiInputConfig() override;
++    void update(int deltaTime) override;
++    std::string getValue() const override { return "EmbercadeButtonCapture"; }
+ 
+ 	void onSizeChanged() override;
+@@ -53,4 +55,7 @@
+ 
+ 	InputConfig* mTargetConfig;
++    InputConfig mBefore;
++    bool mSaved = false;
++    bool connected() const;
+ 	bool mConfiguringRow; // next input captured by mList will be interpretted as a remap
+ 	bool mConfiguringAll; // move the cursor down after configuring a row and start configuring the next row until we reach the bottom
+--- a/es-core/src/guis/GuiInputConfig.cpp
++++ b/es-core/src/guis/GuiInputConfig.cpp
+@@ -85,5 +85,6 @@
+ 	if (target->getDeviceId() >= 0)
+ 	{
+-		GUI_INPUT_CONFIG_LIST[1].skippable = (target->getDeviceNbButtons() <= 1) || (target->getDeviceNbButtons() == 5 && target->getDeviceNbAxes() == 0 && target->getDeviceNbHats() == 0);
++		GUI_INPUT_CONFIG_LIST.back().skippable = true;
++        GUI_INPUT_CONFIG_LIST[1].skippable = (target->getDeviceNbButtons() <= 1) || (target->getDeviceNbButtons() == 5 && target->getDeviceNbAxes() == 0 && target->getDeviceNbHats() == 0);
+ 
+ 		GUI_INPUT_CONFIG_LIST[6].skippable = 
+@@ -94,7 +95,7 @@
+ }
+ 
+-GuiInputConfig::GuiInputConfig(Window* window, InputConfig* target, bool reconfigureAll, const std::function<void()>& okCallback) : GuiComponent(window), 
++GuiInputConfig::GuiInputConfig(Window* window, InputConfig* target, bool reconfigureAll, const std::function<void()>& callback) : GuiComponent(window), 
+ 	mBackground(window, ":/frame.png"), mGrid(window, Vector2i(1, 7)), 
+-	mTargetConfig(target), mHoldingInput(false), mBusyAnim(window)
++	mTargetConfig(target), mBefore(*target), mHoldingInput(false), mBusyAnim(window)
+ {
+ 	initInputConfigStructure(target);
+@@ -256,5 +257,9 @@
+ 	// buttons
+ 	std::vector< std::shared_ptr<ButtonComponent> > buttons;
+-	std::function<void()> okFunction = [this, okCallback] {
++	auto okCallback = std::function<void()>([this, callback] {
++        mSaved = true;
++        if (callback) callback();
++    });
++    std::function<void()> okFunction = [this, okCallback] {
+ 		if (!InputManager::getInstance()->writeDeviceConfig(mTargetConfig))
+         {
+@@ -267,5 +272,6 @@
+ 	};
+ 	buttons.push_back(std::make_shared<ButtonComponent>(mWindow, _("OK"), "ok", [this, okFunction] { 
+-		// check if the hotkey enable button is set. if not prompt the user to use select or nothing.
++		if (!connected()) return;
++        // check if the hotkey enable button is set. if not prompt the user to use select or nothing.
+ 		Input input;
+ 		if (!mTargetConfig->getInputByName("hotkey", &input)) { 
+@@ -274,10 +280,17 @@
+ 				_("SET SELECT AS HOTKEY"), [this, okFunction] { 
+ 					Input input;
+-					mTargetConfig->getInputByName("Select", &input);
++					if (!connected()) return;
++                    if (!mTargetConfig->getInputByName("select", &input) ||
++                        (mBefore.getDeviceId() >= 0 && (input.type != TYPE_BUTTON || mTargetConfig->isMappedTo("start", input))))
++                    {
++                        mWindow->pushGui(new GuiMsgBox(mWindow, pgettext("embercade-keys", "First assign a separate Select button.")));
++                        return;
++                    }
+ 					mTargetConfig->mapInput("hotkey", input); 
+ 					okFunction();
+ 					},
+ 				_("DO NOT ASSIGN HOTKEY"), [this, okFunction] { 
+-					// for a disabled hotkey enable button, set to a key with id 0,
++					if (!connected()) return;
++                    // for a disabled hotkey enable button, set to a key with id 0,
+ 					// so the input configuration script can be backwards compatible.
+ 					mTargetConfig->mapInput("hotkey", Input(DEVICE_KEYBOARD, TYPE_KEY, 0, 1, true)); 
+@@ -303,4 +316,23 @@
+ }
+ 
++bool GuiInputConfig::connected() const
++{
++    return InputManager::getInstance()->getInputConfigByDevice(mBefore.getDeviceId()) == mTargetConfig;
++}
++
++GuiInputConfig::~GuiInputConfig()
++{
++    // The full remapper changes the live config for navigation. Cancel must
++    // restore it even if the user left before assigning the last button.
++    if (!mSaved && connected())
++    {
++        pugi::xml_document doc;
++        auto root = doc.append_child("inputList");
++        mBefore.writeToXML(root);
++        auto profile = root.child("inputConfig");
++        mTargetConfig->loadFromXML(profile);
++    }
++}
++
+ void GuiInputConfig::onSizeChanged()
+ {
+@@ -331,5 +363,10 @@
+ void GuiInputConfig::update(int deltaTime)
+ {
+-	if(mConfiguringRow && mHoldingInput && GUI_INPUT_CONFIG_LIST[mHeldInputId].skippable)
++	if (mWindow->peekGui() == this && !connected())
++    {
++        delete this;
++        return;
++    }
++    if(mConfiguringRow && mHoldingInput && GUI_INPUT_CONFIG_LIST[mHeldInputId].skippable)
+ 	{
+ 		int prevSec = mHeldTime / 1000;
+@@ -405,5 +442,15 @@
+ bool GuiInputConfig::assign(Input input, int inputId)
+ {
+-	// input is from InputConfig* mTargetConfig
++	if (!connected()) return false;
++    const auto& action = GUI_INPUT_CONFIG_LIST[inputId].name;
++    if (mBefore.getDeviceId() >= 0 && (action == "hotkey" || action == "start") &&
++        (input.type != TYPE_BUTTON || (action == "hotkey" && mTargetConfig->isMappedTo("start", input))))
++    {
++        mMappings.at(inputId)->setText(pgettext("embercade-keys", "CHOOSE ANOTHER BUTTON"));
++        if (action == "hotkey" && mTargetConfig->isMappedTo("start", input))
++            mWindow->pushGui(new GuiMsgBox(mWindow, pgettext("embercade-keys", "Choose separate buttons for Hotkey and Start.")));
++        return false;
++    }
++    // input is from InputConfig* mTargetConfig
+ 
+ 	// if this input is mapped to something other than "nothing" or the current row, error
+--- a/es-app/src/main.cpp
++++ b/es-app/src/main.cpp
+@@ -777,5 +777,7 @@
+ 			  // global hotkeys
+ 			  bool eventTaken = false;
+-			  if(event.type == SDL_JOYBUTTONDOWN || event.type == SDL_JOYBUTTONUP)
++			  if (window.peekGui() && window.peekGui()->getValue() == "EmbercadeButtonCapture")
++                hotkeyPressed = false;
++              else if(event.type == SDL_JOYBUTTONDOWN || event.type == SDL_JOYBUTTONUP)
+ 			    {
+ 			      InputConfig* config = InputManager::getInstance()->getInputConfigByDevice(event.jbutton.which);
+--- a/es-app/src/guis/GuiControllersSettings.cpp
++++ b/es-app/src/guis/GuiControllersSettings.cpp
+@@ -1,3 +1,4 @@
+ #include "GuiControllersSettings.h"
++#include "GuiEmbercadeHotkeys.h"
+ 
+ #include "components/SwitchComponent.h"
+@@ -73,5 +74,7 @@
+ 	});
+ 
+-	bool sindenguns_menu = false;
++    addEntry(EmbercadeHotkeys::tr("HOTKEYS"), true, [window] { EmbercadeHotkeys::openMenu(window); });
++
++    bool sindenguns_menu = false;
+ 	bool wiiguns_menu = false;
+ 	bool steamdeckguns_menu = false;
+@@ -194,12 +197,4 @@
+ 	addGroup(_("BEHAVIOR"));
+ 
+-	addEntry(_("JOYSTICKS HOTKEYS"), true, [this] { openControllersHotkeys(); });
+-
+-	auto restrictHotkeys = std::make_shared<SwitchComponent>(window);
+-	restrictHotkeys->setState(SystemConf::getInstance()->getBool("global.exithotkeyonly"));
+-	addWithLabel(_("RESTRICT JOYSTICKS HOTKEYS TO EXIT"), restrictHotkeys);
+-	addSaveFunc([restrictHotkeys] { SystemConf::getInstance()->setBool("global.exithotkeyonly", restrictHotkeys->getState()); });
+-
+-	addEntry(_("GLOBAL HOTKEYS"), true, [this] { openGlobalHotkeys(); });
+ 	addEntry(_("KEYBOARDTOPADS"), true, [this] { openKeyboardtopads(); });
+ #endif
+--- /dev/null
++++ b/es-app/src/guis/GuiEmbercadeHotkeys.h
+@@ -0,0 +1,318 @@
++#pragma once
++
++#include "EmbercadeControllerSave.h"
++#include "InputManager.h"
++#include "Window.h"
++#include "guis/GuiMsgBox.h"
++#include "guis/GuiSettings.h"
++#include "LocaleES.h"
++#include <SDL_gamecontroller.h>
++#include <SDL_timer.h>
++#include <cstdlib>
++
++namespace EmbercadeHotkeys
++{
++inline std::string tr(const char* label) { return pgettext("embercade-keys", label); }
++
++inline int mapped(InputConfig* pad, const char* key)
++{
++    Input input;
++    return pad->getInputByName(key, &input) && input.type == TYPE_BUTTON &&
++        input.id >= 0 && input.id < pad->getDeviceNbButtons() ? input.id : -1;
++}
++
++inline std::string sdlMapping(InputConfig* pad)
++{
++    auto index = pad->getDeviceIndex();
++    if (SDL_JoystickGetDeviceInstanceID(index) != pad->getDeviceId()) return {};
++    auto raw = SDL_GameControllerMappingForDeviceIndex(index);
++    if (!raw) return {};
++    std::string mapping(raw);
++    SDL_free(raw);
++    return mapping;
++}
++
++// Wait for release so the confirming press cannot operate the menu beneath.
++// A short tap can bind even Back, while a long press aborts without writing.
++class Capture : public GuiMsgBox
++{
++    int instance, held = -1;
++    Uint32 opened = SDL_GetTicks(), pressed = 0;
++    std::function<void(int)> accept;
++public:
++    Capture(Window* window, int id, const std::string& label, std::function<void(int)> done)
++        : GuiMsgBox(window, label + "\n\n" + tr("Tap a button on this controller. Hold to cancel."),
++            _("CANCEL"), nullptr, GuiMsgBoxIcon::ICON_INFORMATION), instance(id), accept(std::move(done)) {}
++    std::string getValue() const override { return "EmbercadeButtonCapture"; }
++    std::vector<HelpPrompt> getHelpPrompts() override { return {}; }
++
++    bool input(InputConfig* pad, Input event) override
++    {
++        if (event.device == DEVICE_KEYBOARD && event.id == SDLK_ESCAPE && event.value)
++        {
++            delete this;
++            return true;
++        }
++        if (event.device != instance || event.type != TYPE_BUTTON ||
++            pad != InputManager::getInstance()->getInputConfigByDevice(instance) ||
++            event.id < 0 || event.id >= pad->getDeviceNbButtons()) return true;
++        if (event.value && held == -1)
++        {
++            held = event.id;
++            pressed = SDL_GetTicks();
++        }
++        else if (!event.value && event.id == held)
++        {
++            auto done = accept;
++            bool confirm = SDL_GetTicks() - pressed < 1200 && SDL_GetTicks() - opened < 12000;
++            delete this;
++            if (confirm) done(event.id);
++        }
++        return true;
++    }
++    void update(int elapsed) override
++    {
++        if (!InputManager::getInstance()->getInputConfigByDevice(instance) ||
++            SDL_GetTicks() - opened >= 12000 || (held >= 0 && SDL_GetTicks() - pressed >= 1200))
++        {
++            delete this;
++            return;
++        }
++        GuiMsgBox::update(elapsed);
++    }
++};
++
++inline std::string label(InputConfig* pad, int id)
++{
++    if (id < 0 || id >= pad->getDeviceNbButtons()) return tr("OFF");
++    if (mapped(pad, "select") == id) return "SELECT";
++    if (mapped(pad, "start") == id) return "START";
++    auto text = sdlLabel(sdlMapping(pad), id);
++    if (text.empty())
++    {
++        static constexpr const char* positions[][2] = {
++            {"up", "D-PAD UP"}, {"down", "D-PAD DOWN"}, {"left", "D-PAD LEFT"}, {"right", "D-PAD RIGHT"},
++            {"pageup", "L1"}, {"pagedown", "R1"}, {"l2", "L2"}, {"r2", "R2"}, {"l3", "L3"}, {"r3", "R3"},
++            {"b", "SOUTH"}, {"a", "EAST"}, {"x", "NORTH"}, {"y", "WEST"}
++        };
++        for (const auto& position : positions)
++            if (mapped(pad, position[0]) == id) { text = position[1]; break; }
++    }
++    if (text.empty()) return tr("BUTTON") + " " + std::to_string(id);
++    auto type = SDL_GameControllerTypeForIndex(pad->getDeviceIndex());
++    bool xbox = type == SDL_CONTROLLER_TYPE_XBOX360 || type == SDL_CONTROLLER_TYPE_XBOXONE;
++    if (text == "SOUTH" || text == "EAST" || text == "WEST" || text == "NORTH" || text.compare(0, 6, "D-PAD ") == 0)
++        return faceLabel(text, pgettext("joystick", text.c_str()), xbox);
++    return text;
++}
++
++inline Resolved bindings(InputConfig* pad, const Actions& actions, int hotkey, int start)
++{
++    return resolve(actions, hotkey, start, pad->getDeviceNbButtons(), [pad](const char* key) {
++        Input input;
++        if (!pad->getInputByName(key, &input)) return -1;
++        if (input.id < 0) return -1;
++        if (input.type == TYPE_HAT && input.id < pad->getDeviceNbHats() &&
++            (input.value == 1 || input.value == 2 || input.value == 4 || input.value == 8)) return -2;
++        if (input.type == TYPE_AXIS && input.id < pad->getDeviceNbAxes() &&
++            (input.value == 1 || input.value == -1)) return -2;
++        return mapped(pad, key);
++    });
++}
++
++inline std::string standardLabel(InputConfig* pad, const std::string& key)
++{
++    int id = mapped(pad, key.c_str());
++    if (id >= 0) return label(pad, id);
++    if (key == "b") return pgettext("joystick", "SOUTH");
++    if (key == "x") return pgettext("joystick", "NORTH");
++    if (key == "y") return pgettext("joystick", "WEST");
++    if (key == "up") return pgettext("joystick", "D-PAD UP");
++    if (key == "down") return pgettext("joystick", "D-PAD DOWN");
++    if (key == "left") return pgettext("joystick", "D-PAD LEFT");
++    if (key == "right") return pgettext("joystick", "D-PAD RIGHT");
++    return key == "pageup" ? "L1" : Utils::String::toUpper(key);
++}
++
++class Page : public GuiSettings
++{
++    const int instance;
++    const std::string guid, name;
++    int modifier = -1, start = -1;
++    Actions actions;
++    Edit edit;
++    bool refresh = false;
++
++    InputConfig* device()
++    {
++        auto pad = InputManager::getInstance()->getInputConfigByDevice(instance);
++        return pad && pad->getDeviceGUIDString() == guid && pad->getDeviceName() == name ? pad : nullptr;
++    }
++    void error(const std::string& message)
++    {
++        mWindow->pushGui(new GuiMsgBox(mWindow, message));
++    }
++    void apply(int hotkey, const Actions& pending)
++    {
++        auto pad = device();
++        if (!pad) return error(tr("Controller disconnected. Open Hotkeys again."));
++        if (start < 0 || hotkey < 0 || hotkey >= pad->getDeviceNbButtons() || hotkey == start)
++            return error(tr("Choose separate buttons for Hotkey and Start."));
++        auto resolved = bindings(pad, pending, hotkey, start);
++        if (!resolved.second.empty())
++            return error(tr("Button conflict. Change or disable one action first.") +
++                "\n" + tr(resolved.first.c_str()) + " / " + tr(resolved.second.c_str()));
++        // Keep the live mapping intact until the atomic save has succeeded.
++        InputConfig draft(*pad);
++        Input input(instance, TYPE_BUTTON, hotkey, 1, true);
++        draft.mapInput("hotkey", input);
++        pugi::xml_document doc;
++        auto root = doc.append_child("inputList");
++        draft.writeToXML(root);
++        auto path = InputManager::getConfigPath();
++        edit.actions = encode(pending);
++        if (!EmbercadeController::save(path, path.substr(0, path.rfind('/')) + "/es_last_input.cfg",
++                root.child("inputConfig"), true, &edit))
++            return error(_("COULD NOT SAVE CONTROLLER CONFIGURATION."));
++        for (auto live : InputManager::getInstance()->getInputConfigs())
++            if (live->getDeviceName() == name && live->getDeviceGUIDString() == guid)
++                live->mapInput("hotkey", Input(live->getDeviceId(), TYPE_BUTTON, hotkey, 1, true));
++        edit.previousButton = modifier = hotkey;
++        edit.previousManual = true;
++        edit.previousActions = edit.actions;
++        actions = pending;
++        refresh = true;
++    }
++    void change(Shortcut key, const std::string& binding)
++    {
++        auto pending = actions;
++        if (binding.empty()) pending.erase(key.key);
++        else pending[key.key] = binding;
++        apply(modifier, pending);
++    }
++    void select(Shortcut key)
++    {
++        if (!device()) return error(tr("Controller disconnected. Open Hotkeys again."));
++        auto menu = new GuiSettings(mWindow, tr(key.label));
++        menu->addEntry(tr("ASSIGN BUTTON"), true, [this, menu, key] {
++            auto action = key;
++            auto owner = this;
++            menu->close();
++            owner->capture(action);
++        });
++        auto option = [this, menu, key](const std::string& value) {
++            auto owner = this;
++            auto action = key;
++            menu->close();
++            owner->change(action, value);
++        };
++        menu->addEntry(_("DEFAULT") + "    " + standardLabel(device(), key.standard), false, [option] { option(""); });
++        menu->addEntry(tr("OFF"), false, [option] { option("off"); });
++        mWindow->pushGui(menu);
++    }
++    void capture(Shortcut key)
++    {
++        mWindow->pushGui(new Capture(mWindow, instance, name + "\n" + tr(key.label), [this, key](int id) {
++            if (key.key) change(key, "b" + std::to_string(id));
++            else apply(id, actions);
++        }));
++    }
++    void renderRows(int focus)
++    {
++        auto pad = device();
++        if (!pad) return;
++        clear();
++        setSubTitle((modifier == -1 && edit.previousButton == start && start >= 0) ?
++            tr("Choose separate buttons for Hotkey and Start.") : name);
++        auto resolved = bindings(pad, actions, modifier, start);
++        auto theme = ThemeData::getMenuTheme();
++        auto value = [&](const std::string& text) {
++            return std::make_shared<TextComponent>(mWindow, text, theme->Text.font, theme->Text.color, ALIGN_RIGHT);
++        };
++        auto hotkey = label(pad, modifier);
++        addWithLabel(tr("HOTKEY"), value(hotkey), focus == 0, [this] { capture({nullptr, nullptr, "HOTKEY"}); });
++        addWithLabel(tr("QUIT GAME"), value(modifier >= 0 && start >= 0 ? hotkey + " + START" : tr("OFF")));
++        addGroup(tr("HOTKEY + BUTTON"));
++        for (const auto& key : shortcuts)
++        {
++            auto it = actions.find(key.key);
++            auto text = !resolved.active.count(key.key) ? tr("OFF") :
++                it != actions.end() ? label(pad, button(it->second)) : standardLabel(device(), key.standard);
++            addWithLabel(tr(key.label), value(text), mMenu.size() == focus, [this, key] { select(key); });
++        }
++        updateSize();
++    }
++public:
++    Page(Window* window, InputConfig* pad, pugi::xml_node profile, const Actions& saved)
++        : GuiSettings(window, tr("HOTKEYS")), instance(pad->getDeviceId()), guid(pad->getDeviceGUIDString()),
++          name(pad->getDeviceName()), actions(saved)
++    {
++        start = mapped(pad, "start");
++        modifier = mapped(pad, "hotkey");
++        edit.previousButton = modifier;
++        edit.previousManual = deliberate(profile);
++        edit.previousActions = profile.attribute("embercadeActions").value();
++        auto legacy = std::getenv("EMBERCADE_LEGACY_EXIT");
++        Input raw;
++        bool disabled = pad->getInputByName("hotkey", &raw) && raw.type == TYPE_KEY && raw.id == 0;
++        modifier = effectiveModifier(sdlMapping(pad), modifier, mapped(pad, "select"), start,
++            disabled, !edit.previousManual && legacy && std::string(legacy) == "back-start");
++        renderRows(0);
++    }
++    void update(int elapsed) override
++    {
++        if (mWindow->peekGui() == this && !device())
++        {
++            auto window = mWindow;
++            close();
++            window->pushGui(new GuiMsgBox(window, tr("Controller disconnected. Open Hotkeys again.")));
++            return;
++        }
++        if (refresh)
++        {
++            refresh = false;
++            renderRows(mMenu.getCursorIndex());
++        }
++        GuiSettings::update(elapsed);
++    }
++};
++
++inline void configure(Window* window, int id)
++{
++    auto pad = InputManager::getInstance()->getInputConfigByDevice(id);
++    if (!pad)
++    {
++        window->pushGui(new GuiMsgBox(window, tr("Controller disconnected. Open Hotkeys again.")));
++        return;
++    }
++    pugi::xml_document doc;
++    pugi::xml_node profile;
++    auto status = doc.load_file(InputManager::getConfigPath().c_str()).status;
++    Actions actions;
++    if ((status != pugi::status_ok && status != pugi::status_file_not_found) ||
++        !findProfile(doc.child("inputList"), pad->getDeviceGUIDString(), pad->getDeviceName(), profile) ||
++        !decode(profile.attribute("embercadeActions").value(), actions))
++    {
++        window->pushGui(new GuiMsgBox(window, tr("Could not read the controller profile.")));
++        return;
++    }
++    window->pushGui(new Page(window, pad, profile, actions));
++}
++
++inline void openMenu(Window* window)
++{
++    auto pads = InputManager::getInstance()->getInputConfigs();
++    if (pads.empty())
++    {
++        window->pushGui(new GuiMsgBox(window, tr("Connect and map a controller first.")));
++        return;
++    }
++    if (pads.size() == 1) return configure(window, pads.front()->getDeviceId());
++    auto menu = new GuiSettings(window, tr("HOTKEYS"));
++    menu->setSubTitle(tr("Identical controllers share a profile. Player 1 controls shortcuts."));
++    for (auto pad : pads)
++        menu->addEntry(std::to_string(pad->getDeviceIndex() + 1) + "   " + pad->getDeviceName(),
++            true, [window, id = pad->getDeviceId()] { configure(window, id); });
++    window->pushGui(menu);
++}
++}
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -164,5 +164,5 @@
+ const Destination destinations[] = {
+ 	{ "folders", "GAMES AND BIOS FOLDERS", false },
+-	{ "controller", "CONTROLLER AND HOTKEYS", false },
++	{ "controller", "CONTROLLER TEST", false },
+ 	{ "software", "INSTALL MISSING SOFTWARE", false },
+ 	{ "programs", "EMULATOR PROGRAMS", false },
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4539,6 +4539,6 @@
+ 
+ msgctxt "embercade-check"
+-msgid "CONTROLLER AND HOTKEYS"
+-msgstr "CONTROLLER UND HOTKEYS"
++msgid "CONTROLLER TEST"
++msgstr "CONTROLLER-TEST"
+ 
+ msgctxt "embercade-check"
+@@ -4865,2 +4865,110 @@
+ msgid "Your saved core choice stays unchanged."
+ msgstr "Deine gespeicherte Core-Auswahl bleibt erhalten."
++
++msgctxt "embercade-keys"
++msgid "HOTKEYS"
++msgstr "HOTKEYS"
++
++msgctxt "embercade-keys"
++msgid "HOTKEY"
++msgstr "HOTKEY"
++
++msgctxt "embercade-keys"
++msgid "OFF"
++msgstr "AUS"
++
++msgctxt "embercade-keys"
++msgid "BUTTON"
++msgstr "TASTE"
++
++msgctxt "embercade-keys"
++msgid "HOTKEY + BUTTON"
++msgstr "HOTKEY + TASTE"
++
++msgctxt "embercade-keys"
++msgid "QUIT GAME"
++msgstr "SPIEL BEENDEN"
++
++msgctxt "embercade-keys"
++msgid "ASSIGN BUTTON"
++msgstr "TASTE ZUWEISEN"
++
++msgctxt "embercade-keys"
++msgid "EMULATOR MENU"
++msgstr "EMULATOR-MENÜ"
++
++msgctxt "embercade-keys"
++msgid "SAVE STATE"
++msgstr "SPIELSTAND SPEICHERN"
++
++msgctxt "embercade-keys"
++msgid "LOAD STATE"
++msgstr "SPIELSTAND LADEN"
++
++msgctxt "embercade-keys"
++msgid "NEXT SLOT"
++msgstr "NÄCHSTER SPEICHERPLATZ"
++
++msgctxt "embercade-keys"
++msgid "PREVIOUS SLOT"
++msgstr "VORHERIGER SPEICHERPLATZ"
++
++msgctxt "embercade-keys"
++msgid "REWIND"
++msgstr "ZURÜCKSPULEN"
++
++msgctxt "embercade-keys"
++msgid "FAST FORWARD"
++msgstr "VORSPULEN"
++
++msgctxt "embercade-keys"
++msgid "SCREENSHOT"
++msgstr "BILDSCHIRMFOTO"
++
++msgctxt "embercade-keys"
++msgid "EJECT / INSERT DISC"
++msgstr "DISC AUSWERFEN / EINLEGEN"
++
++msgctxt "embercade-keys"
++msgid "PREVIOUS DISC"
++msgstr "VORHERIGE DISC"
++
++msgctxt "embercade-keys"
++msgid "NEXT DISC"
++msgstr "NÄCHSTE DISC"
++
++msgctxt "embercade-keys"
++msgid "CHOOSE ANOTHER BUTTON"
++msgstr "ANDERE TASTE WÄHLEN"
++
++msgctxt "embercade-keys"
++msgid "First assign a separate Select button."
++msgstr "Weise Select zuerst eine eigene Taste zu."
++
++msgctxt "embercade-keys"
++msgid "Tap a button on this controller. Hold to cancel."
++msgstr "Drücke kurz eine Taste an diesem Controller. Zum Abbrechen gedrückt halten."
++
++msgctxt "embercade-keys"
++msgid "Controller disconnected. Open Hotkeys again."
++msgstr "Controller getrennt. Öffne die Hotkeys erneut."
++
++msgctxt "embercade-keys"
++msgid "Choose separate buttons for Hotkey and Start."
++msgstr "Wähle für Hotkey und Start zwei verschiedene Tasten."
++
++msgctxt "embercade-keys"
++msgid "Button conflict. Change or disable one action first."
++msgstr "Taste doppelt belegt. Ändere oder deaktiviere zuerst eine der Aktionen."
++
++msgctxt "embercade-keys"
++msgid "Could not read the controller profile."
++msgstr "Controllerprofil konnte nicht gelesen werden."
++
++msgctxt "embercade-keys"
++msgid "Connect and map a controller first."
++msgstr "Verbinde zuerst einen Controller und richte ihn ein."
++
++msgctxt "embercade-keys"
++msgid "Identical controllers share a profile. Player 1 controls shortcuts."
++msgstr "Gleiche Controller teilen ein Profil. Spieler 1 steuert die Hotkeys."
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4505,6 +4505,6 @@
+ 
+ msgctxt "embercade-check"
+-msgid "CONTROLLER AND HOTKEYS"
+-msgstr "CONTROLLER AND HOTKEYS"
++msgid "CONTROLLER TEST"
++msgstr "CONTROLLER TEST"
+ 
+ msgctxt "embercade-check"
+@@ -4831,2 +4831,110 @@
+ msgid "Your saved core choice stays unchanged."
+ msgstr "Your saved core choice stays unchanged."
++
++msgctxt "embercade-keys"
++msgid "HOTKEYS"
++msgstr "HOTKEYS"
++
++msgctxt "embercade-keys"
++msgid "HOTKEY"
++msgstr "HOTKEY"
++
++msgctxt "embercade-keys"
++msgid "OFF"
++msgstr "OFF"
++
++msgctxt "embercade-keys"
++msgid "BUTTON"
++msgstr "BUTTON"
++
++msgctxt "embercade-keys"
++msgid "HOTKEY + BUTTON"
++msgstr "HOTKEY + BUTTON"
++
++msgctxt "embercade-keys"
++msgid "QUIT GAME"
++msgstr "QUIT GAME"
++
++msgctxt "embercade-keys"
++msgid "ASSIGN BUTTON"
++msgstr "ASSIGN BUTTON"
++
++msgctxt "embercade-keys"
++msgid "EMULATOR MENU"
++msgstr "EMULATOR MENU"
++
++msgctxt "embercade-keys"
++msgid "SAVE STATE"
++msgstr "SAVE STATE"
++
++msgctxt "embercade-keys"
++msgid "LOAD STATE"
++msgstr "LOAD STATE"
++
++msgctxt "embercade-keys"
++msgid "NEXT SLOT"
++msgstr "NEXT SLOT"
++
++msgctxt "embercade-keys"
++msgid "PREVIOUS SLOT"
++msgstr "PREVIOUS SLOT"
++
++msgctxt "embercade-keys"
++msgid "REWIND"
++msgstr "REWIND"
++
++msgctxt "embercade-keys"
++msgid "FAST FORWARD"
++msgstr "FAST FORWARD"
++
++msgctxt "embercade-keys"
++msgid "SCREENSHOT"
++msgstr "SCREENSHOT"
++
++msgctxt "embercade-keys"
++msgid "EJECT / INSERT DISC"
++msgstr "EJECT / INSERT DISC"
++
++msgctxt "embercade-keys"
++msgid "PREVIOUS DISC"
++msgstr "PREVIOUS DISC"
++
++msgctxt "embercade-keys"
++msgid "NEXT DISC"
++msgstr "NEXT DISC"
++
++msgctxt "embercade-keys"
++msgid "CHOOSE ANOTHER BUTTON"
++msgstr "CHOOSE ANOTHER BUTTON"
++
++msgctxt "embercade-keys"
++msgid "First assign a separate Select button."
++msgstr "First assign a separate Select button."
++
++msgctxt "embercade-keys"
++msgid "Tap a button on this controller. Hold to cancel."
++msgstr "Tap a button on this controller. Hold to cancel."
++
++msgctxt "embercade-keys"
++msgid "Controller disconnected. Open Hotkeys again."
++msgstr "Controller disconnected. Open Hotkeys again."
++
++msgctxt "embercade-keys"
++msgid "Choose separate buttons for Hotkey and Start."
++msgstr "Choose separate buttons for Hotkey and Start."
++
++msgctxt "embercade-keys"
++msgid "Button conflict. Change or disable one action first."
++msgstr "Button conflict. Change or disable one action first."
++
++msgctxt "embercade-keys"
++msgid "Could not read the controller profile."
++msgstr "Could not read the controller profile."
++
++msgctxt "embercade-keys"
++msgid "Connect and map a controller first."
++msgstr "Connect and map a controller first."
++
++msgctxt "embercade-keys"
++msgid "Identical controllers share a profile. Player 1 controls shortcuts."
++msgstr "Identical controllers share a profile. Player 1 controls shortcuts."

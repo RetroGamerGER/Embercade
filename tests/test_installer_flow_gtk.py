@@ -110,9 +110,12 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         self.assertFalse(wizard.busy)
                         self.assertIn(Translator(language)("Host installation completed."), "\n".join(body for _, body in messages))
                         wizard._go("controller"); visit("controller")
-                        wizard._choose_hotkey("guide-start"); visit("controller")
-                        wizard._save_controller(); visit("xbox")
-                        self.assertEqual(read_state(config, environment).exit_hotkey, "guide-start")
+                        before = config.read_bytes()
+                        next(button for button in wizard.focusables
+                             if button.get_label() == Translator(language)("Continue")).clicked()
+                        visit("xbox")
+                        self.assertEqual(config.read_bytes(), before)
+                        self.assertEqual(read_state(config, environment).exit_hotkey, "auto")
                         wizard.eeprom_entry.set_text("/chosen EEPROM.bin")
                         wizard.xbox_combos["language"].set_active_id("de")
                         wizard._language_settings(); wizard._save_language()
@@ -138,7 +141,7 @@ class BilingualInstallerFlowTests(unittest.TestCase):
                         self.assertTrue(reopened.configured)
                         wizard._launch()
                         self.assertTrue(wizard.launch_after_close)
-                        self.assertEqual(visited, ["quick", "language", "quick", "welcome", "paths", "sources", "assets", "emulators", "host", "controller", "controller", "xbox", "ps3", "desktop", "updates", "checks", "finish"])
+                        self.assertEqual(visited, ["quick", "language", "quick", "welcome", "paths", "sources", "assets", "emulators", "host", "controller", "xbox", "ps3", "desktop", "updates", "checks", "finish"])
                     except BaseException as error:
                         failures.append(error); wizard.window.destroy()
                     return False

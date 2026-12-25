@@ -85,6 +85,45 @@ def _evdev_exit_button_codes(ecodes: object, hotkey: ExitHotkey) -> tuple[int, i
     return exit_button, ecodes.BTN_START
 
 
+# Steam's virtual pad can have a different button order, or no paddles at
+# all. Only forward known SDL button identities, never a physical index.
+_FORWARDED_KEYS = {
+    "a": "BTN_SOUTH", "b": "BTN_EAST", "x": "BTN_NORTH", "y": "BTN_WEST",
+    "start": "BTN_START", "guide": "BTN_MODE", "back": "BTN_SELECT",
+    "leftstick": "BTN_THUMBL", "rightstick": "BTN_THUMBR",
+    "leftshoulder": "BTN_TL", "rightshoulder": "BTN_TR",
+}
+
+
+def forwarded_chord(controller: ControllerDevice, bindings: Mapping[str, str]) -> str:
+    fields = dict(item.split(":", 1) for item in controller.mapping.split(",")[2:] if ":" in item)
+    names = []
+    for role in ("modifier", "start"):
+        matched = [name for name in _FORWARDED_KEYS if fields.get(name) == bindings.get(role, "")]
+        if len(matched) != 1:
+            return "off"
+        names.append(matched[0])
+    return ",".join(names) if names[0] != names[1] else "off"
+
+
+def _forwarded_codes(ecodes: Any, chord: str) -> set[int]:
+    names = chord.split(",")
+    if len(names) != 2 or not all(name in _FORWARDED_KEYS for name in names):
+        return set()
+    codes = {getattr(ecodes, _FORWARDED_KEYS[name]) for name in names}
+    return codes if len(codes) == 2 else set()
+
+
+def _physical_codes(device: Any, ecodes: Any, count: int, pair: tuple[int, int]) -> set[int]:
+    # The Linux SDL joystick backend enumerates BTN_JOYSTICK and above
+    # before lower keys. KDE's paddle labels are logical, not evdev indices.
+    keys = sorted(device.capabilities().get(ecodes.EV_KEY, ()),
+                  key=lambda code: (code < ecodes.BTN_JOYSTICK, code))
+    if len(keys) != count or len(set(pair)) != 2 or min(pair) < 0 or max(pair) >= count:
+        raise ControllerExitError("Controller button layout changed. Check Player 1 in Controller Settings.")
+    return {keys[index] for index in pair}
+
+
 def _steam_virtual_gamepad_paths(
     evdev: object,
     environment: Mapping[str, str],
@@ -156,6 +195,7 @@ class _ExitPad:
     held: set[int] = field(default_factory=set)
     armed: bool = False
     syncing: bool = False
+    buttons: set[int] = field(default_factory=set)
 
     def _snapshot(self, device: Any, buttons: set[int]) -> None:
         self.held = buttons.intersection(device.active_keys())
@@ -168,6 +208,7 @@ class _ExitPad:
         except OSError:
             device.close()
             raise
+        self.buttons = buttons
         self.device = device
 
     def disconnect(self) -> None:
@@ -201,7 +242,7 @@ class _ExitPad:
 
 
 def _watch_chord(
-    pads: list[_ExitPad], evdev: Any, buttons: set[int], stop: Event, on_exit: Callable[[], None]
+    pads: list[_ExitPad], evdev: Any, stop: Event, on_exit: Callable[[], None]
 ) -> None:
     poller = select.poll()
     active = {pad.device.fd: pad for pad in pads}
@@ -216,7 +257,7 @@ def _watch_chord(
                     try:
                         replacement = pad.identity.replacement(evdev)
                         if replacement is not None:
-                            pad.connect(replacement, buttons)
+                            pad.connect(replacement, pad.buttons)
                             active[replacement.fd] = pad
                             poller.register(replacement.fd, select.POLLIN)
                     except OSError:
@@ -228,7 +269,7 @@ def _watch_chord(
             pad = active[fd]
             if not flags & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
                 try:
-                    pressed = pad.pressed(buttons, evdev.ecodes)
+                    pressed = pad.pressed(pad.buttons, evdev.ecodes)
                 except BlockingIOError:
                     continue
                 except OSError:
@@ -265,11 +306,15 @@ def watch_forwarded_exit(
     if evdev is None:
         evdev = load_host_evdev()
     hotkey = EXIT_HOTKEYS.get(environment.get("EMBERCADE_EXIT_HOTKEY", ""), EXIT_HOTKEYS["back-start"])
-    buttons = set(_evdev_exit_button_codes(evdev.ecodes, hotkey))
+    forwarded = environment.get("EMBERCADE_FORWARDED_EXIT")
+    buttons = (_forwarded_codes(evdev.ecodes, forwarded) if forwarded is not None
+               else set(_evdev_exit_button_codes(evdev.ecodes, hotkey)))
+    if not buttons:
+        return
     pad = _open_forwarded_pad(evdev, environment, buttons)
     if pad is not None:
         try:
-            _watch_chord([pad], evdev, buttons, stop, on_exit)
+            _watch_chord([pad], evdev, stop, on_exit)
         finally:
             pad.disconnect()
 
@@ -280,6 +325,8 @@ def controller_exit_bridge(
     *,
     emulator: str = "emulator",
     hotkey: ExitHotkey = EXIT_HOTKEYS["back-start"],
+    raw_buttons: tuple[int, int] | None = None,
+    forwarded_chord: str | None = None,
     on_exit: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Translate one live configured chord edge to a launch-scoped exit action."""
@@ -294,6 +341,12 @@ def controller_exit_bridge(
             buttons = set(_evdev_exit_button_codes(ecodes, hotkey))
 
             device = evdev.InputDevice(str(controller.device_path))
+            if raw_buttons is not None:
+                try:
+                    buttons = _physical_codes(device, ecodes, controller.buttons, raw_buttons)
+                except (ControllerExitError, OSError):
+                    device.close()
+                    raise
             pad = _ExitPad(_PadIdentity.from_device(device))
             pad.connect(device, buttons)
             pads.append(pad)
@@ -302,7 +355,10 @@ def controller_exit_bridge(
             # Steam can consume all events on the physical node. Only a
             # single forwarded gamepad is unambiguous in the virtual stream.
             try:
-                forwarded = _open_forwarded_pad(evdev, os.environ, buttons, controller.device_path)
+                virtual = (_forwarded_codes(ecodes, forwarded_chord)
+                           if forwarded_chord is not None else buttons)
+                forwarded = (_open_forwarded_pad(evdev, os.environ, virtual, controller.device_path)
+                             if virtual else None)
                 if forwarded is not None:
                     pads.append(forwarded)
             except OSError as error:
@@ -319,7 +375,7 @@ def controller_exit_bridge(
                 on_exit = emit_exit
 
             thread = Thread(
-                target=_watch_chord, args=(pads, evdev, buttons, stop, on_exit),
+                target=_watch_chord, args=(pads, evdev, stop, on_exit),
                 name=f"embercade-{emulator}-exit", daemon=True,
             )
             thread.start()

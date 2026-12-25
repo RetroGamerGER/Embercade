@@ -63,6 +63,14 @@ The core updater can import eligible external copies. It also recognises
 Embercade's own core directory when set explicitly. Links and per-core
 overrides remain protected.
 
+## 1.0.14 — controller hotkeys
+
+Use **Hotkeys** in controller settings to assign physical buttons, including
+independent paddles, without remapping the whole gamepad. Player 1 uses
+**Hotkey + Start** to quit. The wizard retains the live test. Existing profiles
+are read in place. The [controller guide](docs/GETTING_STARTED.md#10-set-up-your-controller)
+lists the actions supported by each emulator.
+
 ### Other ideas for later review — stability first
 
 1. **Check free space before a batch.** Include space for downloads,
@@ -82,8 +90,7 @@ overrides remain protected.
   filter by reason, including manual, scheduled and pre-update copies.
   Default to all backups and keep the restore confirmation.
 
-Keep the main menu unchanged. The list is open for more ideas before
-deciding the remaining scope of 1.0.13.
+Keep the main menu unchanged. These ideas remain open for future releases.
 
 ## 1.1.0 — planned distribution support
 

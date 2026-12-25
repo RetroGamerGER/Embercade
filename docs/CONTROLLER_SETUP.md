@@ -1,13 +1,48 @@
-# Controller & Hotkeys setup
+# Controller and hotkey setup
 
-The bilingual installer has a separate Controller & Hotkeys step after Host
+## Controller profiles in 1.0.14
+
+Open **Hotkeys** in the controller settings to assign the modifier and actions.
+The [quick guide](GETTING_STARTED.md#10-set-up-your-controller) lists the defaults.
+Changing one shortcut leaves the rest of the controller mapping intact.
+Selecting a modifier that is also a default action temporarily disables that
+action. For instance, R3 as a modifier frees the screenshot button until you
+choose another modifier or reassign the screenshot. Start always stays separate.
+The wizard provides diagnostics and a test. It no longer asks you to choose
+another shortcut.
+
+EmulationStation retains the controller's existing `hotkey` and `start` inputs in
+`es_input.cfg`. A deliberate mapping save records `embercadeHotkeys="1"`
+on that profile. Optional `embercadeActions` holds just per-action exceptions
+such as `save=b11,load=off`. Opening the editor leaves profiles untouched.
+An explicitly unassigned hotkey stays disabled. Devices with the same name
+and GUID share settings. Player assignment still selects the active controller.
+
+Older profiles have no marker. Embercade respects the saved setup preset for
+standard Back/Guide bindings and recognizes older assignments to distinct
+SDL paddles, stick clicks, face and shoulder buttons. If a button is only
+reported as a duplicate of Guide or Back, check the combination shown in
+**Hotkeys** and assign it there if necessary. A button needs its own driver
+signal for independent use. If Steam exclusively handles the pad and drops
+extra buttons, a forwarded virtual pad cannot reproduce them.
+
+The launcher resolves the current Player 1 profile on each launch. RetroArch,
+PCSX2 and Dolphin receive native bindings for their supported actions.
+The external exit watcher translates the two raw button positions using the
+live device capabilities. It keeps physical and forwarded events separate,
+and avoids forwarding an ambiguous action. Hotkeys require two distinct
+buttons. No background input service or system driver installation is required.
+
+## Earlier setup through 1.0.13
+
+The bilingual installer had a separate Controller & Hotkeys step after Host
 software. Existing installations can also open it from Welcome or Complete.
 In 1.0.7, open **Embercade Settings → Change Setup → Controller and Hotkeys**
 to edit the shortcut directly. Use the D-pad to move between controls and A
 to cycle the combination. B discards pending changes. After testing, choose
 **Save and Return** to apply the choice and reopen the library.
-The same `back-start` and `guide-start` presets remain authoritative; saving
-changes only `[controller].exit_hotkey`, through the existing atomic writer.
+These versions saved the `back-start` and `guide-start` presets through the atomic
+writer in `[controller].exit_hotkey`.
 No emulator profile, ROM, firmware or controller mapping is reset.
 
 ## Observed problem and recovery
@@ -80,7 +115,7 @@ modifier + Start, then final release. A brief delayed Guide pulse cannot pass.
 Disconnects or handle changes reset progress. Cancel, timeout and completion
 consume pending controller input until release, so Start cannot activate a
 wizard button underneath the dialog. Test success is limited to this session
-and connection; changing the preset or reconnecting invalidates it.
+and connection; changing the mapping or reconnecting invalidates it.
 
 The test observes input only; it never emits mouse/keyboard events or starts
 or exits a game. The user can explicitly continue without a live test. Real

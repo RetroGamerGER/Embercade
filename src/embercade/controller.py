@@ -48,6 +48,7 @@ class ControllerDevice:
     usb_vendor: str | None = None
     usb_product: str | None = None
     kernel_driver: str | None = None
+    joystick_name: str | None = None
 
     def player_arguments(self, player: int, *, device_name: str | None = None) -> tuple[str, ...]:
         if not 1 <= player <= 8:
@@ -103,6 +104,8 @@ def _configure_sdl2(sdl: ctypes.CDLL) -> None:
     sdl.SDL_IsGameController.restype = ctypes.c_int
     sdl.SDL_GameControllerNameForIndex.argtypes = [ctypes.c_int]
     sdl.SDL_GameControllerNameForIndex.restype = ctypes.c_char_p
+    sdl.SDL_JoystickName.argtypes = [ctypes.c_void_p]
+    sdl.SDL_JoystickName.restype = ctypes.c_char_p
     sdl.SDL_JoystickPathForIndex.argtypes = [ctypes.c_int]
     sdl.SDL_JoystickPathForIndex.restype = ctypes.c_char_p
     sdl.SDL_JoystickGetDeviceGUID.argtypes = [ctypes.c_int]
@@ -216,6 +219,7 @@ def _enumerate_sdl_game_controllers() -> tuple[ControllerDevice, ...]:
                         usb_vendor=vendor,
                         usb_product=product,
                         kernel_driver=driver,
+                        joystick_name=_decode(sdl.SDL_JoystickName(joystick)),
                     )
                 )
             finally:
@@ -516,7 +520,8 @@ def _merge_es_input_overrides(
                 legacy = _mapping_from_sdl(controller, legacy_faces=True)
             except ControllerUnavailable:
                 legacy = None
-            if legacy is not None and _input_signature(existing) == _input_signature(legacy):
+            if (legacy is not None and "embercadeHotkeys" not in existing.attrib
+                    and _input_signature(existing) == _input_signature(legacy)):
                 replacement = _mapping_from_sdl(controller)
                 position = list(output_root).index(existing)
                 output_root.remove(existing)

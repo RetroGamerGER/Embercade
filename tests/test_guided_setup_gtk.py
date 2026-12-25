@@ -134,7 +134,7 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(ui.page, "controller")
         self.press("b")
         self.assertEqual(ui.page, "welcome")
-        self.assertEqual(ui._focused_control().get_label(), ui._t("Controller & Hotkeys"))
+        self.assertEqual(ui._focused_control().get_label(), ui._t("Controller test"))
         self.assertEqual(self.config.stat().st_mtime_ns, stamp)
 
     def test_custom_bios_from_an_existing_check_is_saved_only_on_confirmation(self):

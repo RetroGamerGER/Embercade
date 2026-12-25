@@ -202,7 +202,7 @@ def _parser() -> argparse.ArgumentParser:
     installer = subparsers.add_parser("installer", help="installer preferences and structured checks")
     installer.add_argument("action", choices=("language", "controller", "status", "firmware", "xbox-status", "xbox-init", "xbox-import", "xbox-edit", "desktop"))
     installer.add_argument("--language", choices=("de", "en"))
-    installer.add_argument("--exit-hotkey", choices=("back-start", "guide-start"))
+    installer.add_argument("--exit-hotkey", choices=("auto", "back-start", "guide-start"))
     installer.add_argument("--eeprom", type=Path)
     installer.add_argument("--replace-eeprom", action="store_true")
     installer.add_argument("--xbox-language", choices=("keep", "en", "de"), default="keep")
@@ -238,8 +238,8 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--verbose", action="store_true", help="show file paths and import details")
     setup.add_argument(
         "--exit-hotkey",
-        choices=("back-start", "guide-start"),
-        help="controller chord used to leave emulators",
+        choices=("auto", "back-start", "guide-start"),
+        help="controller mapping (auto) or compatibility preset for existing setups",
     )
     core_updates = subparsers.add_parser("core-updates", help="check, replace or restore managed RetroArch cores")
     core_updates.add_argument("--language", choices=("de", "en"))

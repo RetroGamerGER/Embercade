@@ -1,0 +1,336 @@
+diff --git a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroControllers.py b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroControllers.py
+index 238ed7e..72e095c 100755
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroControllers.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroControllers.py
+@@ -3,6 +3,8 @@ from __future__ import annotations
+ import os
+ from typing import TYPE_CHECKING, Literal
+ 
++from batocera_launch.devices import desktop_hotkeys
++
+ from ...controllersConfig import getAssociatedMouse, getDevicesInformation
+ 
+ if TYPE_CHECKING:
+@@ -113,8 +115,41 @@ def cleanControllerConfig(retroconfig: UnixSettings, controllers: Controllers, /
+     ]:
+         retroconfig.disable_all(f'input_{x}')
+ 
++# SDL_GameControllerButton order as exposed by the RetroArch SDL2 joypad driver.
++_SDL_BUTTONS = (
++    'a', 'b', 'x', 'y', 'back', 'guide', 'start', 'leftstick', 'rightstick',
++    'leftshoulder', 'rightshoulder', 'dpup', 'dpdown', 'dpleft', 'dpright',
++    'misc1', 'paddle1', 'paddle2', 'paddle3', 'paddle4', 'touchpad',
++)
++_SDL_TRIGGERS = {'lefttrigger': '+4', 'righttrigger': '+5'}
++_HOTKEYS = {
++    'modifier': 'enable_hotkey', 'start': 'exit_emulator', 'menu': 'menu_toggle',
++    'save': 'save_state', 'load': 'load_state', 'slot_next': 'state_slot_increase',
++    'slot_prev': 'state_slot_decrease', 'rewind': 'rewind', 'fast_forward': 'hold_fast_forward',
++    'screenshot': 'screenshot', 'disk_eject': 'disk_eject_toggle', 'disk_prev': 'disk_prev',
++    'disk_next': 'disk_next',
++}
++
++
++def _desktop_hotkeys(retroconfig: UnixSettings, bindings: dict[str, str]) -> None:
++    # Disable implicit gamepad combos and bind only the physical pad assigned
++    # to the first frontend slot, even when a core remaps emulated ports.
++    retroconfig.save('input_quit_gamepad_combo', '0')
++    retroconfig.save('input_menu_toggle_gamepad_combo', '0')
++    retroconfig.save('input_hotkey_follows_player1', 'false')
++    for action, setting in _HOTKEYS.items():
++        name = bindings.get(action)
++        button = str(_SDL_BUTTONS.index(name)) if name in _SDL_BUTTONS else '"nul"'
++        retroconfig.save(f'input_{setting}_btn', button)
++        retroconfig.save(f'input_{setting}_axis', _SDL_TRIGGERS.get(name, '"nul"'))
++
++
+ # Write the hotkey for player 1
+ def writeHotKeyConfig(retroconfig: UnixSettings, controllers: Controllers, /) -> None:
++    if controllers and (profile := desktop_hotkeys.profile(controllers[0])) is not None:
++        bindings, _ = desktop_hotkeys.sdl_bindings(controllers[0], profile)
++        _desktop_hotkeys(retroconfig, bindings)
++        return
+     if controllers and 'hotkey' in controllers[0].inputs and controllers[0].inputs['hotkey'].type == 'button':
+         retroconfig.save('input_enable_hotkey_btn', controllers[0].inputs['hotkey'].id)
+ 
+diff --git a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
+index 2f84c75..ba9d201 100755
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
+@@ -7,6 +7,8 @@ import shutil
+ from pathlib import Path
+ from typing import TYPE_CHECKING
+ 
++from batocera_launch.devices import desktop_hotkeys
++
+ from ... import Command
+ from ...batoceraPaths import (
+     BATOCERA_SHADERS,
+@@ -434,7 +436,9 @@ class LibretroGenerator(Generator):
+         if os.environ.get('EMBERCADE_DESKTOP') == '1' and playersControllers:
+             # Feed SDL the same per-player mapping used by ES and configgen.
+             # The host's RetroArch autoconfig collection is not required.
+-            environment['SDL_GAMECONTROLLERCONFIG'] = generate_sdl_game_controller_config(playersControllers)
++            environment['SDL_GAMECONTROLLERCONFIG'] = desktop_hotkeys.with_extra_buttons(
++                generate_sdl_game_controller_config(playersControllers), playersControllers[0]
++            )
+         return Command.Command(array=commandArray, env=environment)
+ 
+ def getGFXBackend(system: Emulator) -> str:
+diff --git a/python-src/batocera-launch/batocera_launch/devices/desktop_hotkeys.py b/python-src/batocera-launch/batocera_launch/devices/desktop_hotkeys.py
+new file mode 100644
+index 0000000..35883cb
+--- /dev/null
++++ b/python-src/batocera-launch/batocera_launch/devices/desktop_hotkeys.py
+@@ -0,0 +1,84 @@
++"""Translate one desktop Player 1 profile to the emulator's input API."""
++
++from __future__ import annotations
++
++import json
++import re
++from os import environ
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    from .controller import Controller
++
++_ACTIONS = (
++    'modifier', 'start', 'menu', 'save', 'load', 'slot_next', 'slot_prev',
++    'rewind', 'fast_forward', 'screenshot', 'disk_eject', 'disk_prev', 'disk_next',
++)
++_EXTRA = ('paddle1', 'paddle2', 'paddle3', 'paddle4', 'misc1', 'touchpad')
++
++
++def profile(pad: Controller) -> dict[str, str] | None:
++    """Absent uses the legacy path. Disabled or invalid never falls back to one-button actions."""
++    raw = environ.get('EMBERCADE_HOTKEYS')
++    if raw is None or environ.get('EMBERCADE_DESKTOP') != '1':
++        return None
++    try:
++        values = json.loads(raw)
++    except (ValueError, RecursionError):
++        return {}
++    if not isinstance(values, dict) or pad.player_number != 1 or pad.type != 'joystick':
++        return {}
++    bindings: dict[str, str] = {}
++    for action in _ACTIONS:
++        key = values.get(action)
++        if not isinstance(key, str) or key in bindings.values():
++            continue
++        if re.fullmatch(r'b(?:0|[1-9][0-9]{0,2})', key) and int(key[1:]) < pad.button_count:
++            bindings[action] = key
++        elif action in ('modifier', 'start'):
++            return {}
++        elif re.fullmatch(r'[+-]a(?:0|[1-9][0-9]{0,2})', key) and int(key[2:]) < pad.axis_count:
++            bindings[action] = key
++        elif re.fullmatch(r'h(?:0|[1-9][0-9]{0,2})\.[1248]', key) and int(key[1:-2]) < pad.hat_count:
++            bindings[action] = key
++    return bindings if 'modifier' in bindings and 'start' in bindings else {}
++
++
++def sdl_bindings(pad: Controller, bindings: dict[str, str]) -> tuple[dict[str, str], str]:
++    """Reuse the actual ES-generated SDL mapping, including shared Select/Hotkey buttons."""
++    if not bindings:
++        return {}, ''
++    names = {}
++    for entry in pad.generate_sdl_game_db_line().split(',')[2:]:
++        name, _, physical = entry.partition(':')
++        if name in ('lefttrigger', 'righttrigger') and physical.startswith('a'):
++            physical = ('-' if physical.endswith('~') else '+') + physical.rstrip('~')
++        names.setdefault(physical, name)
++    # A back paddle may be visible only as a raw joystick button. Give it a
++    # free SDL logical name for this launch without stealing a game binding.
++    available = iter(name for name in _EXTRA if name not in names.values())
++    extras = ''
++    result = {}
++    for action, physical in bindings.items():
++        name = names.get(physical)
++        if not name and physical.startswith('b') and (name := next(available, None)):
++            extras += f'{name}:{physical},'
++        if name:
++            result[action] = name
++    if 'modifier' not in result or 'start' not in result:
++        return {}, ''
++    return result, extras
++
++
++def with_extra_buttons(config: str, pad: Controller) -> str:
++    """SDL mappings are keyed by GUID. Duplicate model lines must agree on extra slots."""
++    bindings = profile(pad)
++    if not bindings:
++        return config
++    _, extras = sdl_bindings(pad, bindings)
++    if not extras:
++        return config
++    return '\n'.join(
++        line + extras if line.partition(',')[0] == pad.guid else line
++        for line in config.split('\n')
++    )
+diff --git a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
+index f3aa622..784186d 100644
+--- a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
++++ b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
+@@ -10,6 +10,7 @@ from batocera_common.dataclasses import cached_dataclass, cached_property
+ from batocera_common.paths import CACHE, CONFIGS, ROMS, SAVES
+ from batocera_common.vulkan import get_vulkan_info
+ from batocera_launch import Command, Emulator, HotkeysContext
++from batocera_launch.devices import desktop_hotkeys
+ from batocera_launch.native_preferences import read_native_preferences
+ 
+ from . import controllers, sysconf
+@@ -42,6 +43,36 @@ def _desktop_exit_binding(pad, hotkey, start) -> str:
+     return f'`Button {button_id(hotkey)}` & `Button {button_id(start)}`'
+ 
+ 
++_PAD_HOTKEYS = {
++    'start': 'General/Exit', 'menu': 'General/Toggle Pause', 'screenshot': 'General/Take Screenshot',
++    'fast_forward': 'Emulation Speed/Disable Emulation Speed Limit',
++    'slot_next': 'Other State Hotkeys/Increase Selected State Slot',
++    'slot_prev': 'Other State Hotkeys/Decrease Selected State Slot',
++    'save': 'Save State/Save to Selected Slot', 'load': 'Load State/Load from Selected Slot',
++}
++
++
++def _desktop_hotkeys(hotkeys, pad, profile):
++    buttons = controllers._sdl_to_dolphin_evdev_buttons(pad)
++
++    def binding(code):
++        if code.startswith('b'):
++            slot = int(code[1:])
++            return f'`Button {buttons.get(slot, slot)}`'
++        if code.startswith('h'):
++            hat, direction = code[1:].split('.')
++            axis = pad.axis_count + int(hat) * 2 + int(direction in ('1', '4'))
++            sign = '-' if direction in ('1', '8') else '+'
++            return f'`Axis {axis}{sign}`'
++        return f'`Axis {int(code[2:])}{code[0]}`'
++
++    hotkeys.set('Hotkeys', 'Device', f'evdev/0/{pad.real_name.strip()}')
++    modifier = binding(profile['modifier'])
++    for action, target in _PAD_HOTKEYS.items():
++        if action in profile:
++            hotkeys.set('Hotkeys', target, f'{modifier} & {binding(profile[action])}')
++
++
+ def _gamecube_lang_from_environment() -> int:
+     # Get the language from the environment if the user didn't set it in ES. Seems to be
+     # only for the gamecube. However, since this isn't in a gamecube-only section, it may
+@@ -336,9 +367,10 @@ class Dolphin(Emulator):
+         ## Hotkeys.ini - overwrite to avoid issues
+         hotkeys = CaseSensitiveConfigParser(interpolation=None)
+         hotkeys.add_section('Hotkeys')
++        profile = desktop_hotkeys.profile(self.controllers[0]) if self.controllers else None
+         hotkey_device = 'XInput2/0/Virtual core pointer'
+         exit_binding = '@(Shift+F11)'
+-        if environ.get('EMBERCADE_DESKTOP') == '1' and self.controllers:
++        if environ.get('EMBERCADE_DESKTOP') == '1' and self.controllers and profile is None:
+             pad = self.controllers[0]
+             hotkey_name = 'hotkey' if environ.get('EMBERCADE_EXIT_HOTKEY') == 'guide-start' else 'select'
+             hotkey = pad.inputs.get(hotkey_name)
+@@ -380,6 +412,8 @@ class Dolphin(Emulator):
+         hotkeys.set('Hotkeys', 'GBA Window Size/4x', '`KP_4`')
+         hotkeys.set('Hotkeys', 'USB Emulation Devices/Show Skylanders Portal', '@(Ctrl+P)')
+         hotkeys.set('Hotkeys', 'USB Emulation Devices/Show Infinity Base', '@(Ctrl+I)')
++        if profile:
++            _desktop_hotkeys(hotkeys, self.controllers[0], profile)
+         with (DOLPHIN_CONFIG / 'Hotkeys.ini').open('w') as fp:
+             hotkeys.write(fp)
+ 
+diff --git a/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py b/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
+index d2cdcce..a09de2c 100644
+--- a/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
++++ b/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
+@@ -13,6 +13,7 @@ from batocera_common.dataclasses import cached_dataclass, cached_property
+ from batocera_common.paths import CACHE, CHEATS, CONFIGS, LOGS, SAVES, SCREENSHOTS, USERDATA
+ from batocera_common.vulkan import get_vulkan_info
+ from batocera_launch import Command, Emulator, HotkeysContext, Input
++from batocera_launch.devices import desktop_hotkeys
+ from batocera_launch.paths import DATAINIT_DIR, configure_emulator
+ 
+ _logger = logging.getLogger(__name__)
+@@ -22,6 +23,53 @@ _PCSX2_RESOURCES_DIR: Final = Path(
+     environ.get('EMBERCADE_PCSX2_RESOURCES', _PCSX2_BIN_DIR / 'resources')
+ )
+ 
++_SDL_NAMES = {
++    'a': 'FaceSouth', 'b': 'FaceEast', 'x': 'FaceWest', 'y': 'FaceNorth',
++    'back': 'Back', 'guide': 'Guide', 'start': 'Start',
++    'leftstick': 'LeftStick', 'rightstick': 'RightStick',
++    'leftshoulder': 'LeftShoulder', 'rightshoulder': 'RightShoulder',
++    'lefttrigger': '+LeftTrigger', 'righttrigger': '+RightTrigger',
++    'dpup': 'DPadUp', 'dpdown': 'DPadDown', 'dpleft': 'DPadLeft', 'dpright': 'DPadRight',
++    'paddle1': 'Paddle1', 'paddle2': 'Paddle2', 'paddle3': 'Paddle3', 'paddle4': 'Paddle4',
++    'misc1': 'Misc1', 'touchpad': 'Touchpad',
++}
++# Keep OpenPauseMenu on Escape. TogglePause provides pause on the controller.
++_PAD_HOTKEYS = {
++    'start': 'ShutdownVM', 'menu': 'TogglePause', 'save': 'SaveStateToSlot',
++    'load': 'LoadStateFromSlot', 'slot_prev': 'PreviousSaveStateSlot',
++    'slot_next': 'NextSaveStateSlot', 'screenshot': 'Screenshot', 'fast_forward': 'HoldTurbo',
++}
++
++
++def _desktop_hotkeys(config, pad, profile, previous):
++    bindings, _ = desktop_hotkeys.sdl_bindings(pad, profile)
++    modifier = _SDL_NAMES.get(bindings.get('modifier'))
++    device = f'SDL-{pad.index}'
++    section = config['Hotkeys']
++    # Preserve explicitly edited native shortcuts, even if they look like
++    # generated SDL chords. Old versions only generated Back/Guide + Start.
++    ownership = 'Embercade/GeneratedHotkeys'
++    owned = dict(config[ownership]) if config.has_section(ownership) else {}
++    config.remove_section(ownership)
++    for action, setting in _PAD_HOTKEYS.items():
++        old = previous.get(setting)
++        legacy = setting == 'ShutdownVM' and old and re.fullmatch(
++            r'(SDL-[0-9]+)/(Back|Guide) & \1/Start', old
++        )
++        if old and old != owned.get(setting) and not legacy:
++            if setting == 'ShutdownVM' or old != section.get(setting):
++                section[setting] = old
++                continue
++        if setting == 'ShutdownVM':
++            section.pop(setting, None)
++        button = _SDL_NAMES.get(bindings.get(action))
++        if modifier and button and modifier != button:
++            section[setting] = f'{device}/{modifier} & {device}/{button}'
++            if not config.has_section(ownership):
++                config.add_section(ownership)
++            config[ownership][setting] = section[setting]
++
++
+ # PCSX2/Pad.cpp Pad_subtype values for the wheel devices we support
+ _WHEEL_TYPE_MAPPING: Final = {
+     'DrivingForce': '0',
+@@ -215,7 +263,10 @@ class Pcsx2(Emulator):
+         # wheels won't work correctly when SDL_GAMECONTROLLERCONFIG is set. excluding wheels
+         # from SDL_GAMECONTROLLERCONFIG doesn't fix too.
+         if not self._use_emulator_wheels:
+-            envcmd['SDL_GAMECONTROLLERCONFIG'] = self.get_sdl_game_controller_config()
++            mapping = self.get_sdl_game_controller_config()
++            if self.controllers:
++                mapping = desktop_hotkeys.with_extra_buttons(mapping, self.controllers[0])
++            envcmd['SDL_GAMECONTROLLERCONFIG'] = mapping
+ 
+         if environ.get('EMBERCADE_DESKTOP') != '1':
+             pcsx2_patches = self.bios_dir / 'patches.zip'
+@@ -586,6 +637,7 @@ class Pcsx2(Emulator):
+         if not pcsx2_ini_config.has_section('Hotkeys'):
+             pcsx2_ini_config.add_section('Hotkeys')
+ 
++        previous_hotkeys = dict(pcsx2_ini_config['Hotkeys'])
+         pcsx2_ini_config.set('Hotkeys', 'ToggleFullscreen', 'Keyboard/Alt & Keyboard/Return')
+         pcsx2_ini_config.set('Hotkeys', 'CycleAspectRatio', 'Keyboard/F6')
+         pcsx2_ini_config.set('Hotkeys', 'CycleInterlaceMode', 'Keyboard/F5')
+@@ -609,7 +661,9 @@ class Pcsx2(Emulator):
+         if environ.get('EMBERCADE_DESKTOP') == '1' and self.controllers:
+             pad = self.controllers[0]
+             exit_button = 'Guide' if environ.get('EMBERCADE_EXIT_HOTKEY') == 'guide-start' else 'Back'
+-            if 'start' in pad.inputs:
++            if (profile := desktop_hotkeys.profile(pad)) is not None and not self._use_emulator_wheels:
++                _desktop_hotkeys(pcsx2_ini_config, pad, profile, previous_hotkeys)
++            elif 'start' in pad.inputs:
+                 pcsx2_ini_config.set(
+                     'Hotkeys', 'ShutdownVM', f'SDL-{pad.index}/{exit_button} & SDL-{pad.index}/Start'
+                 )

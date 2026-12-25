@@ -1,5 +1,6 @@
 """Drive the launch-scoped exit bridge with real pollable descriptors and fake pads."""
 
+from dataclasses import replace
 import errno
 import os
 from pathlib import Path
@@ -18,7 +19,7 @@ from embercade.launcher import LaunchError, LaunchPlan, run_launch
 
 _CODES = SimpleNamespace(
     EV_KEY=1, EV_SYN=0, SYN_DROPPED=3, SYN_REPORT=0,
-    BTN_START=315, BTN_SELECT=314, BTN_MODE=316, BUS_BLUETOOTH=5,
+    BTN_START=315, BTN_SELECT=314, BTN_MODE=316, BUS_BLUETOOTH=5, BTN_JOYSTICK=288,
 )
 _BACK = _CODES.BTN_SELECT
 _GUIDE = _CODES.BTN_MODE
@@ -103,6 +104,56 @@ class ControllerReconnectTests(unittest.TestCase):
     def plan(self, system):
         return LaunchPlan(("fixture",), {}, Path("fixture"), None, Path("sample.iso"),
                           self.controller, (self.controller,), system=system)
+
+    def test_paddle_four_exits_only_the_child_with_the_selected_p1_buttons(self):
+        for system in ("ps3", "ps4", "xbox", "xbox360"):
+            with self.subTest(system=system):
+                primary = self.add_pad(1)
+                # Additional lower key codes follow the joystick slots in SDL.
+                keys = [167, 304, 305, 307, 308, 310, 311, 314, 315, 316,
+                        317, 318, 321, 322, 323, 324, 325]
+                primary.capabilities = lambda: {_CODES.EV_KEY: keys}
+                plan = replace(self.plan(system), controller=replace(self.controller, buttons=17),
+                               controller_hotkeys={"modifier": "b13", "start": "b7"},
+                               environment={"EMBERCADE_FORWARDED_EXIT": "off"})
+                process = Mock()
+                process.poll.side_effect = [None, None, 0]
+                process.wait.return_value = 0
+
+                def start(*args, **kwargs):
+                    for key in (_BACK, _GUIDE, 322):
+                        primary.send(key)
+                        primary.send(_START)
+                        primary.send(key, 0)
+                        primary.send(_START, 0)
+                    primary.send(323)
+                    primary.send(_START)
+                    return process
+
+                with patch("embercade.launcher.subprocess.Popen", side_effect=start):
+                    self.assertEqual(run_launch(plan), 0)
+                process.send_signal.assert_called_once_with(signal.SIGINT)
+                self.assertTrue(primary.closed.is_set())
+                self.forwarded.assert_not_called()
+
+    def test_deliberately_disabled_profile_does_not_watch_external_gamepad(self):
+        plan = replace(self.plan("ps4"), controller_hotkeys={})
+        with patch("embercade.launcher.subprocess.run", return_value=SimpleNamespace(returncode=0)):
+            self.assertEqual(run_launch(plan), 0)
+        self.evdev.InputDevice.assert_not_called()
+
+    def test_virtual_and_physical_pad_track_different_button_codes_without_mixing(self):
+        primary = self.add_pad(1)
+        primary.capabilities = lambda: {_CODES.EV_KEY: [304, 305, 307, 308, 310, 311, 314, 315, 316, 323]}
+        steam = self.add_pad(2, steam=True, uniq="valve")
+        self.forwarded.return_value = (Path("/dev/input/event2"),)
+        with bridge.controller_exit_bridge(self.controller, raw_buttons=(9, 7),
+                                           forwarded_chord="back,start", on_exit=self.requested.set):
+            primary.send(323)
+            steam.send(_START)
+            self.assertFalse(self.requested.is_set())
+            steam.send(_BACK)
+            self.assertTrue(self.requested.wait(2))
 
     def test_device_lost_before_start_never_spawns_a_child(self):
         self.evdev.InputDevice.side_effect = FileNotFoundError("unplugged")

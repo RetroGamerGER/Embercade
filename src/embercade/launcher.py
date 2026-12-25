@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from typing import Any, Mapping
+import json
 import os
 import signal
 import shutil
@@ -15,8 +16,8 @@ from embercade.azahar import AzaharConfigError, sync_azahar_system_language
 from embercade.batocera_config import BatoceraConfigError, BatoceraSystemChoice, resolve_system_choice
 from embercade.bios_inventory import inspect_opera_bios
 from embercade.controller import ControllerDevice
-from embercade.controller_exit import ControllerExitError, controller_exit_bridge
-from embercade.exit_hotkey import EXIT_HOTKEYS, resolve_exit_hotkey
+from embercade.controller_exit import ControllerExitError, controller_exit_bridge, forwarded_chord
+from embercade.exit_hotkey import EXIT_HOTKEYS, launch_hotkeys, resolve_exit_hotkey
 from embercade.cores import CoreResolutionError, LibretroCoreResolver, game_core_ids
 from embercade.display import DisplayResolutionError, current_resolution
 from embercade.executables import ExecutableResolutionError, ExecutableResolver, ProviderType
@@ -98,6 +99,7 @@ _STANDALONE_PROVIDERS = {
     "ps4": "shadps4", "xbox": "xemu", "xbox360": "xenia-edge",
 }
 STANDALONE_LAUNCH_SYSTEMS = frozenset(_STANDALONE_PROVIDERS)
+_BRIDGED_SYSTEMS = {"xbox", "xbox360", "ps3", "ps4"}
 SUPPORTED_LAUNCH_SYSTEMS = SIMPLE_LIBRETRO_SYSTEMS | STANDALONE_LAUNCH_SYSTEMS
 
 
@@ -125,6 +127,7 @@ class LaunchPlan:
     core_name: str | None = None
     provider_type: ProviderType | None = None
     working_directory: Path | None = None
+    controller_hotkeys: Mapping[str, str] | None = None
 
     @property
     def retroarch(self) -> Path:
@@ -458,12 +461,27 @@ def create_launch_plan(
     except ResourceError as error:
         raise LaunchError(str(error), reason="runtime") from error
     launch_env = emulator_environment(paths, source_env)
+    # Never accept a parent process' stale P1 selection. The frontend can
+    # have edited a mapping or changed player order since the previous game.
+    launch_env.pop("EMBERCADE_HOTKEYS", None)
+    launch_env.pop("EMBERCADE_FORWARDED_EXIT", None)
+    preset = resolve_exit_hotkey(config).key
+    bindings = None
+    if len(active_controllers) != 1:
+        launch_env["EMBERCADE_FORWARDED_EXIT"] = "off"
+    if controller is not None:
+        bindings = launch_hotkeys(paths.emulationstation_config / "es_input.cfg", controller, preset,
+                                  external=system in _BRIDGED_SYSTEMS)
+        if bindings is not None:
+            launch_env["EMBERCADE_HOTKEYS"] = json.dumps(bindings, separators=(",", ":"))
+            if len(active_controllers) == 1 and system in _BRIDGED_SYSTEMS:
+                launch_env["EMBERCADE_FORWARDED_EXIT"] = forwarded_chord(controller, bindings)
     host_runtime_dir = source_env.get("XDG_RUNTIME_DIR")
     if system in {"ps2", "xbox", "gamecube", "wii"} and host_runtime_dir:
         launch_env["EMBERCADE_DECORATION_SESSION_RUNTIME"] = host_runtime_dir
     launch_env.update(
         {
-            "EMBERCADE_EXIT_HOTKEY": resolve_exit_hotkey(config).key,
+            "EMBERCADE_EXIT_HOTKEY": preset,
             "EMBERCADE_DISPLAY_WIDTH": str(display_resolution.width),
             "EMBERCADE_DISPLAY_HEIGHT": str(display_resolution.height),
             "EMBERCADE_BATOCERA_SHARE_DIR": str(runtime.share / "batocera"),
@@ -608,6 +626,7 @@ def create_launch_plan(
         dry_run=dry_run,
         emulator=effective_emulator,
         core_name=core_name,
+        controller_hotkeys=bindings,
         provider_type=executable_resolution.provider_type,
         working_directory=(
             paths.emulator_configs / XENIA_DIRS[executable_name] if system == "xbox360"
@@ -645,14 +664,19 @@ def _run_launch(plan: LaunchPlan) -> int:
     }
     if plan.working_directory is not None:
         run_options["cwd"] = plan.working_directory
-    if plan.system in {"xbox", "xbox360", "ps3", "ps4"} and plan.controller is not None and not plan.dry_run:
+    if (plan.system in _BRIDGED_SYSTEMS and plan.controller is not None and not plan.dry_run
+            and plan.controller_hotkeys != {}):
         try:
             bridge_options: dict[str, object] = {"emulator": plan.system}
             preset = EXIT_HOTKEYS[
                 plan.environment.get("EMBERCADE_EXIT_HOTKEY", "back-start")
             ]
-            if preset.key != "back-start":
+            if bindings := plan.controller_hotkeys:
+                bridge_options["raw_buttons"] = (int(bindings["modifier"][1:]), int(bindings["start"][1:]))
+            elif preset.key == "guide-start":
                 bridge_options["hotkey"] = preset
+            if forwarded := plan.environment.get("EMBERCADE_FORWARDED_EXIT"):
+                bridge_options["forwarded_chord"] = forwarded
             popen_options = dict(run_options)
             popen_options.pop("check", None)
             # Opening P1 can fail after SDL enumeration. Keep the child inside

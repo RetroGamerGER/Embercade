@@ -109,7 +109,7 @@ is the terminal alternative. For private AppImage packaging, use the separate
 ## System-specific files and setup commands
 
 The English/German wizard records your existing game and BIOS locations,
-offers core/provider imports and a controller exit shortcut, and checks the
+offers core/provider imports and a controller test, and checks the
 result. It can also help with Xbox system files, isolated PS3 firmware setup
 and optional desktop/Steam entries. The [installer guide](FINAL_POLISH.md#installer-and-state-contracts)
 describes those steps and their limits.
@@ -188,8 +188,11 @@ roms = "/path/to/roms"
 bios = "/path/to/bios"
 
 [controller]
-exit_hotkey = "back-start"
+exit_hotkey = "auto"
 ```
+
+The controller profile selected for Player 1 supplies the [game shortcuts](CONTROLLER_SETUP.md).
+The older `back-start` and `guide-start` values remain supported during upgrades.
 
 Use Doctor to check the runtime, collection paths, controllers, cores and
 emulators. Optional systems can be missing without the application itself

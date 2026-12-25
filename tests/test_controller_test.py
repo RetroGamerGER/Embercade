@@ -20,6 +20,20 @@ class ChordTestTests(unittest.TestCase):
                 self.assertEqual(exercise.update({modifier}, True, 2.4), "release_after")
                 self.assertEqual(exercise.update(set(), True, 2.5), "passed")
 
+    def test_raw_hotkey_and_remapped_start_require_the_exact_distinct_buttons(self):
+        for raw in range(13, 17):
+            with self.subTest(raw=raw):
+                exercise = ChordTest((raw, 9))
+                self.assertEqual(exercise.update(set(), True, 0), "press")
+                self.assertEqual(exercise.update({"back", "start"}, True, 1), "press")
+                self.assertEqual(exercise.update({f"b{raw}", "start"}, True, 2), "press")
+                self.assertEqual(exercise.update({f"b{raw}", "b9"}, True, 3), "hold")
+                self.assertEqual(exercise.update({f"b{raw}", "b9"}, True, 4), "release_after")
+                self.assertEqual(exercise.update(set(), True, 5), "passed")
+        for invalid in ((5, 5), (-1, 6), (0, "x"), (1,), "auto"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                ChordTest(invalid)
+
     def test_buttons_held_while_starting_cannot_complete_test(self):
         exercise = ChordTest("guide-start")
         for now in (0, 1, 2):

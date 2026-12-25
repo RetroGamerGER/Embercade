@@ -1,5 +1,17 @@
 # Embercade Project State
 
+## Player 1 hotkeys in 1.0.14
+
+The existing EmulationStation controller profile supplies the hotkey and
+Start buttons. The controller settings include a per-profile action editor.
+The wizard retains the live test and driver assistance. Older exit presets
+serve as a compatibility fallback until a deliberate remap. A previously
+assigned, independently reported paddle already takes precedence.
+[Controller setup](CONTROLLER_SETUP.md) describes the upgrade rules,
+the per-emulator scope and Steam Input limitations. The native generators
+consume only the validated current profile. A separate launch-scoped
+watcher handles exit for Xbox, Xbox 360, PS3 and PS4.
+
 ## Guided setup and managed core imports in 1.0.13
 
 Fresh profiles start at the choice of game location. A configured profile

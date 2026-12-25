@@ -193,7 +193,9 @@ class FirstRunTests(unittest.TestCase):
             state = read_state(config, {"HOME": directory})
             wizard = Wizard.__new__(Wizard)
             wizard.state = state
-            wizard.roms, wizard.bios, wizard.hotkey = str(roms), str(bios), "guide-start"
+            moved = root / "other games"
+            moved.mkdir()
+            wizard.roms, wizard.bios = str(moved), str(bios)
             wizard.ppsspp, wizard.xemu = "/bad draft", "/bad draft"
             wizard.cores = ""
             wizard._run_arguments = Mock()
@@ -202,7 +204,7 @@ class FirstRunTests(unittest.TestCase):
             self.assertNotIn("--ppsspp-assets-from", argv)
             self.assertNotIn("--xemu-files-from", argv)
             # The existing writer's omitted-source contract preserves the value.
-            configure(config, roms_value=str(roms), bios_value=str(bios), exit_hotkey="guide-start")
+            configure(config, roms_value=str(moved), bios_value=str(bios), exit_hotkey=state.exit_hotkey)
             self.assertEqual(load_config(config)["libretro"]["ppsspp_assets"], str(assets))
 
     def test_backend_actions_are_existing_cli_commands(self):

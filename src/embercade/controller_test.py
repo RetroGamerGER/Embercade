@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import math
 
-from embercade.exit_hotkey import EXIT_HOTKEYS
-
 
 HOLD_SECONDS = 0.35
 
@@ -18,11 +16,19 @@ HOLD_SECONDS = 0.35
 class ChordTest:
     """Require release, sustained simultaneous buttons, then release again."""
 
-    def __init__(self, hotkey: str) -> None:
-        if hotkey not in EXIT_HOTKEYS:
+    def __init__(self, hotkey: str | tuple[int, int]) -> None:
+        if isinstance(hotkey, tuple):
+            if (len(hotkey) != 2 or hotkey[0] == hotkey[1]
+                    or any(type(button) is not int or button < 0 for button in hotkey)):
+                raise ValueError("Unsupported exit shortcut")
+            # ES binds joystick buttons, which need not have an SDL GameController name.
+            self.modifier, self.start = (f"b{button}" for button in hotkey)
+        elif hotkey in ("guide-start", "back-start"):
+            self.modifier = "guide" if hotkey == "guide-start" else "back"
+            self.start = "start"
+        else:
             raise ValueError("Unsupported exit shortcut")
         self.hotkey = hotkey
-        self.modifier = "guide" if hotkey == "guide-start" else "back"
         self.phase = "release"
         self._connected = False
         self._device_id: object = None
@@ -58,7 +64,7 @@ class ChordTest:
         self._device_id = device_id
         self._last_now = now
 
-        chord = {self.modifier, "start"}.issubset(pressed)
+        chord = {self.modifier, self.start}.issubset(pressed)
         if self.phase == "release":
             if not pressed:
                 self.phase = "press"

@@ -32,7 +32,7 @@ Bring your own legally obtained games, BIOS files and firmware. Emulators are se
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.13-x86_64.AppImage`. Use the version shown on your release page.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.14-x86_64.AppImage`. Use the version shown on your release page.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -197,26 +197,31 @@ Click **Continue** when you're ready.
 
 ## 10. Set up your controller
 
-[![Controller and exit-button combination settings](images/getting-started/controller-hotkeys.png)](images/getting-started/controller-hotkeys.png)
+Starting with 1.0.14, the library handles controller shortcuts. The wizard can test your controller and check for driver issues. You can skip the test and come back to **Embercade Settings → Change Setup → Controller Test** later.
 
-Embercade is designed to be used with a controller.
+1. In the main menu, open the controller settings and choose **Hotkeys**. Select the controller if prompted. Identical devices with the same name and device ID share a profile.
+2. Select **Hotkey**, then tap the button you want to hold. You can use a separate paddle if the driver exposes it as a button. If Steam intercepts Guide, try Select or a paddle.
+3. To quit a game, Player 1 holds **Hotkey** and presses **Start**. The first two rows show your active combination.
+4. To change another shortcut, select its action, then choose **Assign button**, **Default** or **Off**. A short press assigns a button. Hold the button to cancel while assigning. Changes apply to the next game.
 
-On this page, choose the button combination you'll use to return from a game to Embercade.
+For example, set Paddle 4 as the hotkey and assign Paddle 1 to **Save state**. Hold Paddle 4 and tap Paddle 1 to save. Keep save and load on different buttons to avoid replacing progress accidentally.
 
-Available options include:
+The controller mapping screen also sets your hotkey. Choosing to leave it unassigned disables controller shortcuts. You can always return to **Hotkeys** to enable them again.
 
-- **Back/Select + Start**
-- **Guide + Start**
+| Hold Hotkey and press | Action where supported |
+| --- | --- |
+| Start | Return to the library |
+| Bottom face button (Xbox A) | Emulator menu or pause |
+| Left / top face button (Xbox X / Y) | Save / load state |
+| D-pad up / down | Next / previous state slot |
+| D-pad left / right | Rewind / fast forward |
+| Right stick click | Screenshot |
+| Left shoulder | Eject / insert disc |
+| Left / right trigger | Previous / next disc |
 
-The Guide-button option can depend on your controller and its Linux driver.
+RetroArch supports these shortcuts when the core and game allow the action. Rewind must be enabled. Dolphin and PCSX2 support exit, pause, state slots, save, load, fast forward and screenshots. Xemu, RPCS3, Xenia Edge, Xenia Canary and shadPS4 use the exit combination. Your emulator's existing custom shortcuts can take priority.
 
-Use **Test exit combination** to check the detected controller. The wizard can also report when additional controller compatibility setup is needed.
-
-If you're unsure, start with **Back/Select + Start**.
-
-You can change this setting later.
-
-Click **Continue**.
+On upgrade, Embercade keeps the old wizard choice for ordinary automatic mappings. It recognizes custom hotkeys such as already assigned paddles when SDL identifies the button separately. See [Controller setup](CONTROLLER_SETUP.md) for details.
 
 ## 11. Xbox and PlayStation 3 setup (optional)
 
@@ -366,7 +371,7 @@ Open **Embercade Settings → Change Setup**. Choose a setting and confirm. Embe
 | Application menu, desktop shortcut or Steam entry | **Desktop and Steam**. A managed installation keeps its update starter and any scheduled update. Close Steam before changing its shortcut. |
 | Language for setup | **Setup Language**. This leaves your library language unchanged. |
 | Games or BIOS location | **Games and BIOS Folders** |
-| Exit combination | **Controller and Hotkeys**. Choose a combination and try **Test Exit Combination** before saving. |
+| Controller | **Controller Test** checks the current shortcut. Change it in the main menu under controller settings → **Hotkeys**. |
 | A program that is already installed | **Emulator Programs**. Choose **Automatic** to clear a manual selection. |
 | Missing host software | **Install Missing Software**. Review the proposed packages before confirming. |
 | Xenia Edge, Xenia Canary or shadPS4 | Choose the emulator's entry. Select **Download and install** if missing, or select a local file. Confirm a replacement to keep the previous managed version as a backup. |
@@ -556,23 +561,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.13. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.14. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.13-x86_64.AppImage
-./Embercade-1.0.13-x86_64.AppImage
+chmod +x Embercade-1.0.14-x86_64.AppImage
+./Embercade-1.0.14-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.13-x86_64.AppImage wizard
+./Embercade-1.0.14-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.13-x86_64.AppImage doctor
+./Embercade-1.0.14-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

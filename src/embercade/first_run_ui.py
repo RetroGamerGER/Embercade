@@ -31,7 +31,9 @@ from embercade.host_install import TerminalInstallation
 from embercade.host_requirements import PACMAN_UNAVAILABLE, Pacman, read_os_release
 from embercade.file_chooser import controller_picker_input, create_chooser, native_portal_available, validate_selection
 from embercade import controller_compat, update_preferences, update_starter
+from embercade.controller import _configure_sdl2
 from embercade.controller_test import ChordTest
+from embercade.exit_hotkey import profile_buttons, raw_button_names
 from embercade.setup_flow import SetupDraft, SetupError
 from embercade.wizard_sections import (
     FIELD_SECTIONS, PROGRAMS, PROVIDERS, SectionError, frontend_language, program_defaults, save_fields, section_values,
@@ -41,7 +43,7 @@ from embercade.wizard_sections import (
 STEPS = (("Language", {"language"}), ("Welcome", {"welcome"}),
          ("Games and BIOS", {"paths", "sources", "assets"}),
          ("Install emulators", {"emulators"}),
-         ("Host software", {"host"}), ("Controller & Hotkeys", {"controller"}),
+         ("Host software", {"host"}), ("Controller test", {"controller"}),
          ("Xbox", {"xbox"}), ("PlayStation 3", {"ps3"}),
          ("Desktop integration", {"desktop"}), ("Software Updates", {"updates"}),
          ("System checks", {"checks"}),
@@ -84,7 +86,9 @@ class Gamepad:
         self.lib = None
         self.controller = None
         self.previous: set[str] = set()
-        self.name = ""
+        self.name = self.guid = self.joystick_name = ""
+        self.raw_count = 0
+        self.raw_names: dict[int, str] = {}
         self.generation = 0
         name = ctypes.util.find_library("SDL2")
         if not name:
@@ -93,16 +97,15 @@ class Gamepad:
             lib = ctypes.CDLL(name)
             lib.SDL_InitSubSystem.argtypes = [ctypes.c_uint32]
             lib.SDL_InitSubSystem.restype = ctypes.c_int
-            lib.SDL_NumJoysticks.restype = ctypes.c_int
-            lib.SDL_IsGameController.argtypes = [ctypes.c_int]
-            lib.SDL_IsGameController.restype = ctypes.c_int
-            lib.SDL_GameControllerOpen.argtypes = [ctypes.c_int]
-            lib.SDL_GameControllerOpen.restype = ctypes.c_void_p
+            _configure_sdl2(lib)
+            lib.SDL_JoystickName.argtypes = [ctypes.c_void_p]
+            lib.SDL_JoystickName.restype = ctypes.c_char_p
+            lib.SDL_JoystickGetButton.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.SDL_JoystickGetButton.restype = ctypes.c_uint8
             lib.SDL_GameControllerGetAttached.argtypes = [ctypes.c_void_p]
             lib.SDL_GameControllerGetAttached.restype = ctypes.c_int
             lib.SDL_GameControllerGetButton.argtypes = [ctypes.c_void_p, ctypes.c_int]
             lib.SDL_GameControllerGetButton.restype = ctypes.c_uint8
-            lib.SDL_GameControllerClose.argtypes = [ctypes.c_void_p]
             lib.SDL_GameControllerName.argtypes = [ctypes.c_void_p]
             lib.SDL_GameControllerName.restype = ctypes.c_char_p
             lib.SDL_GameControllerUpdate.restype = None
@@ -120,7 +123,9 @@ class Gamepad:
             self.lib.SDL_GameControllerClose(self.controller)
             self.controller = None
             self.previous.clear()
-            self.name = ""
+            self.name = self.guid = self.joystick_name = ""
+            self.raw_names = {}
+            self.raw_count = 0
         if not self.controller:
             for index in range(self.lib.SDL_NumJoysticks()):
                 if self.lib.SDL_IsGameController(index):
@@ -129,6 +134,7 @@ class Gamepad:
                         self.generation = getattr(self, "generation", 0) + 1
                         if hasattr(self.lib, "SDL_GameControllerName"):
                             self.name = (self.lib.SDL_GameControllerName(self.controller) or b"").decode(errors="replace")
+                            self._read_button_map(index)
                         break
         if hasattr(self.lib, "SDL_GameControllerUpdate"):
             self.lib.SDL_GameControllerUpdate()
@@ -139,6 +145,29 @@ class Gamepad:
         new = pressed - self.previous
         self.previous = pressed
         return new
+
+    def _read_button_map(self, index: int) -> None:
+        """Read the identity and physical button names for this connection only."""
+        guid = ctypes.create_string_buffer(33)
+        self.lib.SDL_JoystickGetGUIDString(self.lib.SDL_JoystickGetDeviceGUID(index), guid, len(guid))
+        self.guid = guid.value.decode("ascii")
+        joystick = self.lib.SDL_GameControllerGetJoystick(self.controller)
+        self.joystick_name = (self.lib.SDL_JoystickName(joystick) or b"").decode(errors="replace")
+        self.raw_count = self.lib.SDL_JoystickNumButtons(joystick)
+        pointer = self.lib.SDL_GameControllerMapping(self.controller)
+        if pointer:
+            try:
+                mapping = ctypes.string_at(pointer).decode(errors="replace")
+            finally:
+                self.lib.SDL_free(pointer)
+            self.raw_names = raw_button_names(mapping)
+
+    def raw_pressed(self) -> set[str]:
+        # Only the modal exercise reads unassigned extra buttons. Never use
+        # their edges to activate controls on the wizard page underneath.
+        joystick = self.lib.SDL_GameControllerGetJoystick(self.controller)
+        return {f"b{key}" for key in range(self.raw_count)
+                if self.lib.SDL_JoystickGetButton(joystick, key)}
 
     def close(self) -> None:
         if self.controller and self.lib:
@@ -177,7 +206,6 @@ class Wizard:
         self.state = read_state(config_path)
         self.command = launcher_command()
         self.roms, self.bios = self.state.roms, self.state.bios
-        self.hotkey = self.state.exit_hotkey
         self.cores = ""
         self.emulator_page = None
         self.ppsspp, self.xemu = self.state.ppsspp_assets, ""
@@ -326,7 +354,7 @@ class Wizard:
     def _poll_gamepad(self) -> bool:
         buttons = self.pad.poll()
         tested = getattr(self, "controller_test_result", None)
-        if tested is not None and (not self.pad.controller or tested != (self.hotkey, self.pad.generation)):
+        if tested is not None and (not self.pad.controller or tested != (self.state.exit_hotkey, self.pad.generation)):
             self.controller_test_result = None
             summary = getattr(self, "controller_test_summary", None)
             if self.page == "controller" and summary is not None:
@@ -515,6 +543,7 @@ class Wizard:
         self.page = page
         if page == "controller":
             self.controller_report = controller_compat.status()
+            self.controller_test_result = None
         self._render()
 
     def _back(self) -> None:
@@ -572,7 +601,7 @@ class Wizard:
         self._clear()
         self.root.set_spacing(10 if self.page in {"details", "review", "customize", "ready"} else 14)
         pages = {"welcome": 'Welcome', "paths": 'Your games and system files',
-                 "controller": 'Controller & Hotkeys', "sources": 'More emulator files',
+                 "controller": 'Controller test', "sources": 'More emulator files',
                  "assets": 'Additional system files',
                  "shadps4": 'PlayStation 4 (optional)', "emulators": "Install emulators",
                  "checks": 'Check and set up', "finish": 'Complete', "image_done": 'Complete'}
@@ -642,7 +671,7 @@ class Wizard:
                         version=__version__,
                     ), muted=True)
                 self._button('Change settings', lambda: self._go("paths"))
-                self._button('Controller & Hotkeys', lambda: self._go("controller"))
+                self._button('Controller test', lambda: self._go("controller"))
             else:
                 self._label('Show Embercade where your files are. Embercade will take care of the rest.')
                 self._label('Your games, BIOS files and source files will be preserved.', muted=True)
@@ -812,7 +841,7 @@ class Wizard:
             self._label('PS3, Xbox and PSP firmware and additional files were included in the check.', muted=True)
             self._label(self.doctor_output, muted=True)
             self._button('Check again', lambda: self._run("doctor", self._doctor_done))
-            self._button("Controller & Hotkeys", lambda: self._go("controller"))
+            self._button("Controller test", lambda: self._go("controller"))
             self._button("Xbox console settings", lambda: self._go("xbox"))
             self._button("PlayStation 3 firmware", lambda: self._go("ps3"))
             self._button("Desktop integration", lambda: self._go("desktop"))
@@ -986,78 +1015,36 @@ class Wizard:
         self.roms, self.bios = self.rom_entry.get_text().strip(), self.bios_entry.get_text().strip()
         self._go("sources")
 
-    def _choose_hotkey(self, value: str) -> None:
-        if value not in {"back-start", "guide-start"}:
-            return
-        self.hotkey = value
-        self.controller_test_result = None
-        self._render()
-
     def _render_controller(self) -> None:
         report = self.controller_report or controller_compat.status()
         self.controller_report = report
-        self._label("Choose your exit combination, check compatibility and try it here.")
-        self.hotkey_choice = self.Gtk.ComboBoxText()
-        self.hotkey_choice.append("back-start", self._t("Back/Select + Start"))
-        self.hotkey_choice.append("guide-start", self._t("Guide + Start"))
-        self.hotkey_choice.set_active_id(self.hotkey)
-        self.hotkey_choice.connect("changed", lambda choice: self._choose_hotkey(choice.get_active_id()))
-        self.root.pack_start(self.hotkey_choice, False, False, 0)
-        self.focusables.append(self.hotkey_choice)
-        devices = report.get("devices", [])
-        for device in devices:
+        self._label("Press Hotkey + Start to exit a game. Change the hotkey in the library under Controller & Bluetooth Settings → Hotkeys.")
+        tested = self.controller_test_result == (self.state.exit_hotkey, self.pad.generation)
+        self.controller_test_summary = self._label("Exit combination detected and released." if tested else "The exit combination has not been tested in this session.", muted=True)
+        self._button("Test exit combination", self._start_controller_test)
+        self._label("The test checks the controller shown in the dialog. Then test exiting a real game from Player 1.", muted=True)
+        for device in report.get("devices", []):
             self._label(self._t("{name} · Bluetooth · xpadneo", name=device["name"]), muted=True)
         if report.get("driver_present"):
             if report.get("shift_disabled"):
                 self._label("The xpadneo Guide special mode is disabled.")
-            elif self.hotkey == "guide-start":
-                self._label("Possible hotkey conflict: xpadneo can intercept the Guide button.")
-                self._label("Use Back/Select + Start, or approve the driver adjustment below.", muted=True)
             else:
-                self._label("Back/Select + Start does not require changing xpadneo.", muted=True)
-        else:
-            self._label("No active xpadneo driver was found. Other controllers keep their existing setup.", muted=True)
+                self._label("Possible hotkey conflict: xpadneo can intercept the Guide button.")
+                self._label("If Guide does not work, choose another hotkey in the controller settings.", muted=True)
         if report.get("code") in {"ownership_conflict", "external_configuration"}:
             self._label("Existing system settings are preserved. Only changes recorded by this installer can be undone here.", muted=True)
         elif report.get("code") in {"unsupported_parameter", "permission_unavailable", "unavailable"}:
-            self._label("Automatic driver adjustment is unavailable. You can use Back/Select + Start.", muted=True)
+            self._label("Automatic driver adjustment is unavailable.", muted=True)
         elif report.get("code") == "managed_pending":
             self._label("A previous driver adjustment is incomplete. Undo it before trying again.", muted=True)
-        if report.get("can_enable") and self.hotkey == "guide-start":
+        if report.get("can_enable"):
             self._button("Enable Guide + Start compatibility…", lambda: self._adjust_controller("enable"))
         if report.get("can_undo"):
             self._button("Undo Embercade's driver adjustment…", lambda: self._adjust_controller("undo"))
         self._button("Refresh controller check", lambda: self._go("controller"))
-        tested = self.controller_test_result == (self.hotkey, self.pad.generation)
-        self.controller_test_summary = self._label("Exit combination detected and released." if tested else "The exit combination has not been tested in this session.", muted=True)
-        self._button("Test exit combination", self._start_controller_test)
-        self._label("The test checks the controller shown in the dialog. Then test exiting a real game from Player 1.", muted=True)
-        direct = self.section or (self.history and self.history[-1][0] == "welcome")
-        self._button("Save and return" if direct else "Continue", self._save_controller)
+        if not self.section and (not self.history or self.history[-1][0] not in {"welcome", "finish"}):
+            self._button("Continue", lambda: self._go("xbox"))
         self._button("Back", self._back)
-
-    def _save_controller(self) -> None:
-        if self.section and self.hotkey == self.state.exit_hotkey:
-            self._back()
-            return
-        if self.controller_test_result != (self.hotkey, self.pad.generation):
-            if not self._question("Continue without a live test?", "The selected exit combination has not been verified. You can test it now or return to Controller & Hotkeys later. Continue anyway?"):
-                return
-        self._run_arguments(("--config", str(self.state.config_path), "installer", "controller",
-                             "--exit-hotkey", self.hotkey), self._controller_saved)
-
-    def _controller_saved(self, result) -> None:
-        if result.returncode:
-            self._message("Controller settings need attention", "The exit combination could not be saved. Your existing setup is preserved. Check file permissions and try again.", error=True)
-            return
-        if self.section:
-            self._section_done()
-            return
-        self.state = read_state(self.state.config_path)
-        if getattr(self, "history", None) and self.history[-1][0] == "welcome":
-            self._previous()
-        else:
-            self._go("xbox")
 
     def _adjust_controller(self, operation: str) -> None:
         if self.busy or self.message_dialog is not None:
@@ -1096,27 +1083,29 @@ class Wizard:
         elif code == "authorization_cancelled":
             body = "Administrator authentication was cancelled. No driver change was requested."
         elif code in {"authorization_failed", "permission_unavailable"}:
-            body = "Administrator authentication is unavailable or failed. Use Back/Select + Start or retry in your desktop session."
+            body = "Administrator authentication is unavailable or failed. Try another hotkey or retry in your desktop session."
         elif code == "reconnect_pending" or result.get("pending_reconnect"):
             body = "A controller has not reconnected. Switch affected controllers off and on, refresh the driver check and run the live test. Do not assume the driver adjustment or exit shortcut is ready yet."
         elif code in {"ownership_conflict", "external_configuration"}:
-            body = "An existing or modified system setting cannot be safely replaced or undone by Embercade. It has been preserved. Use Back/Select + Start or review the driver configuration."
+            body = "Your existing system settings are preserved. Choose another hotkey or check the driver settings."
         elif code in {"disconnect_failed", "devices_still_connected", "controller_unidentified", "unsupported_device", "controller_not_paired", "too_many_controllers"}:
-            body = "The affected controllers could not all be safely identified or disconnected. The driver was not changed. Reconnect them and retry, or use Back/Select + Start."
+            body = "The affected controllers could not all be safely identified or disconnected. The driver was not changed. Reconnect them and retry, or choose another hotkey."
         elif code in {"driver_not_loaded", "unsupported_parameter", "bluetooth_unavailable", "unavailable"}:
-            body = "The required driver or Bluetooth service is unavailable. Refresh the check after connecting your controller, or use Back/Select + Start."
+            body = "The required driver or Bluetooth service is unavailable. Refresh the check after connecting your controller, or choose another hotkey."
         elif code == "busy":
             body = "Another driver adjustment is running. Wait for it to finish, then refresh the check."
         else:
-            body = "The driver adjustment did not finish reliably. Refresh the check, switch affected controllers off and on, and retry. Back/Select + Start remains available."
-        self._message("Controller & Hotkeys", self._t(body), error=not result.get("ok") and code != "authorization_cancelled")
+            body = "The driver adjustment did not finish reliably. Refresh the check, switch affected controllers off and on, and retry."
+        self._message("Controller test", self._t(body), error=not result.get("ok") and code != "authorization_cancelled")
         return False
 
     def _start_controller_test(self) -> None:
         if self.busy or self.message_dialog is not None:
             return
         self.controller_test_result = None
-        self.controller_test = ChordTest(self.hotkey)
+        self.controller_test_generation = None
+        self._test_cancel_b = False
+        self.controller_test = ChordTest("back-start")  # Waiting for the first connected pad.
         self.controller_test_started = time.monotonic()
         dialog = self.Gtk.MessageDialog(transient_for=self.window, modal=True,
             destroy_with_parent=True, message_type=self.Gtk.MessageType.INFO,
@@ -1128,7 +1117,7 @@ class Wizard:
         try:
             result = self._run_dialog(dialog, self.Gtk.ResponseType.CANCEL)
             if result == self.Gtk.ResponseType.OK:
-                self.controller_test_result = (self.hotkey, self.pad.generation)
+                self.controller_test_result = (self.state.exit_hotkey, self.pad.generation)
         finally:
             self.controller_test = None
             self.controller_test_dialog = None
@@ -1137,29 +1126,85 @@ class Wizard:
             return
         self._render()
         if result == self.Gtk.ResponseType.REJECT:
-            self._message("Exit combination not detected", "No sustained combination was detected within 30 seconds. Check the driver status, reconnect the controller and retry, or choose Back/Select + Start.")
+            self._message("Exit combination not detected", "No sustained combination was detected within 30 seconds. Reconnect the controller or check the hotkey in the controller settings.")
+        elif result == self.Gtk.ResponseType.NO:
+            self._message("Exit combination unavailable", "This controller needs two different buttons for Hotkey and Start. Check the controller settings in the library.")
+
+    def _test_chord(self) -> ChordTest | None:
+        legacy = self.state.exit_hotkey if self.state.exit_hotkey != "auto" else None
+        profile = EmbercadePaths.from_environment().emulationstation_config / "es_input.cfg"
+        paths = [profile]
+        if root := os.environ.get("EMBERCADE_PROJECT_ROOT"):
+            paths.append(Path(root) / "resources" / "emulationstation" / "es_input.cfg")
+        for path in paths:
+            try:
+                pair = profile_buttons(path, self.pad.guid, self.pad.name, legacy,
+                                       self.pad.joystick_name, self.pad.raw_names)
+            except LookupError:
+                continue
+            if pair is None or any(button >= self.pad.raw_count for button in pair):
+                return None  # Disabled or unusable. Never silently test a different shortcut.
+            return ChordTest(pair)
+        # No controller profile yet. This probes only SDL's standard buttons.
+        return ChordTest(legacy or "back-start")
+
+    def _test_shortcut_label(self) -> str:
+        chord = self.controller_test.hotkey
+        if isinstance(chord, str):
+            return self._t("Guide + Start" if chord == "guide-start" else "Back/Select + Start")
+        labels = {"back": "Back/Select", "guide": "Guide", "start": "Start",
+                  "leftstick": "L3", "rightstick": "R3", "leftshoulder": "L1", "rightshoulder": "R1",
+                  "a": "A", "b": "B", "x": "X", "y": "Y",
+                  "lefttrigger": "L2", "righttrigger": "R2",
+                  "dpup": "↑", "dpdown": "↓", "dpleft": "←", "dpright": "→",
+                  **{f"paddle{i}": self._t("Paddle {number}", number=i) for i in range(1, 5)}}
+        return " + ".join(labels.get(self.pad.raw_names.get(button)) or self._t("Button {number}", number=button)
+                          for button in chord)
 
     def _poll_controller_test(self, buttons) -> None:
         dialog = self.controller_test_dialog
+        if self.pad.controller and self.controller_test_generation != self.pad.generation:
+            exercise = self._test_chord()
+            if exercise is None:
+                dialog.response(self.Gtk.ResponseType.NO)
+                return
+            self.controller_test = exercise
+            self.controller_test_generation = self.pad.generation
+            self._test_cancel_b = False
+        chord = self.controller_test.hotkey
+        physical = isinstance(chord, tuple)
+        # When B itself is part of the shortcut, a solo tap still cancels.
+        # Wait for the release or for the second physical button to arrive.
         if "b" in buttons:
+            if not (physical and any(self.pad.raw_names.get(key) == "b" for key in chord)):
+                dialog.response(self.Gtk.ResponseType.CANCEL)
+                return
+            self._test_cancel_b = self.controller_test.phase == "press"
+        if self._test_cancel_b and self.pad.controller and "b" not in self.pad.previous:
             dialog.response(self.Gtk.ResponseType.CANCEL)
             return
         now = time.monotonic()
-        phase = self.controller_test.update(self.pad.previous, bool(self.pad.controller), now,
-                                            self.pad.generation)
+        pressed = self.pad.previous
+        if self.pad.controller and physical:
+            pressed = pressed | self.pad.raw_pressed()
+        phase = self.controller_test.update(pressed, bool(self.pad.controller), now, self.pad.generation)
+        if phase == "hold":
+            self._test_cancel_b = False
         if phase == "passed":
             dialog.response(self.Gtk.ResponseType.OK)
             return
         if now - self.controller_test_started >= 30:
             dialog.response(self.Gtk.ResponseType.REJECT)
             return
-        shortcut = "Guide + Start" if self.hotkey == "guide-start" else "Back/Select + Start"
+        shortcut = self._test_shortcut_label()
         text = {"release": "Release all controller buttons to begin.",
                 "press": "Hold {shortcut} together for a moment.",
                 "hold": "Keep holding both buttons…",
                 "release_after": "Combination detected. Release all buttons to finish."}[phase]
         body = (self._t("Controller: {name}", name=self.pad.name) if self.pad.controller
                 else self._t("No controller connected. Switch it on to continue."))
+        if self.pad.controller and not physical and self.state.exit_hotkey == "auto":
+            body += "\n" + self._t("No profile yet. This only tests the buttons. Set your hotkey in the library.")
         body += "\n\n" + self._t(text, shortcut=shortcut)
         dialog.format_secondary_text(body)
 
@@ -1348,7 +1393,7 @@ class Wizard:
     def _apply(self, next_page=None) -> None:
         self.next_page = next_page
         unchanged = (self.state.configured and self.roms == self.state.roms
-                     and self.bios == self.state.bios and self.hotkey == self.state.exit_hotkey
+                     and self.bios == self.state.bios
                      and self.ppsspp == self.state.ppsspp_assets
                      and not self.cores and not self.xemu)
         if unchanged:
@@ -1357,7 +1402,7 @@ class Wizard:
         try:
             arguments = setup_arguments(
                 self.state.config_path, roms=self.roms, bios=self.bios,
-                exit_hotkey=self.hotkey, cores_from=self.cores,
+                exit_hotkey=self.state.exit_hotkey, cores_from=self.cores,
                 ppsspp_assets_from=(self.ppsspp if self.ppsspp != self.state.ppsspp_assets else ""),
                 xemu_files_from=self.xemu,
             )

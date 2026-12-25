@@ -537,14 +537,15 @@ class SectionGtkTests(unittest.TestCase):
                     self.assertEqual(wizard.language, language)
                     self.assertFalse(wizard.steps_box.get_visible())
                     self.assertFalse(wizard.launch_after_close)
-                    self.assertEqual(wizard.hotkey, "guide-start")
+                    self.assertEqual(wizard.state.exit_hotkey, "guide-start")
                     if section in ("folders", "bios"):
                         entry = wizard.section_entries["bios"]
                         self.assertEqual(entry.get_text(), str(self.bios))
                         entry.set_text(str(self.games))
                     if section == "controller":
-                        self.button("a")
-                        self.assertEqual(wizard.hotkey, "back-start")
+                        self.assertFalse(any(isinstance(widget, self.Gtk.ComboBox)
+                                             for widget in wizard.focusables))
+                        self.assertEqual(wizard.focusables[0].get_label(), wizard._t("Test exit combination"))
                     if section in ("software", "xbox", "ps3", "emulator-downloads"):
                         self.assertEqual(self.backend.call_args.args[0][-2:], ("installer", "status"))
                     else:
@@ -653,7 +654,7 @@ class SectionGtkTests(unittest.TestCase):
         wizard.window.set_focus_visible(False)
         first = wizard.focusables[0]
         self.assertTrue(first.get_style_context().has_class("current-control"))
-        self.assertIn("A Auswahl ändern", wizard.controls_hint.get_text())
+        self.assertIn("A Bestätigen", wizard.controls_hint.get_text())
         self.button("down")
         self.assertFalse(first.get_style_context().has_class("current-control"))
         self.assertTrue(wizard.focusables[1].get_style_context().has_class("current-control"))

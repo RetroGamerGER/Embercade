@@ -154,7 +154,7 @@ class ProductCliTests(unittest.TestCase):
             roms, bios = root / "roms", root / "bios"
             roms.mkdir()
             bios.mkdir()
-            answers = iter((str(roms), str(bios), "1", "", "3", "n", "n", "n"))
+            answers = iter((str(roms), str(bios), "", "3", "n", "n", "n"))
             assessment = HostAssessment(DistroInfo("other", "Other Linux", ()), (), (), ())
             output = StringIO()
             with (
@@ -189,7 +189,7 @@ class ProductCliTests(unittest.TestCase):
             config = home / ".config/embercade/embercade.toml"
             config.parent.mkdir(parents=True)
             config.write_text(f'[emulators.xenia-edge]\nprovider = "appimage"\nexecutable = "{old_xenia}"\n')
-            answers = iter((str(roms), str(bios), "1", "", "2", str(chosen), "2", str(providers), "n", "n"))
+            answers = iter((str(roms), str(bios), "", "2", str(chosen), "2", str(providers), "n", "n"))
             assessment = HostAssessment(DistroInfo("other", "Other Linux", ()), (), (), ())
             with (
                 patch("embercade.imports._provider_metadata", return_value=XENIA_METADATA),
@@ -288,7 +288,7 @@ class ProductCliTests(unittest.TestCase):
             roms, bios = root / "roms", root / "bios"
             roms.mkdir()
             bios.mkdir()
-            answers = iter((str(roms), str(bios), "1", "", "3", "n", "n", "n"))
+            answers = iter((str(roms), str(bios), "", "3", "n", "n", "n"))
             assessment = HostAssessment(DistroInfo("other", "Other Linux", ()), (), (), ())
             with (
                 patch.dict(os.environ, {"HOME": str(root / "home"), "PATH": ""}, clear=True),

@@ -424,23 +424,7 @@ def interactive_setup(
     print("Your game and BIOS folders will only be referenced, never copied or changed.", file=output)
     roms = ask_path("ROM", rom_default)
     bios = ask_path("BIOS", bios_default)
-    try:
-        current_hotkey = resolve_exit_hotkey(current).key
-    except ValueError:
-        current_hotkey = DEFAULT_EXIT_HOTKEY
-    print("Exit hotkey:", file=output)
-    print("  1. Back/Select + Start (recommended for SteamOS/handheld sessions)", file=output)
-    print("  2. Guide + Start (recommended for desktop sessions)", file=output)
-    default_choice = "2" if current_hotkey == "guide-start" else "1"
-    while True:
-        choice = input_function(f"Choose exit hotkey [{default_choice}]: ").strip() or default_choice
-        if choice in {"1", "back-start"}:
-            exit_hotkey = "back-start"
-            break
-        if choice in {"2", "guide-start"}:
-            exit_hotkey = "guide-start"
-            break
-        print("  Choose 1 or 2.", file=output)
+    print("Set Hotkey + Start in Controller Settings.", file=output)
     try:
         detected = detect_xenia_edge(current, environment)
     except SetupError:
@@ -456,7 +440,6 @@ def interactive_setup(
         roms_value=roms,
         bios_value=bios,
         xenia_value=xenia,
-        exit_hotkey=exit_hotkey,
         environment=environment,
         draft=pending,
     )

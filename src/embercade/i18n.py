@@ -897,32 +897,36 @@ GERMAN.update({
         'Controller-Treiber anpassen?',
     'Adjusting the driver and reconnecting controllers…':
         'Treiber wird angepasst und Controller werden neu verbunden…',
-    'Administrator authentication is unavailable or failed. Use Back/Select + Start or retry in your desktop session.':
-        'Die Administrator-Bestätigung ist nicht verfügbar oder fehlgeschlagen. Nutze Back/Select + Start oder versuche es in deiner Desktop-Sitzung erneut.',
+    'Administrator authentication is unavailable or failed. Try another hotkey or retry in your desktop session.':
+        'Die Administrator-Bestätigung ist nicht verfügbar oder fehlgeschlagen. Wähle einen anderen Hotkey oder versuche es in deiner Desktop-Sitzung erneut.',
     'Administrator authentication was cancelled. No driver change was requested.':
         'Die Administrator-Bestätigung wurde abgebrochen. Es wurde keine Treiberänderung angefordert.',
-    'An existing or modified system setting cannot be safely replaced or undone by Embercade. It has been preserved. Use Back/Select + Start or review the driver configuration.':
-        'Eine vorhandene oder nachträglich geänderte Systemeinstellung kann von Embercade nicht sicher ersetzt oder zurückgenommen werden. Sie bleibt erhalten. Nutze Back/Select + Start oder prüfe die Treiberkonfiguration.',
+    'Your existing system settings are preserved. Choose another hotkey or check the driver settings.':
+        'Deine vorhandenen Systemeinstellungen bleiben erhalten. Wähle einen anderen Hotkey oder prüfe die Treibereinstellungen.',
     'Another driver adjustment is running. Wait for it to finish, then refresh the check.':
         'Eine andere Treiberanpassung läuft bereits. Warte auf deren Abschluss und aktualisiere danach die Prüfung.',
     'Back/Select + Start':
         'Back/Select + Start',
-    'Back/Select + Start does not require changing xpadneo.':
-        'Für Back/Select + Start muss xpadneo nicht geändert werden.',
-    'Choose your exit combination, check compatibility and try it here.':
-        'Wähle deine Exit-Kombination, prüfe die Kompatibilität und teste sie hier.',
+    'Press Hotkey + Start to exit a game. Change the hotkey in the library under Controller & Bluetooth Settings → Hotkeys.':
+        'Mit Hotkey + Start beendest du ein Spiel. Ändere die Belegung in der Bibliothek unter Controller & Bluetooth Einstellungen → Hotkeys.',
     'Combination detected. Release all buttons to finish.':
         'Kombination erkannt. Lass zum Abschluss alle Tasten los.',
-    'Continue without a live test?':
-        'Ohne Live-Test fortfahren?',
-    'Controller & Hotkeys':
-        'Controller & Hotkeys',
-    'Controller settings need attention':
-        'Controller-Einstellungen prüfen',
+    'Controller test':
+        'Controller-Test',
     'Controller: {name}':
         'Controller: {name}',
     'Enable Guide + Start compatibility…':
         'Kompatibilität für Guide + Start herstellen…',
+    'Exit combination unavailable':
+        'Tastenkombination nicht verfügbar',
+    'This controller needs two different buttons for Hotkey and Start. Check the controller settings in the library.':
+        'Dieser Controller benötigt zwei verschiedene Tasten für Hotkey und Start. Prüfe die Controller-Einstellungen in der Bibliothek.',
+    'Paddle {number}':
+        'Paddle {number}',
+    'Button {number}':
+        'Taste {number}',
+    'No profile yet. This only tests the buttons. Set your hotkey in the library.':
+        'Noch kein Profil vorhanden. Hier prüfst du nur die Tasten. Den Hotkey wählst du in der Bibliothek.',
     'Exit combination detected and released.':
         'Exit-Kombination erkannt und alle Tasten losgelassen.',
     'Exit combination not detected':
@@ -933,12 +937,10 @@ GERMAN.update({
         'Halte {shortcut} einen Moment gleichzeitig gedrückt.',
     'Keep holding both buttons…':
         'Halte beide Tasten noch kurz gedrückt…',
-    'No active xpadneo driver was found. Other controllers keep their existing setup.':
-        'Kein aktiver xpadneo-Treiber gefunden. Bei anderen Controllern bleibt die bisherige Einrichtung erhalten.',
     'No controller connected. Switch it on to continue.':
         'Kein Controller verbunden. Schalte ihn ein, um fortzufahren.',
-    'No sustained combination was detected within 30 seconds. Check the driver status, reconnect the controller and retry, or choose Back/Select + Start.':
-        'Innerhalb von 30 Sekunden wurde keine gehaltene Tastenkombination erkannt. Prüfe den Treiberstatus, verbinde den Controller neu und versuche es erneut oder wähle Back/Select + Start.',
+    'No sustained combination was detected within 30 seconds. Reconnect the controller or check the hotkey in the controller settings.':
+        'Innerhalb von 30 Sekunden wurde keine gehaltene Tastenkombination erkannt. Verbinde den Controller neu oder prüfe den Hotkey in den Controller-Einstellungen.',
     'Possible hotkey conflict: xpadneo can intercept the Guide button.':
         'Möglicher Hotkey-Konflikt: xpadneo kann die Guide-Taste abfangen.',
     'Refresh controller check':
@@ -949,24 +951,20 @@ GERMAN.update({
         'Die vor Embercades Anpassung gespeicherte xpadneo-Einstellung wiederherstellen? Alle betroffenen verbundenen Controller werden zuerst kurz getrennt und danach neu verbunden. Guide-Sonderfunktionen können wieder aktiv werden und Guide + Start kann dadurch ausfallen. Eine Administrator-Bestätigung ist nötig. Schließe vorher laufende Spiele.',
     'Test exit combination':
         'Exit-Kombination testen',
-    'The affected controllers could not all be safely identified or disconnected. The driver was not changed. Reconnect them and retry, or use Back/Select + Start.':
-        'Nicht alle betroffenen Controller konnten sicher erkannt oder getrennt werden. Der Treiber wurde nicht geändert. Verbinde sie neu und versuche es erneut oder nutze Back/Select + Start.',
-    'The driver adjustment did not finish reliably. Refresh the check, switch affected controllers off and on, and retry. Back/Select + Start remains available.':
-        'Die Treiberanpassung konnte nicht zuverlässig abgeschlossen werden. Aktualisiere die Prüfung, schalte betroffene Controller aus und wieder ein und versuche es erneut. Back/Select + Start steht weiterhin zur Verfügung.',
+    'The affected controllers could not all be safely identified or disconnected. The driver was not changed. Reconnect them and retry, or choose another hotkey.':
+        'Nicht alle betroffenen Controller konnten sicher erkannt oder getrennt werden. Der Treiber wurde nicht geändert. Verbinde sie neu und versuche es erneut oder wähle einen anderen Hotkey.',
+    'The driver adjustment did not finish reliably. Refresh the check, switch affected controllers off and on, and retry.':
+        'Die Treiberanpassung konnte nicht zuverlässig abgeschlossen werden. Aktualisiere die Prüfung, schalte betroffene Controller aus und wieder ein und versuche es erneut.',
     'The driver adjustment is active. Controllers were safely reconnected. Test the exit combination now.':
         'Die Treiberanpassung ist aktiv. Die Controller wurden sicher neu verbunden. Teste jetzt die Exit-Kombination.',
     'The driver setting changed, but a controller has not reconnected. Switch affected controllers off and on, refresh the check and run the live test. Do not assume the exit shortcut works yet.':
         'Die Treibereinstellung wurde geändert, aber ein Controller ist noch nicht wieder verbunden. Schalte betroffene Controller aus und wieder ein, aktualisiere die Prüfung und starte den Live-Test. Die Exit-Kombination ist noch nicht bestätigt.',
-    'The exit combination could not be saved. Your existing setup is preserved. Check file permissions and try again.':
-        'Die Exit-Kombination konnte nicht gespeichert werden. Deine vorhandene Einrichtung bleibt erhalten. Prüfe die Dateirechte und versuche es erneut.',
     'The exit combination has not been tested in this session.':
         'Die Exit-Kombination wurde in dieser Sitzung noch nicht getestet.',
     'The previous driver setting was restored. Test your selected exit combination again.':
         'Die vorherige Treibereinstellung wurde wiederhergestellt. Teste deine gewählte Exit-Kombination erneut.',
-    'The required driver or Bluetooth service is unavailable. Refresh the check after connecting your controller, or use Back/Select + Start.':
-        'Der benötigte Treiber oder Bluetooth-Dienst ist nicht verfügbar. Verbinde deinen Controller und aktualisiere die Prüfung oder nutze Back/Select + Start.',
-    'The selected exit combination has not been verified. You can test it now or return to Controller & Hotkeys later. Continue anyway?':
-        'Die gewählte Exit-Kombination wurde noch nicht geprüft. Du kannst sie jetzt testen oder später zu Controller & Hotkeys zurückkehren. Trotzdem fortfahren?',
+    'The required driver or Bluetooth service is unavailable. Refresh the check after connecting your controller, or choose another hotkey.':
+        'Der benötigte Treiber oder Bluetooth-Dienst ist nicht verfügbar. Verbinde deinen Controller und aktualisiere die Prüfung oder wähle einen anderen Hotkey.',
     'The test checks the controller shown in the dialog. Then test exiting a real game from Player 1.':
         'Der Test prüft den im Dialog angezeigten Controller. Teste danach als Spieler 1 das Beenden eines echten Spiels.',
     'The xpadneo Guide special mode is disabled.':
@@ -975,8 +973,8 @@ GERMAN.update({
         'Dies ändert eine systemweite xpadneo-Einstellung für alle Controller mit diesem Treiber. Maus- und Profilumschaltung über Guide werden deaktiviert. Alle betroffenen verbundenen Controller werden vor der Änderung kurz getrennt, damit virtuelle Maustasten freigegeben werden, und danach neu verbunden. Schließe vorher laufende Spiele. Die Änderung benötigt eine Administrator-Bestätigung und kann hier rückgängig gemacht werden. Fortfahren?',
     "Undo Embercade's driver adjustment…":
         'Embercades Treiberanpassung rückgängig machen…',
-    'Use Back/Select + Start, or approve the driver adjustment below.':
-        'Nutze Back/Select + Start oder bestätige unten die Treiberanpassung.',
+    'If Guide does not work, choose another hotkey in the controller settings.':
+        'Falls Guide nicht funktioniert, wähle in den Controller-Einstellungen einen anderen Hotkey.',
     '{name} · Bluetooth · xpadneo':
         '{name} · Bluetooth · xpadneo',
 })
@@ -984,8 +982,8 @@ GERMAN.update({
 GERMAN.update({
     "Existing system settings are preserved. Only changes recorded by this installer can be undone here.":
         "Vorhandene Systemeinstellungen bleiben erhalten. Hier können nur Änderungen dieses Installers rückgängig gemacht werden.",
-    "Automatic driver adjustment is unavailable. You can use Back/Select + Start.":
-        "Die automatische Treiberanpassung ist nicht verfügbar. Du kannst Back/Select + Start verwenden.",
+    'Automatic driver adjustment is unavailable.':
+        'Die automatische Treiberanpassung ist nicht verfügbar.',
 })
 
 GERMAN.update({

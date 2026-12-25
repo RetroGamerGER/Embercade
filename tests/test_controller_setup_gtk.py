@@ -4,6 +4,7 @@ Run only in an isolated test display, e.g. Broadway. These dialog/input checks
 are not hardware or emulator-exit acceptance.
 """
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import os
@@ -12,6 +13,7 @@ from unittest.mock import Mock, patch
 
 from embercade.first_run_ui import Wizard, _gtk
 from embercade.i18n import Translator
+from embercade.paths import EmbercadePaths
 from tests.test_controller_setup_ui import FakePad, REPORT
 
 
@@ -65,7 +67,7 @@ class ControllerSetupGtkTests(unittest.TestCase):
             for child in widget.get_children():
                 yield from self.descendants(child)
 
-    def run_chord(self, samples, *, passed):
+    def run_chord(self, samples, *, passed, cancelled_by_pad=False):
         failures = []
         def drive():
             try:
@@ -76,13 +78,14 @@ class ControllerSetupGtkTests(unittest.TestCase):
                 self.assertEqual(dialog.get_transient_for(), self.wizard.window)
                 for offset, buttons, connected, generation, phase in samples:
                     self.clock = 10.0 + offset
-                    self.pad.sample(buttons, connected=connected, generation=generation)
+                    self.pad.raw = {key for key in buttons if key.startswith("b") and key[1:].isdigit()}
+                    self.pad.sample(buttons - self.pad.raw, connected=connected, generation=generation)
                     self.wizard._poll_gamepad()
                     if phase is not None:
                         self.assertEqual(self.wizard.controller_test.phase, phase)
                     self.assertEqual(self.wizard.page, "controller")
                     self.wizard._back.assert_not_called()
-                if not passed:
+                if not passed and not cancelled_by_pad:
                     dialog.response(self.Gtk.ResponseType.CANCEL)
             except BaseException as error:
                 failures.append(error)
@@ -103,7 +106,7 @@ class ControllerSetupGtkTests(unittest.TestCase):
                 self.GLib.source_remove(guard)
         if failures:
             raise failures[0]
-        expected = (self.wizard.hotkey, self.pad.generation) if passed else None
+        expected = (self.wizard.state.exit_hotkey, self.pad.generation) if passed else None
         self.assertEqual(self.wizard.controller_test_result, expected)
         self.assertIsNone(self.wizard.message_dialog)
         self.assertIsNone(self.wizard.controller_test_dialog)
@@ -134,30 +137,110 @@ class ControllerSetupGtkTests(unittest.TestCase):
         transaction.reap.assert_not_called()
         self.wizard._run_arguments.assert_not_called()
 
-    def test_separate_bilingual_page_and_selection_does_not_continue_or_save(self):
-        english = "Choose your exit combination, check compatibility and try it here."
+    def test_controller_page_explains_one_mapping_and_has_no_selector_or_save(self):
+        english = "Press Hotkey + Start to exit a game. Change the hotkey in the library under Controller & Bluetooth Settings → Hotkeys."
         for language in ("de", "en"):
             with self.subTest(language=language):
                 self.wizard.language = language
                 self.wizard._go("controller")
-                labels = [widget.get_text() for widget in self.descendants(self.wizard.window)
-                          if isinstance(widget, self.Gtk.Label)]
+                widgets = list(self.descendants(self.wizard.window))
+                labels = [widget.get_text() for widget in widgets if isinstance(widget, self.Gtk.Label)]
                 self.assertIn(Translator(language)(english), labels)
+                self.assertNotIn(Translator(language)("Save and return"), labels)
+                self.assertFalse(any(isinstance(widget, self.Gtk.ComboBox) for widget in widgets))
                 if language == "de":
                     self.assertNotEqual(Translator(language)(english), english)
-                self.wizard.controller_test_result = (self.wizard.hotkey, self.pad.generation)
-                selected = "guide-start" if self.wizard.hotkey == "back-start" else "back-start"
-                self.wizard.hotkey_choice.set_active_id(selected)
-                self.assertEqual(self.wizard.page, "controller")
-                self.assertEqual(self.wizard.hotkey_choice.get_active_id(), selected)
-                self.assertIsNone(self.wizard.controller_test_result)
                 self.wizard._run_arguments.assert_not_called()
+
+    def test_mapped_extra_button_and_reconnect_are_observed_in_live_dialog(self):
+        # Even if the wizard shows the same pad name after a reconnect, read its
+        # new physical profile. A button already held across the switch does not arm it.
+        with patch("embercade.first_run_ui.profile_buttons", side_effect=[(17, 6), (19, 6)]) as lookup:
+            self.run_chord([
+                (0.00, set(), True, 1, "press"),
+                (0.05, {"b17", "b6"}, True, 1, "hold"),
+                (0.50, {"b17", "b6"}, True, 2, "release"),
+                (0.55, set(), True, 2, "press"),
+                (0.60, {"b17", "b6"}, True, 2, "press"),
+                (0.65, {"b19", "b6"}, True, 2, "hold"),
+                (1.05, {"b19", "b6"}, True, 2, "release_after"),
+                (1.10, set(), True, 2, "passed"),
+            ], passed=True)
+        self.assertEqual(lookup.call_count, 2)
+
+    def test_edited_joystick_profile_wins_over_auto_alias_and_preserves_legacy_config(self):
+        path = EmbercadePaths.from_environment().emulationstation_config / "es_input.cfg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"""<inputList>
+            <inputConfig type="joystick" deviceGUID="{self.pad.guid}" deviceName="{self.pad.name}">
+              <input name="select" type="button" id="4"/><input name="start" type="button" id="6"/>
+            </inputConfig>
+            <inputConfig type="joystick" deviceGUID="{self.pad.guid}" deviceName="{self.pad.joystick_name}" embercadeHotkeys="1">
+              <input name="hotkey" type="button" id="18"/><input name="start" type="button" id="10"/>
+            </inputConfig>
+        </inputList>""")
+        before = path.read_bytes()
+        self.wizard.state = replace(self.wizard.state, exit_hotkey="back-start")
+        self.run_chord([
+            (0.00, set(), True, 1, "press"),
+            (0.05, {"back", "start", "b4", "b6"}, True, 1, "press"),
+            (0.10, {"b18", "b10"}, True, 1, "hold"),
+            (0.50, {"b18", "b10"}, True, 1, "release_after"),
+            (0.55, set(), True, 1, "passed"),
+        ], passed=True)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.wizard.state.exit_hotkey, "back-start")
+
+    def test_existing_unmarked_paddle_four_mapping_is_exercised_unmodified(self):
+        path = EmbercadePaths.from_environment().emulationstation_config / "es_input.cfg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"""<inputList>
+            <inputConfig type="joystick" deviceGUID="{self.pad.guid}" deviceName="{self.pad.joystick_name}">
+              <input name="select" type="button" id="6" value="1"/>
+              <input name="hotkey" type="button" id="13" value="1"/>
+              <input name="start" type="button" id="7" value="1"/>
+            </inputConfig>
+        </inputList>""")
+        before = path.read_bytes()
+        self.wizard.state = replace(self.wizard.state, exit_hotkey="back-start")
+        self.pad.raw_names = {6: "back", 7: "start", 8: "guide", 12: "paddle1",
+                              11: "paddle2", 14: "paddle3", 13: "paddle4"}
+        exercise = self.wizard._test_chord()
+        self.assertEqual(exercise.hotkey, (13, 7))
+        self.wizard.controller_test = exercise
+        self.assertEqual(self.wizard._test_shortcut_label(), "Paddle 4 + Start")
+        self.wizard.controller_test = None
+        self.run_chord([
+            (0.00, set(), True, 1, "press"),
+            (0.05, {"back", "start", "b6", "b7"}, True, 1, "press"),
+            (0.10, {"paddle4", "start", "b13", "b7"}, True, 1, "hold"),
+            (0.50, {"paddle4", "start", "b13", "b7"}, True, 1, "release_after"),
+            (0.55, set(), True, 1, "passed"),
+        ], passed=True)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_mapped_b_button_can_be_a_hotkey_instead_of_cancelling_the_dialog(self):
+        with patch("embercade.first_run_ui.profile_buttons", return_value=(1, 6)):
+            self.run_chord([
+                (0.00, set(), True, 1, "press"),
+                (0.05, {"b", "b1", "b6"}, True, 1, "hold"),
+                (0.50, {"b", "b1", "b6"}, True, 1, "release_after"),
+                (0.55, set(), True, 1, "passed"),
+            ], passed=True)
+
+    def test_tapping_a_mapped_b_button_alone_still_cancels_the_dialog(self):
+        with patch("embercade.first_run_ui.profile_buttons", return_value=(1, 6)):
+            self.run_chord([
+                (0.00, set(), True, 1, "press"),
+                (0.05, {"b", "b1"}, True, 1, "press"),
+                (0.10, set(), True, 1, None),
+            ], passed=False, cancelled_by_pad=True)
 
     def test_both_presets_require_initial_release_sustained_overlap_and_final_release(self):
         for preset, modifier in (("guide-start", "guide"), ("back-start", "back")):
             with self.subTest(preset=preset):
                 self.clock = 10.0
-                self.wizard.hotkey = preset
+                self.wizard.state = replace(self.wizard.state, exit_hotkey=preset)
                 self.run_chord([
                     (0.00, {modifier, "start"}, True, 1, "release"),
                     (0.01, set(), True, 1, "press"),
@@ -169,7 +252,7 @@ class ControllerSetupGtkTests(unittest.TestCase):
                 ], passed=True)
 
     def test_brief_guide_pulse_is_not_accepted(self):
-        self.wizard.hotkey = "guide-start"
+        self.wizard.state = replace(self.wizard.state, exit_hotkey="guide-start")
         self.run_chord([
             (0.00, set(), True, 1, "press"),
             (0.01, {"guide", "start"}, True, 1, "hold"),
@@ -178,7 +261,7 @@ class ControllerSetupGtkTests(unittest.TestCase):
         ], passed=False)
 
     def test_reconnect_generation_discards_progress_and_requires_new_release(self):
-        self.wizard.hotkey = "guide-start"
+        self.wizard.state = replace(self.wizard.state, exit_hotkey="guide-start")
         self.run_chord([
             (0.00, set(), True, 1, "press"),
             (0.01, {"guide", "start"}, True, 1, "hold"),
@@ -191,7 +274,7 @@ class ControllerSetupGtkTests(unittest.TestCase):
         ], passed=True)
 
     def test_b_cancels_only_test_and_wizard_waits_for_all_buttons_to_release(self):
-        self.wizard.hotkey = "guide-start"
+        self.wizard.state = replace(self.wizard.state, exit_hotkey="guide-start")
         self.run_chord([
             (0.00, set(), True, 1, "press"),
             (0.01, {"start"}, True, 1, "press"),
@@ -242,7 +325,7 @@ class ControllerSetupGtkTests(unittest.TestCase):
                 self.clock = 10.0
                 self.pad.previous.clear()
                 self.pad.sample({"a"})
-                self.wizard.hotkey = "guide-start"
+                self.wizard.state = replace(self.wizard.state, exit_hotkey="guide-start")
                 self.wizard._controller_release_pending = False
                 self.wizard._message.reset_mock()
                 self.wizard._render()

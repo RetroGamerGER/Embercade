@@ -8,8 +8,8 @@
 # bios = "/path/to/bios"
 
 [controller]
-# Tested presets: back-start (SteamOS/handheld) or guide-start (desktop).
-exit_hotkey = "back-start"
+# Configure Hotkey + Start in Controller Settings. Pre-1.0.14 presets remain supported.
+exit_hotkey = "auto"
 
 [executables]
 # retroarch = "/opt/retroarch/bin/retroarch"
