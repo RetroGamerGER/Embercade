@@ -205,7 +205,14 @@ relaunch and Select+Start return. Native Source 2, continuous scanning, the
 receiver HID handle and launcher status 0 are verified. The tested standalone
 DolphinBar/Nunchuk route is therefore **READY on both reference hosts**.
 
-MotionPlus, direct Bluetooth/passthrough and multiple remotes are
+The new startup order allowed a desktop *Skyward Sword* launch with built-in
+MotionPlus, the Nunchuk connected throughout and player-confirmed A input.
+The desktop test recovered missing MotionPlus acknowledgements during
+reinitialization with the Nunchuk attached. Switching
+directly back to *Super Mario Galaxy* passed with **A**, **B** and the stick.
+See the [desktop test notes](WII_CONTROLLERS.md#wii-remote-plus-with-a-dolphinbar).
+Gamescope with MotionPlus, detachable MotionPlus,
+direct Bluetooth/passthrough and multiple remotes are
 **UNVALIDATED**. Receiver USB unplug/replug requires restarting the frontend;
 wireless reconnect is a separate, accepted case. Doctor does not require Wii
 hardware. Dolphin Libretro is a separate unimplemented desktop path: its

@@ -151,7 +151,10 @@ LAUNCH_CAPABILITIES: Mapping[str, Mapping[str, str]] = {
             "Garuda and interactive Steam/Gamescope Super Mario Galaxy E2E validate "
             "RVL-003, DolphinBar mode 4, "
             "Nunchuk, IR, motion, rumble, wireless reconnect and gamepad exit. "
-            "MotionPlus, direct Bluetooth, passthrough and multiple remotes "
+            "Desktop Skyward Sword accepted A with built-in MotionPlus and the Nunchuk "
+            "connected throughout startup. A desktop test recovered missing MotionPlus acknowledgements. "
+            "The return to Super Mario Galaxy passed. MotionPlus on Gamescope, detachable MotionPlus, "
+            "direct Bluetooth, passthrough and multiple remotes "
             "remain unvalidated; Dolphin Libretro is not an implemented route."
         ),
     }

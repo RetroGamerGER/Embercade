@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, patch
 class _Config(dict):
     use_guns = False
     use_wheels = False
+    show_fps = False
+    get_str = dict.get
 
     def get_bool(self, key, default=False, return_values=(True, False)):
         return return_values[0 if self.get(key, default) else 1]
@@ -27,7 +29,7 @@ def _read(path):
     return settings
 
 
-class ControllerAssignmentTests(unittest.TestCase):
+class _GeneratorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         project = Path(__file__).resolve().parents[1]
@@ -36,14 +38,21 @@ class ControllerAssignmentTests(unittest.TestCase):
             raise unittest.SkipTest("Prepare the pinned emulator runtime first")
         cls.enterClassContext(patch.object(sys, "path", [str(packages), *sys.path]))
         cls.enterClassContext(patch.dict(sys.modules))
-        from batocera_launch_dolphin import controllers
+        from batocera_launch_dolphin import emulator as dolphin
         from batocera_launch_pcsx2 import emulator
 
-        cls.dolphin = controllers
+        cls.generator = dolphin
+        cls.dolphin = dolphin.controllers
         cls.pcsx2 = emulator
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(self.dolphin, "DOLPHIN_CONFIG", self.root))
+
+
+class ControllerAssignmentTests(_GeneratorTests):
+    def setUp(self):
+        super().setUp()
         self.enterContext(patch.dict(os.environ, {
             "EMBERCADE_DESKTOP": "1",
             "EMBERCADE_PCSX2_BIOS_DIR": str(self.root / "bios"),
@@ -51,7 +60,6 @@ class ControllerAssignmentTests(unittest.TestCase):
         }))
         self.enterContext(patch.object(self.pcsx2, "CACHE", self.root / "cache"))
         self.enterContext(patch.object(self.pcsx2, "get_vulkan_info", AsyncMock(return_value=None)))
-        self.enterContext(patch.object(self.dolphin, "DOLPHIN_CONFIG", self.root))
         self.emulator = SimpleNamespace(
             config_dir=self.root, config=_Config(), metadata={}, guns=[], wheels={},
             roms_dir=self.root / "roms", _wheel_type="", _use_emulator_wheels=False,
@@ -141,3 +149,75 @@ class ControllerAssignmentTests(unittest.TestCase):
         gamecube = _read(self.root / "GCPadNew.ini")
         self.assertEqual(gamecube["GCPad1"]["Buttons/A"], "`Button 3`")
         self.assertNotIn("Source", gamecube["GCPad1"])
+
+
+class DolphinMotionPlusTests(_GeneratorTests):
+    def setUp(self):
+        super().setUp()
+        self.library = self.root / "MotionPlus lib"
+        self.library.mkdir()
+        self.hidapi = self.library / "libhidapi-hidraw.so.0"
+        self.hidapi.touch()
+        self.enterContext(patch.dict(os.environ, {
+            "LANG": "de_DE.UTF-8", "EMBERCADE_DESKTOP": "1",
+            "EMBERCADE_DOLPHIN_BIN": str(self.root / "dolphin-emu"),
+            "EMBERCADE_WII_MOTIONPLUS_LIB": str(self.library),
+        }, clear=True))
+        self.enterContext(patch.multiple(
+            self.generator, DOLPHIN_CONFIG=self.root, DOLPHIN_INI=self.root / "Dolphin.ini",
+            DOLPHIN_GFX_INI=self.root / "GFX.ini", DOLPHIN_QT_INI=self.root / "Qt.ini",
+            DOLPHIN_SAVES=self.root / "saves", DOLPHIN_SYSCONF=self.root / "SYSCONF",
+            DOLPHIN_BIOS=self.root / "bios", get_vulkan_info=AsyncMock(return_value=None),
+        ))
+        # Supply a fixed generated profile before Dolphin applies native overrides.
+        self.dolphin.generate_controller_config_realwiimotes("WiimoteNew.ini", "Wiimote")
+        self.enterContext(patch.object(self.dolphin, "generate_controller_config"))
+        self.emulator = SimpleNamespace(
+            system="wii", config=_Config(), controllers=[], metadata={}, wheels={}, guns=[],
+            rom=self.root / "sample.wbfs",
+        )
+
+    def _library_path(self):
+        before = os.environ.get("LD_LIBRARY_PATH")
+        command = asyncio.run(self.generator.Dolphin.configure(self.emulator))
+        self.assertEqual(os.environ.get("LD_LIBRARY_PATH"), before)
+        return command.env.get("LD_LIBRARY_PATH")
+
+    def test_only_dolphin_gets_the_library_and_absolute_search_paths(self):
+        self.assertEqual(self._library_path(), str(self.library))
+        os.environ["LD_LIBRARY_PATH"] = f":/one::{self.library}/:./local;relative;/two:"
+        self.assertEqual(self._library_path(), f"{self.library}:/one:/two")
+
+    def test_final_player_one_source_after_native_overrides_decides(self):
+        settings = self.root / "embercade-native-settings.json"
+        settings.write_text('{"Wiimote1": {"Source": "1"}}')
+        self.assertIsNone(self._library_path())
+        settings.write_text('{"Wiimote1": {"Source": "2"}}')
+        self.assertEqual(self._library_path(), str(self.library))
+        settings.unlink()
+        profile = self.root / "WiimoteNew.ini"
+        for content in ("[Wiimote1]\nSource = 0", "[Wiimote2]\nSource = 2", "invalid"):
+            with self.subTest(content=content):
+                profile.write_text(content)
+                self.assertIsNone(self._library_path())
+        profile.unlink()
+        self.assertIsNone(self._library_path())
+
+    def test_other_launch_modes_and_unavailable_libraries_are_ignored(self):
+        for overrides in (
+            {"EMBERCADE_DESKTOP": "0"}, {"EMBERCADE_DRY_RUN": "1"},
+            {"EMBERCADE_WII_MOTIONPLUS_LIB": "relative"},
+        ):
+            with self.subTest(overrides=overrides), patch.dict(os.environ, overrides):
+                self.assertIsNone(self._library_path())
+        with patch.dict(os.environ):
+            del os.environ["EMBERCADE_WII_MOTIONPLUS_LIB"]
+            self.assertIsNone(self._library_path())
+        with patch.object(self.emulator, "system", "gamecube"):
+            self.assertIsNone(self._library_path())
+        with patch.object(self.emulator.config, "use_guns", True):
+            self.assertIsNone(self._library_path())
+        with patch.object(self.emulator, "guns", [object()]):
+            self.assertIsNone(self._library_path())
+        self.hidapi.unlink()
+        self.assertIsNone(self._library_path())

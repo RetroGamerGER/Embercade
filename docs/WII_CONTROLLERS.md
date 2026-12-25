@@ -56,6 +56,55 @@ pointer mapping is needed. The mode-4 bar supplies IR light and the USB bridge;
 the remote's IR camera supplies pointer observations. Sensor-bar placement
 remains the existing Batocera option.
 
+## Wii Remote Plus with a DolphinBar
+
+Use mode 4 on the DolphinBar and leave the Nunchuk plugged in. With
+**Emulate Wiimote → Auto**, turn on the remote before launching the game.
+If you always play with real remotes, choose **Wii Controllers → Emulate
+Wiimote → Off** in the Wii system options. This disables gamepad emulation
+and lets Dolphin keep looking for a real remote even after launch.
+Game-specific settings still take priority. Choosing **Auto** for one game
+restores the system setting.
+
+The startup fix applies to all Wii games with player one using a real remote
+through a supported Mayflash DolphinBar. There is no list of game IDs or
+filenames. The desktop launcher provides a dedicated HIDAPI directory and
+the Dolphin generator checks the final Wiimote source, including native
+overrides. Only that Dolphin command receives the additional library path.
+GameCube, light gun sessions, emulated gamepads and dry runs are excluded.
+
+The adapter briefly holds back the extension flag in initial status reports
+so Dolphin can connect the remote first. The delay ends as soon as the game
+activates MotionPlus, or after three seconds. If the extension was deferred
+and there is no new status at the deadline, the next input triggers one
+native status request. This lets games without MotionPlus see the current
+attachment. During the first five seconds, the adapter also waits 30 ms
+before the extension's second initialization write and each extension read.
+Activating MotionPlus ends this pacing early. This gives the remote time to
+change modes when switching games. The helper passes button presses, stick
+values and gyro samples through unchanged.
+The helper lives on each open device handle. There is no background service.
+
+When a game restarts MotionPlus, the adapter can report the expected
+extension state but omit the write acknowledgement. The writer waits for
+the receiver's answer for about 120 ms at most. If the matching status
+arrives without an acknowledgement, it sends the original command once
+more. This applies only to MotionPlus initialization and activation with
+Nunchuk. An error reply, an opposite final status or silence prevents a
+retry. Dolphin continues to receive the actual input and acknowledgements.
+
+If a game reports that communication with the remote was interrupted,
+leave the stick centered and press **A**. If the game still does not respond,
+try relaunching with the Nunchuk attached. Another option is to unplug
+just the Nunchuk from the remote. Wait a few seconds, then press
+**A** if prompted. When the game asks for the Nunchuk, plug it back in
+and leave its stick centered for a few seconds.
+Follow the game's calibration instructions. Leave the USB receiver connected.
+
+**System Check → Wii → Wii controls** shows this tip for accessible USB
+DolphinBar receivers in Auto or real mode. It uses the device description.
+It cannot tell whether a remote is paired or an extension is working.
+
 ## Isolation and exit
 
 Only Embercade's Dolphin INIs below its emulator-config directory, Dolphin
@@ -171,11 +220,41 @@ unchanged on both hosts. Final committed-payload parity is checked with the
 same stage manifest and every installed file hash, not just the version label;
 the second host does not need a Git checkout or Wii hardware for that check.
 
-MotionPlus is unvalidated: the tested RVL-003 has only a Nunchuk attached,
-no MotionPlus accessory. Multiple Wiimotes, Balance Board, third-party remotes
-and direct Bluetooth remain outside this acceptance. Both hosts receive
-the same verified production payload; the tested native DolphinBar/Nunchuk
-route is gameplay-accepted on both.
+The two-host tests above used an RVL-003 with a Nunchuk. A separate desktop
+test of *Skyward Sword* with Dolphin 2609, a DolphinBar in mode 4 and built-in
+MotionPlus reproduced a startup stall with the Nunchuk attached. Both Auto
+and forced Real could stall. Disconnecting and reconnecting only the Nunchuk
+restored input. A separate Auto start during a battery change selected
+the gamepad because the remote was unavailable.
+
+The desktop tests used an isolated profile with real remotes selected in
+the Wii system options. The player confirmed that **A** worked in *Skyward
+Sword* with the Nunchuk attached throughout. The adapter delivered
+alternating MotionPlus and Nunchuk reports. In one repeat after *Super
+Mario Galaxy*, those reports stopped after a second initialization even
+though the receiver still saw **A**. Follow-up runs reproduced a missing
+write acknowledgement at two different steps. In each failing run, the
+remote switched to buttons-only reporting about four seconds later. In a
+diagnostic run with the retry enabled, two missing activation replies were
+recovered and both data streams continued. A separate desktop run without
+diagnostic logging also kept both streams active.
+
+For the final direct switch from *Super Mario Galaxy* to *Skyward Sword*,
+the isolated profile used **Auto**. Dolphin selected the real remote on
+player one. Both MotionPlus and Nunchuk data arrived in every three-second
+sample window for over two minutes. The player confirmed **A**, movement
+and stick input with the Nunchuk connected throughout. All three Zelda
+launches with both retry paths enabled retained input data until the end
+of observation. All test sessions exited normally.
+
+The return from *Skyward Sword* to *Super Mario Galaxy* initially
+failed without the extra spacing. With it, the player confirmed **A**,
+**B** and the stick after a direct switch without power cycling or
+reconnecting anything.
+
+This desktop test does not establish sword tracking accuracy, MotionPlus
+on Gamescope, detachable MotionPlus, multiple remotes, Balance Board,
+third-party remotes or direct Bluetooth support.
 
 The alternative Dolphin Libretro route is not implemented for GameCube/Wii.
 A Garuda attempt with F-Zero GX aborts in Configgen with `MissingCore` before

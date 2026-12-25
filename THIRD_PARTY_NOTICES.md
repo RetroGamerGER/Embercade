@@ -20,6 +20,17 @@ to the frontend and other upstream integration use a compatible MIT grant;
 foreign context and independently licensed nested dependencies retain their
 own terms. The separate backend does not import the Embercade client.
 
+## DolphinBar compatibility
+
+The Wii launch path includes a separate build of the
+[HIDAPI 0.15.0 Linux hidraw backend](https://github.com/libusb/hidapi/tree/hidapi-0.15.0)
+under its BSD license. Copyright (c) 2010, Alan Ott, Signal 11 Software.
+The package includes the license, upstream header, modified backend and
+Embercade startup helper in `share/embercade/licenses/hidapi/`. The helper
+defers the initial extension flag for the Mayflash Wii adapter and retries
+an unacknowledged MotionPlus command once on a matching status. The system
+HIDAPI library and Dolphin installation stay unchanged.
+
 ## RetroBat decorations
 
 Source: [RetroBat-Official/retrobat-bezels](https://github.com/RetroBat-Official/retrobat-bezels),

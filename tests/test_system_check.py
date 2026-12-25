@@ -22,6 +22,7 @@ from embercade.paths import EmbercadePaths
 from embercade.pcsx2 import Pcsx2BiosError, resolve_pcsx2_runtime
 from embercade.runtime import ProjectRuntime
 from embercade.system_check import Check, SystemCheck, worst_state
+from embercade.wii import WiiHidDevice
 
 PROJECT = Path(__file__).resolve().parents[1]
 MODULE = "embercade.system_check."
@@ -277,13 +278,20 @@ class SystemCheckTests(unittest.TestCase):
         self.paths.batocera_conf.write_text(
             'megacd.core=genesisplusgx\nmegacd.gpgx_region=pal\n'
             'megacd.folder["/userdata/roms/segacd/US"].gpgx_region=ntsc-u\n'
-            'megacd["Special.cue"].gpgx_region=ntsc-j\nwii.emulatedwiimotes=false\n')
+            'megacd["Special.cue"].gpgx_region=ntsc-j\nwii.emulatedwiimotes=false\n'
+            'wii["Gamepad.rvz"].emulatedwiimotes=true\nwii["Default.rvz"].emulatedwiimotes=auto\n')
         folder = Path("/userdata/roms/segacd")
         requests = [("megacd", folder / path) for path in ("Base.cue", "US/Sample.cue", "US/Special.cue")]
-        results = check_choices([*requests, ("wii", Path("test.wbfs"))],
-                                self.paths, ProjectRuntime(PROJECT), self.env)
+        requests.extend(("wii", Path("/userdata/roms/wii") / name)
+                        for name in ("test.wbfs", "Gamepad.rvz", "Default.rvz"))
+        results = check_choices(requests, self.paths, ProjectRuntime(PROJECT), self.env)
         self.assertEqual([r.region for r in results[:3]], ["pal", "ntsc-u", "ntsc-j"])
-        self.assertEqual(results[3].wii_mode, "remote")
+        # Per-game Auto inherits the system choice in the pinned Batocera reader.
+        self.assertEqual([r.wii_mode for r in results[3:]], ["remote", "gamepad", "remote"])
+        self.paths.batocera_conf.write_text('wii.emulatedwiimotes=auto\nwii["Remote.rvz"].emulatedwiimotes=false\n')
+        games = [("wii", Path("/userdata/roms/wii") / name) for name in ("Default.rvz", "Remote.rvz")]
+        results = check_choices(games, self.paths, ProjectRuntime(PROJECT), self.env)
+        self.assertEqual([r.wii_mode for r in results], ["auto", "remote"])
 
     def test_both_intellivision_files_are_required(self):
         self.set_requirements(*(BiosRequirement("intellivision", "Intellivision", f"bios/{name}", name, None)
@@ -382,8 +390,38 @@ class SystemCheckTests(unittest.TestCase):
         with patch(MODULE + "discover_wii_hid", return_value=()), \
              patch("embercade.wii.real_wiimote_connected", side_effect=AssertionError):
             self.assertEqual(worst_state(self.check().system("wii")), "info")
-        self.choices.side_effect = lambda *a: [CheckChoice("dolphin", "dolphin", "auto")]
-        self.assertEqual(worst_state(self.check().system("wii")), "good")
+            self.choices.side_effect = lambda *a: [CheckChoice("dolphin", "dolphin", "auto")]
+            self.assertEqual(worst_state(self.check().system("wii")), "good")
+
+    def test_wii_dolphinbar_help_does_not_claim_or_probe_motionplus(self):
+        slot = WiiHidDevice(Path("/dev/hidraw42"), "USB", "HJZ Mayflash Wiimote PC Adapter",
+                            "hid-generic", True, 42)
+        for mode in ("auto", "remote"):
+            self.choices.side_effect = lambda *a: [CheckChoice("dolphin", "dolphin", mode)]
+            for language, instruction in (("de", "nur den Nunchuk"), ("en", "only the Nunchuk")):
+                with self.subTest(mode=mode, language=language), \
+                     patch(MODULE + "discover_wii_hid", return_value=(slot,) * 4), \
+                     patch("embercade.wii._remote_responds", side_effect=AssertionError):
+                    rows = self.check(language).system("wii")
+                    bar, = [row for row in rows if "DolphinBar" in row.detail]
+                    self.assertEqual(bar.state, "good")
+                    self.assertEqual("gamepad" in bar.detail.casefold(), mode == "auto")
+                    self.assertNotIn("MotionPlus", bar.detail)
+                    self.assertIn("MotionPlus", bar.advice)
+                    self.assertIn(instruction, bar.advice)
+
+    def test_wii_motionplus_advice_is_specific_to_usable_dolphinbar(self):
+        with patch(MODULE + "discover_wii_hid", side_effect=AssertionError):
+            self.assertEqual(self.check()._wii("gamepad").detail, "Gamepad")
+        for transport, name, usable in (("USB", "Mayflash Wiimote PC Adapter", False),
+                                        ("Bluetooth", "Mayflash Wiimote PC Adapter", True),
+                                        ("USB", "Wii Remote", True)):
+            device = WiiHidDevice(Path("/dev/hidraw42"), transport, name, "hid-generic", usable, 42)
+            with self.subTest(device=device), patch(MODULE + "discover_wii_hid", return_value=(device,)):
+                for mode in ("auto", "remote"):
+                    finding = self.check()._wii(mode)
+                    self.assertNotIn("DolphinBar", finding.detail)
+                    self.assertNotIn("MotionPlus", finding.advice)
 
     def test_opera_one_correct_file_is_enough_and_case_error_explained(self):
         data = b"example firmware for checksum test"

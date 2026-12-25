@@ -505,10 +505,21 @@ class SystemCheck:
         label = tr("Wii controls", "Wii-Steuerung")
         if mode == "gamepad":
             return Check("good", label, "Gamepad")
+        # A DolphinBar exposes several slots even with no remote connected.
+        # Use the USB descriptor for advice only. Dolphin owns the extensions.
+        devices = [d for d in discover_wii_hid() if d.usable]
+        if any(d.dolphinbar for d in devices):
+            detail = (tr("Automatic · DolphinBar or gamepad", "Automatisch · DolphinBar oder Gamepad")
+                      if mode == "auto" else tr("DolphinBar detected", "DolphinBar erkannt"))
+            return Check("good", label, detail, tr(
+                "Use mode 4. Leave the Nunchuk connected. If MotionPlus stops responding, restart the game. "
+                "If needed, unplug only the Nunchuk, press A and reconnect when prompted with the stick centered.",
+                "Nutze Modus 4 und lass den Nunchuk eingesteckt. Reagiert MotionPlus nicht, starte das Spiel neu. "
+                "Falls nötig, zieh nur den Nunchuk ab, drücke A und steck ihn auf Aufforderung mit losgelassenem Stick wieder ein."))
         if mode == "auto":
             return Check("good", label, tr("Automatic · Wii Remote or gamepad",
                                            "Automatisch · Wii-Fernbedienung oder Gamepad"))
-        if not any(d.usable for d in discover_wii_hid()):
+        if not devices:
             return Check("info", label, tr("Wii Remote selected", "Wii-Fernbedienung gewählt"),
                          tr("No accessible receiver. Connect one or select gamepad mode.",
                             "Kein Empfänger verfügbar. Verbinde ihn oder wähle den Gamepad-Modus."), "emulator")

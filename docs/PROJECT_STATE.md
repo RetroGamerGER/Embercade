@@ -1,5 +1,13 @@
 # Embercade Project State
 
+## Wii Remote Plus in 1.0.15
+
+Wii games launched with a real remote through a supported Mayflash DolphinBar
+use a dedicated HIDAPI build. Dolphin connects the remote first and handles
+the Nunchuk and MotionPlus. A missing write acknowledgement during a mode
+change can trigger one retry. Existing controller choices and game overrides
+remain in effect. See [Wii controllers](WII_CONTROLLERS.md) for tested setups.
+
 ## Player 1 hotkeys in 1.0.14
 
 The existing EmulationStation controller profile supplies the hotkey and

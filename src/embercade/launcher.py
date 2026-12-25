@@ -530,12 +530,15 @@ def create_launch_plan(
         # bypass layer.  Keep the normal X11/Vulkan presentation path while
         # leaving Gamescope WSI enabled for compatible emulators such as PCSX2.
         launch_env["ENABLE_GAMESCOPE_WSI"] = "0"
+    launch_env.pop("EMBERCADE_WII_MOTIONPLUS_LIB", None)
     if system == "wii":
-        from embercade.wii import real_wiimote_connected
+        from embercade.wii import motionplus_library, real_wiimote_connected
 
         # Structural dry runs must not send output reports to live hardware.
         connected = not dry_run and real_wiimote_connected()
         launch_env["EMBERCADE_WII_REAL_CONNECTED"] = "1" if connected else "0"
+        if not dry_run and (library := motionplus_library(runtime.project_root)):
+            launch_env["EMBERCADE_WII_MOTIONPLUS_LIB"] = str(library)
     else:
         launch_env.pop("EMBERCADE_WII_REAL_CONNECTED", None)
     if executable_name == "xenia-canary":

@@ -1,0 +1,24 @@
+--- a/hid.c
++++ b/hid.c
+@@ -73,3 +73,6 @@
+ 
++#include "startup.h"
++
+ struct hid_device_ {
++	struct bar_startup bar;
+ 	int device_handle;
+@@ -99,2 +102,3 @@
+ 	dev->blocking = 1;
++	bar_init(&dev->bar);
+ 	dev->last_error_str = NULL;
+@@ -1113,3 +1117,4 @@
+ 
++	bar_pace(&dev->bar, data, length);
+-	bytes_written = write(dev->device_handle, data, length);
++	bytes_written = bar_send(&dev->bar, dev, dev->device_handle, data, length);
+ 
+@@ -1177,2 +1182,4 @@
+ 
++	if (bytes_read > 0)
++		bar_read(&dev->bar, dev->device_handle, data, bytes_read);
+ 	return bytes_read;

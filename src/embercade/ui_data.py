@@ -177,7 +177,9 @@ def _filter_desktop_features(path: Path) -> None:
             elif child.tag == "feature" and child.get("value") in BLOCKED_DESKTOP_FEATURES:
                 parent.remove(child)
             elif child.tag == "feature" and child.get("value") == "emulatedwiimotes":
-                child.set("description", "Auto uses a connected real Wii Remote, otherwise your gamepad. On forces emulation; Off uses real Wii Remotes. Nunchuk and IR are handled by Dolphin.")
+                child.set("description", "Auto uses a connected real Wii Remote, otherwise your gamepad. "
+                          "On uses your gamepad. Off uses real Wii Remotes. "
+                          "Dolphin handles MotionPlus, Nunchuk and IR.")
     _write_xml(tree, path)
 
 

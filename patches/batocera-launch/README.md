@@ -158,3 +158,10 @@ Patch 0046 resolves an explicit per-game Xbox 360 choice using the encoded
 relative path. Both generators resolve local playlists inside the Xbox 360
 root. Canary uses its own executable, configuration and cache. Edge and
 Canary use the same user content in the existing Xbox 360 saves directory.
+
+## Wii MotionPlus
+
+Patch 0049 uses the bundled HIDAPI directory for Wii games with a DolphinBar.
+Only Dolphin gets the extra library path, and only
+when the final `WiimoteNew.ini` selects a real remote for player one.
+Dry runs and light gun sessions keep their usual environment.

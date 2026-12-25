@@ -14,7 +14,9 @@ import stat
 import subprocess
 import tomllib
 
-from embercade.elf_runtime import inspect_frontend_runtime
+from embercade.elf_runtime import (
+    direct_elf_sonames, inspect_elf_runtime, inspect_frontend_runtime, nonbaseline_x86_isa_requirements,
+)
 from embercade.launcher import SUPPORTED_LAUNCH_SYSTEMS
 from embercade.shaders import ShaderResourceError, load_catalog
 from embercade.decorations import DecorationResourceError, validate_collection
@@ -90,6 +92,51 @@ def _validate_frontend_runtime(binary: Path, library_root: Path) -> None:
         raise StagingError("; ".join(report.failures))
 
 
+def _stage_libraries(project: Path, frontend_libraries: Path, application: Path) -> None:
+    _copy_tree(frontend_libraries / "lib", application / "lib")
+    # copytree creates the license directory before individual components add notices.
+    _copy_tree(frontend_libraries / "licenses", application / "licenses")
+    _stage_dolphinbar(project, application)
+
+
+def _stage_dolphinbar(project: Path, application: Path) -> None:
+    """Build the isolated HIDAPI variant. Never put it in the general library path."""
+    sources = application / "licenses" / "hidapi"
+    sources.mkdir(parents=True)
+    cache = project / ".work" / "hidapi-0.15.0"
+    cache.mkdir(parents=True, exist_ok=True)
+    upstream = "https://raw.githubusercontent.com/libusb/hidapi/hidapi-0.15.0/"
+    for name, digest in (
+        ("linux/hid.c", "8fb32b42f4be2ffd4c893bac07f94cc78613116fe07277cc2d23138a1c3eb33f"),
+        ("hidapi/hidapi.h", "c9cef28c53a13a9403e54d5a8a099d51afff119ab04094df89356df0833a822e"),
+        ("LICENSE-bsd.txt", "30eb1bef29b46f8ba7ab8b416035dbd93cb034a45481dd97815b944284582cd2"),
+    ):
+        cached = cache / Path(name).name
+        data = cached.read_bytes() if cached.is_file() else subprocess.check_output(
+            ["curl", "--fail", "--silent", "--show-error", "--max-time", "45", "--retry", "2", upstream + name]
+        )
+        if sha256(data).hexdigest() != digest:
+            raise StagingError(f"HIDAPI source checksum mismatch: {name}")
+        if not cached.exists():
+            cached.write_bytes(data)
+        (sources / cached.name).write_bytes(data)
+    integration = project / "integration" / "dolphinbar"
+    shutil.copy2(integration / "startup.h", sources)
+    subprocess.run(["patch", "--batch", "--fuzz=0", "-p1"], cwd=sources,
+                   input=(integration / "hidapi.patch").read_bytes(), check=True)
+    library = application / "integration/dolphinbar/lib/libhidapi-hidraw.so.0"
+    library.parent.mkdir(parents=True)
+    subprocess.run([
+        "cc", "-std=gnu11", "-O2", "-march=x86-64", "-fPIC", "-shared", "-Wl,-z,defs,-z,relro,-z,now",
+        "-Wl,-soname," + library.name, "hid.c", "-ludev", "-o", str(library.absolute()),
+    ], check=True, cwd=sources)
+    direct, error = direct_elf_sonames(library)
+    isa, isa_error = nonbaseline_x86_isa_requirements(library)
+    if (error or isa_error or isa or set(direct) != {"libc.so.6", "libudev.so.1"}
+            or not inspect_elf_runtime(library).healthy):
+        raise StagingError("Unexpected DolphinBar HIDAPI host dependencies or CPU requirements")
+
+
 def _prune_runtime_bin(directory: Path) -> None:
     """Keep relocatable interpreter links; product entry points are rebuilt below."""
     for path in directory.iterdir():
@@ -127,9 +174,11 @@ def _payload_license_scope(project: Path, application: Path) -> tuple[dict, list
         p for p in scope["client_software"]["paths"]
         if (application / "app" / Path(p).relative_to("src")).is_file()
     ]
+    # Retain source identifiers for the component map, even for relocated sources.
+    installed = {"integration/dolphinbar/startup.h": "licenses/hidapi/startup.h"}
     scope["integration_contributions"]["paths"] = [
         p for p in scope["integration_contributions"]["paths"]
-        if p.startswith("integration/batocera/") and (application / p).is_file()
+        if p.startswith("integration/") and (application / installed.get(p, p)).is_file()
     ]
     scope["independent_tools_and_tests"]["paths"] = []
     if "paths" in scope.get("branding", {}):
@@ -438,11 +487,7 @@ def build_stage(
         destination.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["msgfmt", str(source), "-o", str(destination)], check=True)
 
-    _copy_tree(frontend_libraries / "lib", library_root)
-    _copy_tree(
-        frontend_libraries / "licenses",
-        application / "licenses",
-    )
+    _stage_libraries(project_root, frontend_libraries, application)
     _copy_tree(
         shader_root / "embercade-metadata",
         application / "licenses" / "shaders",

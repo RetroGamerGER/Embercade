@@ -5,12 +5,14 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 import os
+import shutil
 import stat
 import subprocess
 import unittest
 
 from embercade.wii import (WiiHidDevice, discover_wii_hid, _remote_responds,
-                          real_wiimote_connected, wii_device_mounts, wii_hardware_summary)
+                          motionplus_library, real_wiimote_connected, wii_device_mounts,
+                          wii_hardware_summary)
 
 
 class WiiHardwareTests(unittest.TestCase):
@@ -123,6 +125,76 @@ class WiiHardwareTests(unittest.TestCase):
             self.assertIn('No Wii Remote HID detected', stream.getvalue())
 
 
+class MotionPlusLibraryTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.library = self.root / 'integration/dolphinbar/lib/libhidapi-hidraw.so.0'
+        self.library.parent.mkdir(parents=True)
+        self.library.touch()
+        self.bar = WiiHidDevice(self.root / 'hidraw0', 'USB', 'HJZ Mayflash Wiimote PC Adapter',
+                                'hid-generic', True, os.makedev(243, 0))
+        self.discovery = self.enterContext(patch('embercade.wii.discover_wii_hid', return_value=(self.bar,)))
+        self.enterContext(patch('embercade.wii._remote_responds', side_effect=AssertionError))
+
+    def test_bundled_directory_is_selected_without_reading_a_game(self):
+        self.assertEqual(motionplus_library(self.root), self.library.parent)
+
+    def test_relative_paths_traversal_and_search_path_separators_are_rejected(self):
+        for root in (Path(os.path.relpath(self.root)), self.root / 'integration' / '..'):
+            with self.subTest(root=root):
+                self.assertIsNone(motionplus_library(root))
+        for separator in (':', ';'):
+            with self.subTest(separator=separator):
+                root = self.root / f'bad{separator}root'
+                library = root / self.library.relative_to(self.root)
+                library.parent.mkdir(parents=True)
+                library.touch()
+                self.assertIsNone(motionplus_library(root))
+
+    def test_only_usable_usb_dolphinbar_slots_enable_the_library(self):
+        other = replace(self.bar, name='Nintendo RVL-CNT-01-TR')
+        for devices in ((), (other,), (replace(self.bar, transport='Bluetooth'),),
+                        (replace(self.bar, driver='wiimote'),), (replace(self.bar, accessible=False),),
+                        (replace(self.bar, name='Mayflash'),)):
+            with self.subTest(devices=devices):
+                self.discovery.return_value = devices
+                self.assertIsNone(motionplus_library(self.root))
+        slots = tuple(replace(self.bar, path=self.root / f'hidraw{i}', device_number=os.makedev(243, i))
+                      for i in range(1, 5))
+        for devices in ((replace(self.bar, name='Mayflash Wiimote PC Adapter'),), slots, (other, *slots)):
+            with self.subTest(devices=devices):
+                self.discovery.return_value = devices
+                self.assertEqual(motionplus_library(self.root), self.library.parent)
+
+    def test_missing_non_file_and_symlinked_libraries_are_ignored(self):
+        target = self.library.with_name('different.so')
+        self.library.rename(target)
+        self.assertIsNone(motionplus_library(self.root))
+        self.library.symlink_to(target)
+        self.assertIsNone(motionplus_library(self.root))
+        self.library.unlink()
+        self.library.mkdir()
+        self.assertIsNone(motionplus_library(self.root))
+
+    def test_symlinked_library_directory_is_ignored(self):
+        directory = self.library.parent
+        target = directory.with_name('different')
+        directory.rename(target)
+        directory.symlink_to(target, target_is_directory=True)
+        self.assertIsNone(motionplus_library(self.root))
+
+
+class DolphinBarStartupTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cc'), 'C compiler needed for DolphinBar tests')
+    def test_native_startup_with_simulated_hid_and_clock(self):
+        source = Path(__file__).resolve().with_name('wii_bar_fixture.c')
+        with TemporaryDirectory() as directory:
+            binary = Path(directory) / 'wii_bar_fixture'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', source, '-o', binary],
+                           check=True, timeout=30)
+            subprocess.run([binary], check=True, cwd=directory, timeout=5)
+
+
 class WiiGeneratorTests(unittest.TestCase):
     def test_existing_ui_option_explains_auto_without_a_parallel_setting(self):
         from embercade.ui_data import _filter_desktop_features
@@ -134,6 +206,7 @@ class WiiGeneratorTests(unittest.TestCase):
             feature = ET.parse(file).getroot()[0]
             self.assertEqual(feature.get('value'), 'emulatedwiimotes')
             self.assertIn('Auto uses a connected real Wii Remote', feature.get('description'))
+            self.assertIn('MotionPlus', feature.get('description'))
 
     def test_pinned_generation_real_fallback_overrides_nunchuk_gamecube_and_isolation(self):
         from configparser import ConfigParser

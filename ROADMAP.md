@@ -71,6 +71,12 @@ independent paddles, without remapping the whole gamepad. Player 1 uses
 are read in place. The [controller guide](docs/GETTING_STARTED.md#10-set-up-your-controller)
 lists the actions supported by each emulator.
 
+## 1.0.15 — Wii Remote Plus
+
+Leave the Nunchuk attached when starting a Wii game with a Wii Remote Plus
+and a DolphinBar in mode 4. The [Wii controller guide](docs/WII_CONTROLLERS.md)
+covers automatic detection, switching games and the desktop test results.
+
 ### Other ideas for later review — stability first
 
 1. **Check free space before a batch.** Include space for downloads,
@@ -255,10 +261,13 @@ packaging reproducibility and independent public-release blockers.
   (see `docs/COMPATIBILITY_1_0.md`);
 - stable installer and upgrade contract;
 - native Wii Remote/Nunchuk/IR support through existing Dolphin/Batocera
-  settings (Garuda and interactive Steam/Gamescope DolphinBar-mode-4 gameplay,
-  wireless reconnect and configured gamepad exit accepted;
-  MotionPlus, direct Bluetooth/passthrough and multiplayer remain unvalidated;
-  see `docs/WII_CONTROLLERS.md`);
+  settings. DolphinBar mode 4 gameplay, wireless reconnect and gamepad exit
+  passed on Garuda and in Steam/Gamescope. The new Wii startup order restored
+  input with built-in MotionPlus and the Nunchuk connected throughout a desktop
+  Skyward Sword launch. The desktop test recovered missing acknowledgements
+  during MotionPlus reinitialization. Switching back to Super Mario Galaxy passed.
+  MotionPlus on Gamescope, direct Bluetooth/passthrough
+  and multiplayer remain open. See [Wii controllers](docs/WII_CONTROLLERS.md).
 - multi-controller foundation using existing EmulationStation player preferences
   and Batocera generators, with real two-player NES/RetroArch and
   GameCube/Dolphin acceptance on Garuda and in the second host's real

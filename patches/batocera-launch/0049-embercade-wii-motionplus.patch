@@ -1,0 +1,68 @@
+diff --git a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
+--- a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
++++ b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/emulator.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+
+ import logging
++from configparser import Error as ConfigError
+ from os import environ
+ from pathlib import Path
+ from typing import Final
+@@ -71,6 +72,40 @@
+     for action, target in _PAD_HOTKEYS.items():
+         if action in profile:
+             hotkeys.set('Hotkeys', target, f'{modifier} & {binding(profile[action])}')
++
++
++def _motionplus_library_path(emulator: Emulator) -> str | None:
++    # The desktop launcher supplies the bundled directory for Wii games.
++    directory = environ.get('EMBERCADE_WII_MOTIONPLUS_LIB')
++    if (
++        not directory
++        or emulator.system != 'wii'
++        or environ.get('EMBERCADE_DESKTOP') != '1'
++        or environ.get('EMBERCADE_DRY_RUN') == '1'
++        or emulator.config.use_guns
++        or emulator.guns
++    ):
++        return None
++
++    root = Path(directory)
++    if not root.is_absolute() or '..' in root.parts or ':' in directory or ';' in directory:
++        return None
++    if not (root / 'libhidapi-hidraw.so.0').is_file():
++        return None
++
++    # Native preferences can change the source after controller generation.
++    mappings = CaseSensitiveConfigParser(delimiters=('=',), interpolation=None)
++    try:
++        with (DOLPHIN_CONFIG / 'WiimoteNew.ini').open(encoding='utf-8-sig') as stream:
++            mappings.read_file(stream)
++    except (ConfigError, OSError, UnicodeError):
++        return None
++    if 'Source' in mappings.defaults() or mappings.get('Wiimote1', 'Source', fallback='') != '2':
++        return None
++
++    # The loader accepts both separators and treats empty entries as the working directory.
++    previous = environ.get('LD_LIBRARY_PATH', '').replace(';', ':').split(':')
++    return ':'.join([str(root), *(p for p in previous if p.startswith('/') and Path(p) != root)])
+
+
+ def _gamecube_lang_from_environment() -> int:
+@@ -464,7 +499,7 @@
+         if state_filename := self.config.get('state_filename'):
+             args.extend(['--save_state', state_filename])
+
+-        return Command(
++        command = Command(
+             args,
+             env={
+                 'XDG_CONFIG_HOME': CONFIGS,
+@@ -472,3 +507,6 @@
+                 'XDG_CACHE_HOME': CACHE,
+             },
+         )
++        if library_path := _motionplus_library_path(self):
++            command.update_env(LD_LIBRARY_PATH=library_path)
++        return command

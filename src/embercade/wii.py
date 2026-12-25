@@ -26,6 +26,12 @@ class WiiHidDevice:
     def usable(self) -> bool:
         return self.accessible and self.driver == "hid-generic"
 
+    @property
+    def dolphinbar(self) -> bool:
+        return self.transport == "USB" and self.name in {
+            "HJZ Mayflash Wiimote PC Adapter", "Mayflash Wiimote PC Adapter",
+        }
+
 
 def discover_wii_hid(
     sysfs: Path = Path("/sys/class/hidraw"), dev: Path = Path("/dev"),
@@ -86,6 +92,17 @@ def _remote_responds(device: WiiHidDevice) -> bool:
 def real_wiimote_connected() -> bool:
     """Re-enumerate at each launch, including Wiimote reconnect after ES start."""
     return any(_remote_responds(device) for device in discover_wii_hid() if device.usable)
+
+
+def motionplus_library(project_root: Path) -> Path | None:
+    """Offer the packaged DolphinBar fix independently of game name or format."""
+    directory = project_root / "integration/dolphinbar/lib"
+    library = directory / "libhidapi-hidraw.so.0"
+    if not directory.is_absolute() or any(c in str(directory) for c in ":;") or ".." in directory.parts:
+        return None
+    if not library.is_file() or library.is_symlink() or directory.is_symlink():
+        return None
+    return directory if any(d.usable and d.dolphinbar for d in discover_wii_hid()) else None
 
 
 def wii_hardware_summary() -> str:
