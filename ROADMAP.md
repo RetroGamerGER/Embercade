@@ -77,6 +77,12 @@ Leave the Nunchuk attached when starting a Wii game with a Wii Remote Plus
 and a DolphinBar in mode 4. The [Wii controller guide](docs/WII_CONTROLLERS.md)
 covers automatic detection, switching games and the desktop test results.
 
+## 1.0.16 — Amiga bezels
+
+The RetroBat `default_unglazed` set once again includes the original Amiga 1200
+and Amiga CD32 bezels. Existing decoration choices still apply, including the
+older `consoles` setting.
+
 ### Other ideas for later review — stability first
 
 1. **Check free space before a batch.** Include space for downloads,

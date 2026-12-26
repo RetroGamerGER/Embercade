@@ -19,5 +19,6 @@ License: https://creativecommons.org/licenses/by-nc-sa/4.0/
 The full CC BY-NC-SA 4.0 text accompanies this notice. Original file-level
 exceptions/credits remain part of the collection, not a blanket new grant.
 
-The public package omits the Amiga 1200 and Amiga CD32 unglazed frames,
-their corresponding layouts and aliases. The standard fallback remains available.
+If your work is missing proper attribution, please open an issue
+at https://github.com/RetroGamerGER/Embercade/issues so it can be reviewed
+and corrected.

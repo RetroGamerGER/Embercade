@@ -32,7 +32,7 @@ Bring your own legally obtained games, BIOS files and firmware. Emulators are se
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.15-x86_64.AppImage`. Use the version shown on your release page.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.16-x86_64.AppImage`. Use the version shown on your release page.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -565,23 +565,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.15. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.16. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.15-x86_64.AppImage
-./Embercade-1.0.15-x86_64.AppImage
+chmod +x Embercade-1.0.16-x86_64.AppImage
+./Embercade-1.0.16-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.15-x86_64.AppImage wizard
+./Embercade-1.0.16-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.15-x86_64.AppImage doctor
+./Embercade-1.0.16-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

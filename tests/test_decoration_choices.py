@@ -112,6 +112,17 @@ int main(int,char** argv) {
         self.assertNotIn("animated", global_sets)
         self.assertNotIn("consoles", global_sets)
 
+    def test_prepared_amiga_menus_offer_their_own_unglazed_frames(self):
+        root = PROJECT / ".work/decorations"
+        if not (root / "embercade-collection.json").is_file():
+            self.skipTest("Prepared official collection required")
+        for system in ("amiga1200", "amigacd32"):
+            with self.subTest(system=system):
+                self.assertEqual(self.choices(root, system), ["default_unglazed"])
+                frame = root / "default_unglazed" / "systems" / f"{system}.png"
+                self.assertEqual(frame.resolve(), frame)
+                self.assertTrue((root / "consoles" / "systems" / frame.name).samefile(frame))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,14 @@
 # Embercade Project State
 
+## Amiga 1200 and CD32 decorations in 1.0.16
+
+The prepared RetroBat collection again includes both original system frames
+and their layouts in `default_unglazed`. Versions 1.0.2 through 1.0.15 excluded
+these two frames from public packages. Existing selections, including the
+`consoles` alias, keep their meaning. The upstream graphics and credits are
+unchanged. The [packaged notice](../resources/decorations/NOTICE.txt) and
+[README](../README.md) direct missing attribution reports to the project.
+
 ## Wii Remote Plus in 1.0.15
 
 Wii games launched with a real remote through a supported Mayflash DolphinBar
