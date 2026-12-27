@@ -1,5 +1,6 @@
 """Isolated Libretro Nightly lifecycle. No host profiles, network or actual games."""
 from dataclasses import replace
+import errno
 import fcntl
 import hashlib
 import io
@@ -364,10 +365,117 @@ class CoreUpdates(unittest.TestCase):
         self.assertEqual(events[-1], (67, 100))
         current = updates.scan(self.paths)
         self.assertTrue(all(row.backup and row.crc == crc(NEW) and row.installed_at for row in current))
+        self.assertFalse(any(row.pending for row in current))
+        self.assertFalse(any(self.cores.rglob("pending")))
         self.transfer.reset_mock()
         updates.restore(self.paths, current[0])
         self.assertEqual([row.crc for row in updates.scan(self.paths)], [crc(OLD)] + [crc(NEW)] * 66)
         self.transfer.assert_not_called()
+
+    def test_estimate_counts_temporary_zip_or_rollback_and_completed_updates(self):
+        row = self.scan(True)
+        self.assertEqual((row.size, row.previous_size), (len(OLD), 0))
+        size = 10 * 1024**2
+        fresh = replace(row, size=size)
+        previous = replace(fresh, previous_size=size)
+        new = 11 * 1024**2
+        peak = source.SPACE_RESERVE + new * 2 + 4096
+        self.assertEqual(updates.estimated_space((fresh,)), peak)
+        self.assertEqual(updates.estimated_space((fresh, previous)), peak + new)
+        self.assertEqual(updates.estimated_space((previous, fresh)), peak + new - size)
+        huge = replace(fresh, size=source.MAX_SIZE)
+        self.assertEqual(updates.estimated_space((huge,)), source.SPACE_RESERVE + source.MAX_SIZE * 2)
+        updates.update(self.paths, row)
+        after = self.scan()
+        self.assertEqual((after.size, after.previous_size), (len(NEW), len(OLD)))
+
+    def test_insufficient_space_before_batch_or_after_save_backup(self):
+        rows = self._batch()
+        need = updates.estimated_space(rows)
+        with patch.object(source, "available", return_value=need - 1), patch("embercade.backups.before_core_update") as save:
+            self.assertEqual(updates.update_all(self.paths, rows), updates.BatchResult(stopped="space"))
+            save.assert_not_called()
+        self.transfer.assert_not_called()
+        with patch.object(source, "available", side_effect=[need, need - 1]):
+            self.assertEqual(updates.update_all(self.paths, rows), updates.BatchResult(stopped="space"))
+        self.assertEqual(self.transfer.call_count, 1)  # index only
+        self.assertTrue(all(r.pending and not r.backup and r.crc == crc(OLD) for r in updates.scan(self.paths)))
+
+    def test_low_space_between_cores_keeps_completed_updates_and_pending(self):
+        rows = self._batch()
+        with patch.object(source, "available", return_value=10**9) as free:
+            def progress(index, count, row, percent):
+                if percent == 100:
+                    free.return_value = 0
+            result = updates.update_all(self.paths, rows, progress=progress)
+        self.assertEqual(result, updates.BatchResult((rows[0].id,), (), "space"))
+        offline = updates.scan(self.paths)
+        self.assertEqual([(r.pending, r.backup) for r in offline], [(False, True), (True, False), (True, False)])
+        self.assertEqual(self.transfer.call_count, 2)
+        retry = [r for r in updates.scan(self.paths, online=True, reconcile=True) if r.pending]
+        self.assertEqual(updates.update_all(self.paths, retry).updated, tuple(r.id for r in rows[1:]))
+        self.assertFalse(any(r.pending for r in updates.scan(self.paths)))
+
+    def test_low_space_during_extraction_or_rollback_keeps_previous_versions(self):
+        updates.update(self.paths, self.scan(True))
+        self.body = elf() + b"-next"
+        row = self.scan(True)
+        for budgets in ([0], [10**9, 0]):
+            with patch.object(source, "available", side_effect=budgets):
+                with self.assertRaisesRegex(updates.CoreUpdateError, "space"):
+                    updates.update(self.paths, row)
+            self.assertEqual(self.active.read_bytes(), NEW)
+            self.assertFalse((self.storage / "candidate.bin").exists())
+            self.assertEqual(self.scan(True), row)
+        updates.restore(self.paths, row)
+        self.assertEqual(self.active.read_bytes(), OLD)
+
+    def test_real_disk_full_error_stops_batch_without_damaging_old_files(self):
+        rows = self._batch()
+        with patch.object(source, "download", side_effect=OSError(errno.ENOSPC, "full")) as download:
+            self.assertEqual(updates.update_all(self.paths, rows), updates.BatchResult(stopped="space"))
+            download.assert_called_once()
+        self.assertTrue(all(r.pending and r.crc == crc(OLD) for r in updates.scan(self.paths)))
+
+    def test_offline_restart_after_interrupted_batch_and_explicit_recheck(self):
+        rows = self._batch(4)
+        self.failed.add(rows[0].id)
+        def interrupt(index, total, row, percent):
+            if index == 3 and percent == 5:
+                raise SystemExit
+        with self.assertRaises(SystemExit):
+            updates.update_all(self.paths, rows, progress=interrupt)
+        self.transfer.reset_mock()
+        offline = updates.scan(self.paths)
+        self.transfer.assert_not_called()
+        self.assertEqual([r.pending for r in offline], [True, False, True, True])
+        updates.set_pinned(self.paths, offline[0], True)
+        updates.restore(self.paths, offline[1])
+        (self.cores / (offline[2].id + updates.CORE_SUFFIX)).write_bytes(NEW)
+        self.offers[rows[3].id] = crc(OLD)
+        # A check in the general overview must not write to the core directory.
+        self.assertFalse(any(r.pending for r in updates.scan(self.paths, online=True)))
+        self.assertTrue(updates.scan(self.paths)[3].pending)
+        verified = updates.scan(self.paths, online=True, reconcile=True)
+        self.assertTrue(verified[0].pinned)
+        self.assertTrue(verified[1].skipped)
+        self.assertEqual(updates.batch_candidates(verified), ())
+        updates.set_pinned(self.paths, verified[0], False)
+        self.assertFalse(any(r.pending for r in updates.scan(self.paths)))
+        self.assertEqual(self.transfer.call_count, 2)
+
+    def test_pending_marker_cannot_redirect_updates_or_block_rollback(self):
+        row = self.scan(True)
+        self.storage.mkdir(parents=True)
+        outside = self.home / "other"
+        outside.write_bytes(row.sha256.encode())
+        marker = self.storage / "pending"
+        marker.symlink_to(outside)
+        self.assertFalse(self.scan().pending)
+        self.assertEqual(updates.update_all(self.paths, [row]).updated, (KEY,))
+        updates.restore(self.paths, self.scan())
+        self.assertEqual(outside.read_bytes(), row.sha256.encode())
+        self.assertTrue(marker.is_symlink())
 
     def test_batch_bad_download_and_changed_offer_do_not_block_later_updates(self):
         rows = self._batch()
@@ -387,6 +495,7 @@ class CoreUpdates(unittest.TestCase):
             result = updates.update_all(self.paths, rows)
         self.assertEqual((download.call_count, len(result.failures), result.stopped), (3, 3, "network"))
         self.assertTrue(all(not row.backup for row in updates.scan(self.paths)))
+        self.assertTrue(all(row.pending for row in updates.scan(self.paths)))
 
     def test_old_confirmation_cannot_reapply_a_recently_restored_build(self):
         first = self.scan(True)
@@ -488,6 +597,20 @@ class CoreRelease(unittest.TestCase):
         self.response.getheader.return_value = "99"
         with self.assertRaisesRegex(updates.CoreUpdateError, "invalid"):
             source._transfer(".index-extended", io.BytesIO(), 8, None)
+
+    def test_zip_content_length_checked_before_read_and_while_streaming(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "download"
+        with path.open("w+b") as output, patch.object(source, "available", return_value=source.SPACE_RESERVE):
+            self.response.getheader.return_value = "1000"
+            with self.assertRaisesRegex(source.CoreUpdateError, "space"):
+                source._transfer(NAME + ".zip", output, source.MAX_ZIP, None)
+            self.response.read1.assert_not_called()
+        with path.open("w+b") as output, patch.object(source, "available", side_effect=[10**9, 0]):
+            self.response.getheader.return_value = None
+            self.response.read1.side_effect = [b"a" * source._CHUNK, b"more"]
+            with self.assertRaisesRegex(source.CoreUpdateError, "space"):
+                source._transfer(NAME + ".zip", output, source.MAX_ZIP, None)
+            self.assertEqual(output.tell(), source._CHUNK)
 
     def test_single_expected_regular_member_crc_and_sha256(self):
         build = source.Build(DATE, crc(NEW))

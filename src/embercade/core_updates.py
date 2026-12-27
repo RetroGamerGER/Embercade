@@ -7,7 +7,8 @@ identifies the correct slot even if power is lost during the rename.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import errno
 import fcntl
 import hashlib
 import os
@@ -41,6 +42,9 @@ class CoreRow:
     installed_at: int = 0
     pinned: bool = False
     skipped: bool = False
+    size: int = 0
+    previous_size: int = 0
+    pending: bool = False
 
     @property
     def changed(self) -> bool:
@@ -64,6 +68,27 @@ def batch_candidates(rows) -> tuple[CoreRow, ...]:
     return tuple(selected.values())
 
 
+def estimated_space(rows):
+    """Peak additional bytes for sequential switches, not all ZIPs at once.
+
+    The index provides no sizes. Allow 10% growth over each installed file.
+    Only one ZIP and unpacked copy coexist. Before creating the new rollback
+    copy we close the ZIP, but retain the old rollback until activation.
+    """
+    retained = peak = 0
+    for row in rows:
+        candidate = min(core_release.MAX_SIZE, (row.size * 11 + 9) // 10)
+        archive = min(core_release.MAX_ZIP, candidate + 4096)
+        peak = max(peak, retained + candidate + max(archive, row.size))
+        retained += max(0, candidate - row.previous_size)
+    return peak + core_release.SPACE_RESERVE
+
+
+def available_space(paths):
+    with files._directory(paths.data / "cores") as active:
+        return core_release.available(active)
+
+
 @contextmanager
 def _operation(paths, cancel, progress):
     check(cancel)
@@ -79,6 +104,8 @@ def _operation(paths, cancel, progress):
     except (files.InstallError, ValueError, RecursionError, ET.ParseError) as error:
         raise CoreUpdateError("invalid") from error
     except OSError as error:
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise CoreUpdateError("space") from error
         raise CoreUpdateError("storage") from error
     if progress:
         progress(100)
@@ -91,6 +118,15 @@ def _catalog():
     if not path.is_file() and not os.environ.get("EMBERCADE_PREFIX"):
         path = root / ".work/stage/share/embercade" / relative
     return ET.parse(path).findall("./system")
+
+
+def is_managed(paths, source, path):
+    """Keep diagnostics and updater ownership checks aligned even for links."""
+    try:
+        return (source == "embercade-managed" and path.parent == paths.data / "cores"
+                and path.parent.resolve() == path.parent and files._owned(path.lstat()))
+    except (OSError, RuntimeError):
+        return False
 
 
 def _inventory(paths, cancel, config_path):
@@ -112,8 +148,7 @@ def _inventory(paths, cancel, config_path):
                 continue
             try:
                 match = resolver.resolve(logical)
-                if (match.source != "embercade-managed" or match.path.parent != directory
-                        or not match.probably_loadable or not files._owned(match.path.lstat())):
+                if not match.probably_loadable or not is_managed(paths, match.source, match.path):
                     continue
             except (CoreResolutionError, OSError):
                 continue
@@ -208,12 +243,56 @@ def installed_info(paths, key: str) -> tuple[str, int]:
         return "", 0
 
 
-def _pinned(store, digest):
+def _marked(store, name, digest):
     try:
-        with files._open(store, "hold") as marker:
+        with files._open(store, name) as marker:
             return marker.read(65) == digest.encode("ascii")
     except FileNotFoundError:
         return False
+    except (OSError, files.InstallError):
+        if name == "pending":
+            # Damaged optional reminders must not block scans or rollback.
+            return None
+        raise
+
+
+def _mark(store, name, digest):
+    temporary = name + ".new"
+    _discard(store, temporary)
+    try:
+        with files._new(store, temporary) as marker:
+            marker.write(digest.encode("ascii"))
+            marker.flush()
+            os.fsync(marker.fileno())
+        os.replace(temporary, name, src_dir_fd=store, dst_dir_fd=store)
+    finally:
+        _discard(store, temporary)
+    os.fsync(store)
+
+
+def _forget(store):
+    # A stale reminder must never turn a committed update into a failure.
+    try:
+        _discard(store, "pending")
+        os.fsync(store)
+    except (OSError, CoreUpdateError):
+        pass
+
+
+def _remember(paths, rows, cancel, config_path):
+    """Remember only local identities, never a URL or permission to install."""
+    inventory = _inventory(paths, cancel, config_path)
+    with files._directory(paths.data / "cores") as active:
+        fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for row in rows:
+            if row.id not in inventory or not re.fullmatch(r"[a-f0-9]{64}", row.sha256):
+                continue
+            with files._directory(_storage(paths, row.id), create=True) as store:
+                _, receipt = _slot(store, row.id, row.sha256)
+                if (_marked(store, "hold", row.sha256) or receipt.get("skip_crc") == row.remote_crc
+                        or _marked(store, "pending", row.sha256) is not False):
+                    continue
+                _mark(store, "pending", row.sha256)
 
 
 def _local(paths, active, key, systems, build, cancel):
@@ -223,18 +302,25 @@ def _local(paths, active, key, systems, build, cancel):
         digest, crc = _copy(stream, cancel)
         if stamp != files._stamp_at(active, name):
             raise CoreUpdateError("changed")
+    previous_size = 0
     try:
         with files._directory(_storage(paths, key)) as store:
             slot, receipt = _slot(store, key, digest)
-            pinned = _pinned(store, digest)
+            if slot:
+                with files._open(store, slot + ".bin") as previous:
+                    info = os.fstat(previous.fileno())
+                    previous_size = min(info.st_size, info.st_blocks * 512)
+            pinned = _marked(store, "hold", digest)
+            pending = not pinned and bool(_marked(store, "pending", digest))
     except FileNotFoundError:
-        slot, receipt, pinned = "", {}, False
+        slot, receipt, pinned, pending = "", {}, False, False
     return CoreRow(key, systems, crc, build.date, build.crc, bool(slot), receipt.get("date", ""),
                    digest, receipt.get("before", "") if slot else "", _timestamp(receipt), pinned,
-                   bool(build.crc and receipt.get("skip_crc") == build.crc))
+                   bool(build.crc and receipt.get("skip_crc") == build.crc),
+                   size=stamp[2], previous_size=previous_size, pending=pending)
 
 
-def scan(paths: EmbercadePaths, *, online=False, cancel=None, progress=None,
+def scan(paths: EmbercadePaths, *, online=False, reconcile=False, cancel=None, progress=None,
          config_path: Path | None = None) -> list[CoreRow]:
     """Inventory is offline unless the user specifically requests a comparison."""
     rows = []
@@ -245,7 +331,22 @@ def scan(paths: EmbercadePaths, *, online=False, cancel=None, progress=None,
         builds = core_release.index(cancel) if online else {}
         with files._directory(paths.data / "cores") as active:
             for key, systems in inventory.items():
-                rows.append(_local(paths, active, key, systems, builds.get(key, Build("", "")), cancel))
+                row = _local(paths, active, key, systems, builds.get(key, Build("", "")), cancel)
+                if online and row.pending and not batch_candidates((row,)):
+                    row = replace(row, pending=False)
+                    if reconcile:
+                        # Only an explicit check in the core manager may retire
+                        # resolved reminders. The overview remains read-only.
+                        try:
+                            fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            with files._directory(_storage(paths, key)) as store:
+                                if _marked(store, "pending", row.sha256):
+                                    _forget(store)
+                        except (OSError, files.InstallError):
+                            pass
+                        finally:
+                            fcntl.flock(active, fcntl.LOCK_UN)
+                rows.append(row)
                 if progress:
                     progress(len(rows) * 99 // len(inventory))
     return rows
@@ -315,7 +416,7 @@ def _switch(active, store, row, restoring, cancel, progress, builds):
     slot, receipt = _slot(store, row.id, row.sha256)
     if not restoring:
         skipped = receipt.get("skip_crc") == row.remote_crc
-        if _pinned(store, row.sha256) or (skipped and (builds is not None or not row.skipped)):
+        if _marked(store, "hold", row.sha256) or (skipped and (builds is not None or not row.skipped)):
             raise CoreUpdateError("changed")
     pending = "b" if slot == "a" else "a"
     staged = "candidate.bin"
@@ -338,6 +439,7 @@ def _switch(active, store, row, restoring, cancel, progress, builds):
             record = {"name": name, "before": row.sha256, "after": digest,
                       "date": date, "previous_date": receipt.get("date", ""),
                       "installed_at": int(time.time()), "skip_crc": row.crc if restoring else ""}
+            core_release.require_space(candidate, os.fstat(current.fileno()).st_size)
             with _prepare_backup(store, pending, current, record, cancel):
                 if progress:
                     progress(98)
@@ -353,7 +455,7 @@ def _switch(active, store, row, restoring, cancel, progress, builds):
             _discard(store, staged)
 
 
-def _change(paths, row, restoring, cancel, progress, config_path, *, builds=None, pin=None):
+def _change(paths, row, restoring, cancel, progress, config_path, *, builds=None, pin=None, remaining=()):
     with _operation(paths, cancel, progress):
         if not isinstance(row, CoreRow) or not row.sha256 or (pin is None and not restoring and not row.changed):
             raise CoreUpdateError("changed")
@@ -365,26 +467,23 @@ def _change(paths, row, restoring, cancel, progress, config_path, *, builds=None
                   files._directory(_storage(paths, row.id), create=True) as store):
                 # Distinct state profiles may share the same managed files.
                 fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # Account for the optional save backup and changes between cores.
+                if remaining and core_release.available(active) < estimated_space(remaining):
+                    raise CoreUpdateError("space")
                 if pin is not None:
                     with files._open(active, row.id + CORE_SUFFIX) as current:
                         if _copy(current, cancel)[0] != row.sha256:
                             raise CoreUpdateError("changed")
                     check(cancel)
                     if pin:
-                        _discard(store, "hold.new")
-                        try:
-                            with files._new(store, "hold.new") as marker:
-                                marker.write(row.sha256.encode("ascii"))
-                                marker.flush()
-                                os.fsync(marker.fileno())
-                            os.replace("hold.new", "hold", src_dir_fd=store, dst_dir_fd=store)
-                        finally:
-                            _discard(store, "hold.new")
+                        _mark(store, "hold", row.sha256)
+                        _forget(store)
                     else:
                         _discard(store, "hold")
-                    os.fsync(store)
+                        os.fsync(store)
                     return
                 _switch(active, store, row, restoring, cancel, progress, builds)
+                _forget(store)
 
 
 def set_pinned(paths, row, pinned: bool, *, cancel=None, config_path=None):
@@ -410,6 +509,10 @@ def update_all(paths, rows, *, cancel=None, progress=None, config_path=None) -> 
         return BatchResult()
     try:
         with _operation(paths, cancel, None):
+            _remember(paths, candidates, cancel, config_path)
+            check(cancel)
+            if available_space(paths) < estimated_space(candidates):
+                raise CoreUpdateError("space")
             builds = core_release.index(cancel)
             _protect_saves(paths, cancel)
     except CoreUpdateError as exc:
@@ -423,9 +526,9 @@ def update_all(paths, rows, *, cancel=None, progress=None, config_path=None) -> 
             if progress:
                 progress(index, len(candidates), row, percent)
         try:
-            _change(paths, row, False, cancel, report, config_path, builds=builds)
+            _change(paths, row, False, cancel, report, config_path, builds=builds, remaining=candidates[index - 1:])
         except CoreUpdateError as exc:
-            if exc.code in ("cancelled", "storage", "busy"):
+            if exc.code in ("cancelled", "storage", "space", "busy"):
                 stopped = exc.code
                 break
             failures.append((row.id, exc.code))

@@ -34,7 +34,8 @@ _ERRORS = {
                 "Ein Kern hat sich seit der Prüfung geändert. Prüfe vor dem Installieren erneut."),
     "storage": ("Check free space and write access to the core folder.",
                 "Prüfe den freien Speicherplatz und die Schreibrechte für den Kernordner."),
-    "space": ("Not enough free space for the copies.", "Zu wenig freier Speicherplatz für die Kopien."),
+    "space": ("Not enough disk space. Free some space and try again.",
+              "Zu wenig Speicherplatz. Gib Speicherplatz frei und versuche es erneut."),
     "busy": ("The cores are in use. Try again when the other operation has finished.",
              "Die Kerne werden gerade verwendet. Versuche es nach Abschluss des Vorgangs erneut."),
     "incompatible": ("This core is incompatible with your system.",
@@ -77,7 +78,7 @@ class CoreUpdatesWindow:
         self.GLib, self.Gtk = GLib, Gtk
         self.rows = []
         self.offers = ()
-        self.pending = set()
+        self.pending = {}
         self.checked = False
         self.cancel = None
         self.closing = False
@@ -180,6 +181,10 @@ class CoreUpdatesWindow:
             if changed:
                 self._button(t("Different builds", "Abweichende Versionen") + f"  ·  {changed}",
                              lambda: self._list("changes"))
+            pending = [row for row in self.rows if row.pending]
+            if pending:
+                self._button(t("Recheck pending updates", "Offene Updates erneut prüfen") + f"  ·  {len(pending)}",
+                             lambda: self._retry(pending))
         if self.offers:
             if not self.rows:
                 self._label(t("Games can already use external cores. Embercade can update local copies.",
@@ -226,6 +231,8 @@ class CoreUpdatesWindow:
             titles[mode] = t("Pending updates", "Offene Updates")
             rows = [row for row in rows if row.id in self.pending]
         home_index = {"changes": 1, "backups": -3, "all": -2}[mode]
+        if mode == "changes" and self.pending and any(row.pending for row in self.rows):
+            home_index = 2
         self._page(f"{titles[mode]}  ·  {len(rows)}", lambda: self._home(focus=home_index))
         if mode == "changes":
             self._label(t("Nightlies are test builds. A different build is not necessarily newer.",
@@ -254,8 +261,32 @@ class CoreUpdatesWindow:
     def _confirm_all(self, rows):
         t = self._t
         self._page(t("Update all", "Alle aktualisieren"), lambda: self._list("changes"))
-        self._label(t(f"Download and install {len(rows)} cores? Each keeps one previous version.",
-                      f"{len(rows)} Kerne herunterladen und installieren? Pro Kern bleibt eine Vorgängerversion erhalten."))
+        needed = core_updates.estimated_space(rows)
+        try:
+            free = core_updates.available_space(self.paths)
+        except OSError:
+            self._label(t(*_ERRORS["storage"]), True)
+            self._button(t("Back", "Zurück"), self.back)
+            self._show()
+            return
+        def amount(size):
+            if size < 1024**3:
+                return f"{size / 1024**2:.0f} MiB"
+            gib = f"{size / 1024**3:.1f} GiB"
+            return t(gib, gib.replace(".", ","))
+
+        if needed <= free:
+            self._label(t(f"Download and install {len(rows)} cores? Each keeps one previous version.",
+                          f"{len(rows)} Kerne herunterladen und installieren? Pro Kern bleibt eine Vorgängerversion erhalten."))
+        self._label(t(f"About {amount(needed)} needed for downloads, unpacking and core backups. "
+                      f"{amount(free)} available.",
+                      f"Etwa {amount(needed)} für Downloads, Entpacken und Core-Sicherungen benötigt. "
+                      f"{amount(free)} frei."))
+        if needed > free:
+            self._label(t(*_ERRORS["space"]), True)
+            self._button(t("Back", "Zurück"), self.back)
+            self._show()
+            return
         self._label(t("Nightlies are test builds. Imported cores with unknown dates may be newer.",
                       "Nightlys sind Testversionen. Importierte Kerne ohne bekanntes Datum können neuer sein."), True)
         self._label(t("Press B to stop. Finished updates stay installed.",
@@ -263,6 +294,10 @@ class CoreUpdatesWindow:
         self._button(t("Cancel", "Abbrechen"), self.back)
         self._button(t("Download and install", "Herunterladen und installieren"), lambda: self._start("batch", rows))
         self._show()
+
+    def _retry(self, rows):
+        self.pending = {row.id: row.sha256 for row in rows}
+        self._start("check")
 
     def _result(self, rows, result):
         t = self._t
@@ -283,8 +318,8 @@ class CoreUpdatesWindow:
                 self._label(t(f"Plus {failed - 3} more.", f"Und {failed - 3} weitere."))
         self._button(t("Back", "Zurück"), self.back)
         if failed or left:
-            self.pending = set(names).difference(result.updated)
-            self._button(t("Recheck pending updates", "Offene Updates erneut prüfen"), lambda: self._start("check"))
+            remaining = [row for row in rows if row.id not in result.updated]
+            self._button(t("Recheck pending updates", "Offene Updates erneut prüfen"), lambda: self._retry(remaining))
         self._show()
 
     def _details(self, row, mode, index):
@@ -380,7 +415,7 @@ class CoreUpdatesWindow:
                     rows = None
                 elif action in ("local", "check"):
                     offers = core_adoption.preview(config, cancel=self.cancel.is_set, expected_paths=self.paths)
-                    rows = core_updates.scan(self.paths, online=action == "check", **options)
+                    rows = core_updates.scan(self.paths, online=action == "check", reconcile=action == "check", **options)
                 else:
                     method = core_updates.update if action == "update" else core_updates.restore
                     method(self.paths, row, **options)
@@ -419,7 +454,8 @@ class CoreUpdatesWindow:
                 self.checked = False
                 self._start("local", message=self._t(*_ERRORS.get(error, _ERRORS["failed"])))
             else:
-                self.rows = [replace(r, pinned=not r.pinned) if r.id == selected.id else r for r in self.rows]
+                self.rows = [replace(r, pinned=not r.pinned, pending=False) if r.id == selected.id else r
+                             for r in self.rows]
                 self._list(message, selected=selected.id)
             return
         if error:
@@ -450,9 +486,13 @@ class CoreUpdatesWindow:
                     if row.id == selected.id:
                         self._details(row, "all", i)
                         return
-            if self.checked and self.pending and not any(row.changed and row.id in self.pending for row in self.rows):
-                self._home(self._t("No updates pending for these cores.", "Für diese Kerne sind keine Updates mehr offen."))
-            elif self.checked and any(row.changed for row in self.rows):
+            if self.checked and self.pending:
+                self.pending = {r.id: r.sha256 for r in core_updates.batch_candidates(self.rows)
+                                if self.pending.get(r.id) == r.sha256}
+                if not self.pending:
+                    self._home(self._t("No updates pending for these cores.", "Für diese Kerne sind keine Updates mehr offen."))
+                    return
+            if self.checked and any(row.changed for row in self.rows):
                 self._list("changes")
             else:
                 if self.checked:

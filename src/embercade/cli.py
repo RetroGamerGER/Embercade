@@ -492,6 +492,14 @@ def _launch_error_reason(error: Exception) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
+    # Older frontends can pass Netplay options from the core catalog. Argparse
+    # otherwise echoes unrecognized values into the launch stderr log.
+    arguments = sys.argv[1:] if argv is None else argv
+    if "launch" in arguments and any(
+        arg.partition("=")[0].lstrip("-").casefold() in {"netplaypass", "netplaysession"}
+        for arg in arguments if arg.startswith("-")
+    ):
+        parser.error("Netplay is unavailable in Embercade")
     args = parser.parse_args(argv)
     if args.command == "updates":
         from embercade.update_client import request

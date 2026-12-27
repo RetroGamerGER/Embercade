@@ -15,6 +15,17 @@ from tests.test_imports import elf, XENIA_METADATA
 
 
 class ProviderConfigurationCliTests(unittest.TestCase):
+    def test_legacy_netplay_arguments_are_rejected_without_echoing_credentials(self):
+        token = "synthetic lobby token"
+        for option in ("-netplaypass", "-netplaysession", "--netplaypass", "--netplaysession"):
+            for arguments in ([option, token], [f"{option}={token}"]):
+                error = StringIO()
+                with self.subTest(option=option), redirect_stderr(error), self.assertRaises(SystemExit) as exc:
+                    main(["launch", "--system", "snes", "--rom", "fixture.sfc", *arguments])
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn("Netplay is unavailable", error.getvalue())
+                self.assertNotIn(token, error.getvalue())
+
     def test_frontend_child_uses_selected_config_with_explicit_override(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

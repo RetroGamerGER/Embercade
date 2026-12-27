@@ -10,9 +10,9 @@ from embercade import core_updates as cores, core_updates_ui as ui
 from embercade.paths import EmbercadePaths
 
 
-MAME = cores.CoreRow("mame2003_plus", ("MAME", "Neo-Geo"), "aa000000")
+MAME = cores.CoreRow("mame2003_plus", ("MAME", "Neo-Geo"), "aa000000", size=1024**2)
 FBNEO = cores.CoreRow("fbneo", ("MAME",), "bb000000", backup=True)
-SNES = cores.CoreRow("snes9x", ("Super Nintendo",), "cc000000")
+SNES = cores.CoreRow("snes9x", ("Super Nintendo",), "cc000000", size=1024**2)
 CHANGED = replace(MAME, remote_crc="dd000000", date="2026-03-05")
 
 
@@ -20,6 +20,7 @@ class CoreWindowTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory()))
         self.paths = EmbercadePaths.from_environment({"HOME": str(self.home)})
+        (self.paths.data / "cores").mkdir(parents=True)
         self.config = self.home / "other.toml"
         self.scan = self.enterContext(patch.object(cores, "scan", return_value=[SNES, FBNEO, MAME]))
         self.update = self.enterContext(patch.object(cores, "update"))
@@ -139,6 +140,53 @@ class CoreWindowTests(unittest.TestCase):
             self.assertTrue(self.focus.label.startswith("Snes9x"))
             self.assertTrue(self.labels()[0].startswith("Update all"))
         self.update.assert_not_called()
+
+    def test_relaunch_offers_local_reminders_only_and_rechecks_before_confirmation(self):
+        self.scan.return_value = [replace(MAME, pending=True), replace(SNES, pending=True), FBNEO]
+        self.open()
+        self.assertFalse(self.scan.call_args.kwargs["online"])
+        self.assertEqual(self.labels()[1], "Offene Updates erneut prüfen  ·  2")
+        other = replace(SNES, remote_crc="ab123456", date=CHANGED.date)
+        self.scan.return_value = [CHANGED, other, replace(FBNEO, remote_crc="ab123456")]
+        with patch.object(cores, "update_all") as batch:
+            self.w.buttons[1].clicked()
+            self.finish()
+            self.assertTrue(self.scan.call_args.kwargs["online"])
+            self.assertTrue(self.scan.call_args.kwargs["reconcile"])
+            self.assertEqual(self.focus.label, "Alle aktualisieren  ·  2")
+            self.assertNotIn("FinalBurn", " ".join(self.labels()))
+            self.focus.clicked()
+            self.assertEqual(self.focus.label, "Abbrechen")
+            self.focus.clicked()
+            batch.assert_not_called()
+
+    def test_retry_ignores_holds_rollback_downgrades_and_changed_local_files(self):
+        self.open("en")
+        for variant in (replace(CHANGED, pinned=True), replace(CHANGED, skipped=True),
+                        replace(CHANGED, installed_date="2027-01-01"), replace(CHANGED, sha256="f" * 64)):
+            self.w._result([CHANGED], cores.BatchResult(stopped="cancelled"))
+            self.scan.return_value = [variant, replace(SNES, remote_crc="01234567")]
+            self.w.buttons[1].clicked()
+            self.finish()
+            self.assertEqual(self.focus.label, "Check for updates")
+            self.assertFalse(self.w.pending)
+            self.update.assert_not_called()
+
+    def test_free_space_summary_and_no_confirmation_on_low_space(self):
+        self.open("en")
+        rows = (CHANGED, replace(SNES, remote_crc="01234567"))
+        with patch.object(cores, "available_space", return_value=1024**2) as free:
+            self.w._confirm_all(rows)
+            self.assertEqual(self.labels(), ["Back"])
+            texts = [c.kwargs.get("label", "") for c in self.gtk.Label.call_args_list]
+            self.assertTrue(any("MiB needed" in t and "1 MiB available" in t for t in texts))
+            free.return_value = cores.estimated_space(rows)
+            self.w._confirm_all(rows)
+            self.assertEqual(self.labels(), ["Cancel", "Download and install"])
+            self.assertEqual(self.focus.label, "Cancel")
+            free.side_effect = OSError()
+            self.w._confirm_all(rows)
+            self.assertEqual(self.labels(), ["Back"])
 
     def test_backup_restore_offline_and_cancel_is_default(self):
         self.open()

@@ -1207,6 +1207,17 @@ GERMAN.update({
     "The backup folder is unavailable. Reconnect the drive or change the folder in Backup options.":
         "Sicherungsordner nicht erreichbar. Verbinde das Laufwerk erneut oder ändere den Ordner unter Sicherungsoptionen.",
     "Choose a backup to restore.": "Welche Sicherung möchtest du wiederherstellen?",
+    "All backups": "Alle Sicherungen",
+    "←  Filter  ·  {reason}  →": "←  Filter  ·  {reason}  →",
+    "Before selective restore": "Vor der Teilwiederherstellung",
+    "Choose a system, folder or save.": "System, Ordner oder Spielstand auswählen",
+    "Restore entire backup": "Ganze Sicherung wiederherstellen",
+    "Restore folder · {count} files": "Ordner wiederherstellen · {count} Dateien",
+    "{name}  ·  {count} files  ·  {size}  ›": "{name}  ·  {count} Dateien  ·  {size}  ›",
+    "Restore selected saves?": "Ausgewählte Spielstände wiederherstellen?",
+    "Selected files · {count} · {size}": "Ausgewählte Dateien · {count} · {size}",
+    "A memory card file may contain saves for several games.":
+        "Eine Speicherkartendatei kann Spielstände mehrerer Spiele enthalten.",
     "No backups in this folder yet.": "In diesem Ordner gibt es noch keine Sicherungen.",
     "Latest backup · {info}": "Letzte Sicherung · {info}",
     "Create backup": "Sicherung erstellen",

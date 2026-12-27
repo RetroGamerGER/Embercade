@@ -1,5 +1,26 @@
 # Embercade Project State
 
+## Library and maintenance in 1.0.18
+
+- [Versions and discs](GETTING_STARTED.md#versions-and-discs) groups
+  numbered and lettered discs and same-title releases, including special editions, demos,
+  prototypes and hacks. Both options default to on in system lists and can
+  be disabled independently. Auto favors regular releases, then Germany,
+  Europe and the USA in that order.
+  The disc chooser shows per-disc titles and original filenames. A labeled
+  opening disc numbered zero remains selectable after the game discs.
+  The existing game menu starts individual files or saves a preferred
+  version locally. The frontend creates no new ROM or playlist files.
+- The game check identifies the active core source. Batch updates estimate
+  storage, verify available space and remember unfinished cores for a
+  confirmed recheck after restart.
+- Restore Backup filters by reason. Saved games can be restored by system,
+  folder or file with a separate safety copy for selective restores.
+- Xenia Edge offers 1280×1440 and 1280×2160 in the existing graphics menu.
+  Compatible RetroArch side panels fit around a 4:3 game on 16:10 screens.
+- The launcher omits command lines from its log. Unsupported netplay
+  launches stop before credentials can reach the game command.
+
 ## Stability and controller comfort in 1.0.17
 
 - Dolphin can distinguish profiles for identical evdev gamepads. Xenia Edge

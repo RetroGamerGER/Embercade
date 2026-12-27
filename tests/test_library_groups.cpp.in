@@ -1,0 +1,340 @@
+#include "EmbercadeLibrary.h"
+#include <cassert>
+
+class FileData {};
+using namespace EmbercadeLibrary;
+static FileData files[128];
+static std::map<std::string, std::string> saved, catalog;
+
+static Projection view(std::vector<std::string> names, bool discs = true, bool versions = false,
+                       std::string region = "", std::string system = "psx")
+{
+	Builder builder(discs, versions, region);
+	for (size_t i = 0; i < names.size(); ++i)
+		builder.add(&files[i], system, names[i], [](const std::string& id) {
+			return catalog.count(id) ? catalog.at(id) : id;
+		});
+	return builder.finish([](const std::string& key) { return saved.count(key) ? saved.at(key) : ""; });
+}
+
+int main(int argc, char** argv)
+{
+	assert(argc == 2);
+	const std::string test = argv[1];
+	if (test == "discs")
+	{
+		auto result = view({"Game (Disc 02).CHD", "Game (Disc 01).chd", "Game (Disc 03).chd"});
+		assert(result.groups.size() == 1 && result.aliases.size() == 2);
+		auto& group = result.groups.at(files + 1);
+		assert(group.title == "Game" && group.primary() == files + 1);
+		assert(group.versions.front().discs == std::vector<FileData*>({files+1, files, files+2}));
+		assert(result.representative(files + 2) == files + 1);
+		assert(result.representative(files + 3) == files + 3);
+		for (auto bad : {"Game (Disc 3).chd", "Game (Disc 1).chd", "Game (Disc 2).cue",
+		                 "Game (Disc 2 of 3).chd", "Game (Disc 2 of 0).chd", "Game (Disc 2].chd",
+		                 "Game 2.chd", "Game (Disc 2) (Rev B).chd", "Game 2 (Disc 2).chd"})
+			assert(view({"Game (Disc 1).chd", bad}).groups.empty());
+		assert(view({"Game (Disc 1).chd", "Game (Disc 2).chd", "Game (Disc 02).chd"}).groups.empty());
+		assert(view({"X/Game (Disc 1).cue", "Y/Game (Disc 2).cue"}).groups.empty());
+		assert(view({"X (Disc 1 of 3).cue", "X (Disc 2 of 3).cue"}).groups.empty());
+		assert(view({"X (Disc 1 of 2).cue", "X (Disc 2 of 2).cue"}).groups.size() == 1);
+		assert(view({"X [CD1].cue", "X [CD2].cue"}).groups.size() == 1);
+		assert(view({"X - CD 1.cue", "X - CD 2.cue"}, false, true).groups.empty());
+		for (auto sys : {"gamecube", "ps2", "saturn", "dreamcast", "megacd", "3do"})
+			assert(view({"X - CD 1.iso", "X - CD 2.iso"}, true, false, "", sys).groups.size() == 1);
+		std::vector<std::string> many;
+		for (int i = 12; i >= 1; --i) many.push_back("X (Disk " + std::to_string(i) + ").chd");
+		auto twelve = view(many);
+		assert(twelve.groups.at(files + 11).versions.front().discs.at(9) == files + 2);
+	}
+	else if (test == "captions")
+	{
+		const std::vector<std::string> eyes = {
+			"3x3 Eyes - Kyuusei Koushu S (Japan) (Disc 3) (Special CD-ROM).chd",
+			"3x3 Eyes - Kyuusei Koushu S (Japan) (Disc 1).chd",
+			"3x3 Eyes - Kyuusei Koushu S (Japan) (Disc 2).chd"};
+		for (bool versions : {false,true})
+		{
+			auto result = view(eyes, true, versions, "", "saturn");
+			assert(result.groups.size() == 1 && result.aliases.size() == 2);
+			const auto& group = result.groups.at(files + 1);
+			const auto& version = group.versions.front();
+			assert(group.versions.size() == 1 && group.primary() == files + 1);
+			assert(version.discs == std::vector<FileData*>({files+1,files+2,files}));
+			assert(version.discLabels == std::vector<std::string>({"1","2","3 · Special CD-ROM"}));
+			assert(version.id == eyes[1] && result.representative(files) == files + 1);
+			assert(view(eyes, false, versions, "", "saturn").groups.empty());
+			assert(view({eyes[0], eyes[1]}, true, versions, "", "saturn").groups.empty());
+		}
+		assert(view({"Game (Disc 1).chd","Game (Disc 2) (Bonus).chd"}).groups.size() == 1);
+		auto modes = view({"Gran Turismo 2 (Europe) (Disc 1) (Arcade Mode).chd",
+		                   "Gran Turismo 2 (Europe) (Disc 2) (Gran Turismo Mode).chd"}, true, true);
+		assert(modes.groups.at(files).versions.front().discLabels[1] == "2 · Gran Turismo Mode");
+		auto teams = view({"Game [CD2] [NOD].cue","Game [CD1] [GDI].cue"});
+		assert(teams.groups.at(files + 1).versions.front().discLabels[0] == "1 · GDI");
+	}
+	else if (test == "separate_sets")
+	{
+		const std::vector<std::string> releases = {"X (Europe) (Disc 1) (Fingers).chd",
+			"X (Europe) (Disc 1) (Fingers) (Mega-CD 32X).chd","X (Europe) (Disc 2) (Juice) (Mega-CD 32X).chd",
+			"X (Europe) (Disc 2) (Juice).chd"};
+		assert(view(releases, true, false, "", "megacd").groups.size() == 2);
+		auto result = view(releases, true, true, "", "megacd");
+		assert(result.groups.size() == 1 && result.aliases.size() == 3);
+		const auto& group = result.groups.at(files);
+		assert(group.versions.size() == 2);
+		for (auto& version : group.versions)
+		{
+			assert(version.discLabels == std::vector<std::string>({"1 · Fingers","2 · Juice"}));
+			assert(version.discs[1] == (version.discs[0] == files ? files+3 : files+2));
+		}
+		saved[group.key] = encoded(releases[1]);
+		auto chosen = view(releases, true, true, "", "megacd");
+		assert(chosen.groups.at(files+1).primary() == files+1);
+		assert(view({releases[0],releases[2]}, true, true, "", "megacd").groups.empty());
+		assert(view({"X (Disc 1) (USA) (GDI).iso", "X (Disc 2) (Japan) (NOD).iso"}).groups.empty());
+		for (const std::string tag : {"(Rev 2)", "(Europe)", "(En,Fr)", "(RE-1)", "(EDC)", "(Demo)",
+		                              "(1M)", "(2M, 3M)", "(1998-01-03)", "[b]", "(Track 1)", "(1)", "(Special Edition)",
+		                              "[t+Ger]", "[t-en]", "[h1a]"})
+			assert(view({"X (Disc 1).chd", "X (Disc 2) " + tag + ".chd"}, true, true).groups.empty());
+		assert(view({"X (Disc 1) (GDI).chd", "X (Disc 1) (Other).chd", "X (Disc 2) (NOD).chd"}).groups.empty());
+		assert(view({"X (Disc 1) (GDI).chd", "X (Disc 2) (NOD].chd"}).groups.empty());
+		assert(view({"X (Disc 1) (GDI).chd", "X (Disc 2) (NOD).cue"}).groups.empty());
+		auto separate = view({"X (Disc 1) (Red).chd", "X (Disc 2) (Red).chd",
+		                      "X (Disc 1) (Blue).chd", "X (Disc 2) (Blue).chd"});
+		assert(separate.groups.size() == 2 && separate.representative(files+3) == files+2);
+	}
+	else if (test == "numbering")
+	{
+		auto roman = view({"D (Europe) (Disc II).chd","D (Europe) (Disc I).chd"}, true, true, "", "saturn");
+		assert(roman.groups.at(files+1).versions[0].discLabels == std::vector<std::string>({"I","II"}));
+		auto letters = view({"X (Disc B).cue","X (Disc A).cue","X (Disc C).cue"}, true, true, "", "3do");
+		assert(letters.groups.at(files+1).versions[0].discLabels == std::vector<std::string>({"A","B","C"}));
+		auto zero = view({"X (Disc 2) (Game Disc).chd", "X (Disc 0) (Opening Disc).chd",
+		                  "X (Disc 1) (Game Disc).chd"}, true, true, "", "saturn");
+		const auto& v = zero.groups.at(files+2).versions[0];
+		assert(v.discs == std::vector<FileData*>({files+2,files,files+1}));
+		assert(v.discLabels[2] == "0 · Opening Disc");
+		for (const std::string suffix : {"(Disc 0)", "(Disc 0) (Extra)", "(Disc II)", "(Disc B)"})
+			assert(view({"X (Disc 1).chd","X " + suffix + ".chd"},true,true).groups.empty());
+		assert(view({"X (Disc A).cue","X (Disc C).cue"}).groups.empty());
+		assert(view({"X (Disc I).cue","X (Disc III).cue"}).groups.empty());
+		assert(view({"X (Disc A).cue","X (Disc II).cue"}).groups.empty());
+		assert(view({"X (Disc 0) (Opening Disc).chd","X (Disc 2).chd"}).groups.empty());
+	}
+	else if (test == "disc_languages")
+	{
+		std::vector<std::string> names = {"X (Europe) (Disc 1).chd", "X (Europe) (Disc 2).chd",
+		                                  "X (Europe) (En,Fr,De,It) (Disc 3).chd"};
+		assert(view(names, true, true).groups.at(files).versions.front().discs.size() == 3);
+		assert(view({"X (Europe) (En,Fr) (Disc 1).chd","X (Europe) (De,It) (Disc 2).chd"}).groups.empty());
+		names.push_back("X (Europe) (En,Fr,De,It) (Disc 1).chd");
+		names.push_back("X (Europe) (En,Fr,De,It) (Disc 2).chd");
+		auto exact = view(names);
+		assert(exact.groups.size() == 2 && exact.representative(files+2) == files+3);
+	}
+	else if (test == "versions")
+	{
+		const std::vector<std::string> names = {"A (USA).zip","A (Europe) (En,Fr,De).zip","A (Japan).zip",
+			"A (USA) (Hack).zip", "A (Europe) (Translation).zip", "A (Beta).zip", "A 2 (USA).zip",
+			"A (Europe).7z", "Other/A (Japan).zip", "A (Rev 2).zip", "A.zip"};
+		assert(view(names).groups.empty());
+		auto result = view(names, true, true, "eu", "snes");
+		assert(result.groups.size() == 1 && result.aliases.size() == 8);
+		auto& group = result.groups.at(files + 1);
+		assert(group.versions.size() == 9 && group.title == "A");
+		assert(result.representative(files + 6) == files + 6);
+		assert(result.representative(files + 8) == files + 8);
+		saved[group.key] = encoded("A (Japan).zip");
+		assert(view(names, true, true, "eu", "snes").groups.count(files + 2));
+		assert(view(names, true, true, "us", "nes").groups.count(files));
+		assert(view({"A (USA).zip","A (Europe).zip"}, true, true, "us","snes").groups.count(files));
+		assert(view({"A (USA).zip","A (Japan).zip"}, true, true, "us","snes").groups.count(files+1));
+		saved.clear();
+		assert(view(names, true, true, "us","snes").groups.count(files));
+		assert(view({"A (USA).zip","A (Europe).zip"}, true, true, "","snes").groups.count(files+1));
+		assert(view({"A (Europe).zip","A (USA).zip"}, true, true, "","snes").groups.count(files));
+	}
+	else if (test == "reissues")
+	{
+		const std::vector<std::string> names = {
+			"Adventures of Lolo (Europe) (Virtual Console).nes", "Adventures of Lolo (Europe).nes",
+			"Adventures of Lolo (USA) (Virtual Console).nes", "Adventures of Lolo 2 (Europe).nes",
+			"Adventures of Lolo 2 (Europe) (Virtual Console).nes", "Adventures of Lolo 2 (USA) (Virtual Console).nes",
+			"Adventures of Lolo 3 (Europe).nes", "Adventures of Panzer, The (World) (Aftermarket) (Unl).nes",
+			"Adventures of Panzer, The (World) (Demo) (Aftermarket) (Unl).nes"};
+		auto result = view(names, true, true, "", "nes");
+		assert(result.groups.size() == 3 && result.aliases.size() == 5);
+		assert(result.groups.at(files + 1).title == "Adventures of Lolo");
+		assert(result.groups.at(files + 3).title == "Adventures of Lolo 2");
+		for (int i = 0; i < 9; ++i)
+			assert(result.representative(files+i) == files + (i < 3 ? 1 : i < 6 ? 3 : i < 7 ? 6 : 7));
+		assert(view(names, true, false, "", "nes").groups.empty());
+		assert(view(names, false, true, "us", "nes").groups.count(files + 2));
+		auto key = result.groups.at(files + 1).key;
+		saved[key] = encoded(names[0]);
+		auto selected = view(names, true, true, "us", "nes");
+		assert(selected.groups.count(files) && selected.groups.count(files + 5));
+		saved.clear();
+		assert(view({"Example (Europe).sfc","Example (USA, Europe) (Virtual Console, Switch Online).sfc"},
+		            true, true, "", "snes").groups.count(files));
+		assert(view({"Example (USA).nes","Example (World) (Aftermarket) (Unl).nes"},
+		            true, true, "", "nes").groups.count(files));
+		assert(view({"Example (Europe) (En) (Rev 1).gb","Example (USA) (SGB Enhanced).gb"},
+		            true, true, "", "gb").groups.count(files));
+		assert(view({"Test (Asia) (Ja) (Idea-Tek) (Unl).nes","Test (Asia) (Ja) (Micro Genius) (Unl).nes"},
+		            true, true, "", "nes").groups.size() == 1);
+	}
+	else if (test == "priority")
+	{
+		const std::vector<std::string> names = {"A (USA).sfc", "A (Europe).sfc",
+			"A (Germany) (Rev 2).sfc", "A (Japan).sfc", "A (World).sfc"};
+		assert(view(names, true, true, "", "snes").groups.count(files + 2));
+		assert(view(names, true, true, "jp", "snes").groups.count(files + 3));
+		assert(view(names, true, true, "world", "snes").groups.count(files + 4));
+		assert(view(names, true, true, "eu", "snes").groups.count(files + 1));
+		assert(view({"A (World).sfc","A (Japan).sfc","A (USA).sfc"}, true, true).groups.count(files + 2));
+		assert(view({"A (G).gba", "A (U).gba", "A (E) (M5) [!].gba"}, true, true, "", "gba").groups.count(files));
+		assert(view({"A (USA).gb","A (USA, Europe) (Fr,De).gb"}, true, true, "", "gb").groups.count(files + 1));
+		assert(view({"A (Europe).gb","A (USA, Europe) (Fr,De).gb"}, true, true, "us", "gb").groups.count(files + 1));
+		assert(view({"A (Japan).gb","A (USA).gb"}, true, true, "de", "gb").groups.count(files + 1));
+		assert(view({"B (USA) (Rev A).nes","B (USA) (Revision B).nes","B (Europe) (v1.0).nes"},
+		            true, true, "", "nes").groups.at(files + 2).versions.size() == 3);
+	}
+	else if (test == "anniversary")
+	{
+		const std::vector<std::string> names = {
+			"Mega Man 2 (Europe) (Virtual Console).nes", "Mega Man 2 (Europe).nes",
+			"Mega Man 2 (USA) (Mega Man iam8bit 30th Anniversary) (Aftermarket) (Unl).nes",
+			"Mega Man 2 (USA) (Virtual Console).nes", "Mega Man 2 (World) (Mega Man Legacy Collection).nes",
+			"Mega Man (Europe).nes", "Mega Man 3 (USA).nes", "Other/Mega Man 2 (USA).nes"};
+		auto result = view(names, true, true, "", "nes");
+		assert(result.groups.size() == 1 && result.aliases.size() == 4);
+		const auto& group = result.groups.at(files + 1);
+		assert(group.title == "Mega Man 2" && group.versions.size() == 5);
+		for (size_t i = 0; i < 5; ++i)
+		{
+			saved[group.key] = encoded(names[i]);
+			auto selected = view(names, true, true, "us", "nes");
+			assert(selected.groups.at(files + i).primary() == files + i);
+		}
+		saved.clear();
+		assert(view(names, true, false, "", "nes").groups.empty());
+	}
+	else if (test == "legacy")
+	{
+		const std::vector<std::string> names = {"X (USA).img","X (Europe).img","X (Japan).chd"};
+		saved["EmbercadePreferred." + encoded("psx//.img/v//X")] = encoded(names[0]);
+		auto first = view(names, true, true);
+		saved[first.groups.at(files).key] = encoded(names[2]);
+		auto second = view(names, true, true);
+		saved[second.groups.at(files + 2).key] = "";
+		assert(view(names, true, true).groups.count(files + 1));
+		assert(view({"Y (USA).img","Y (USA).ccd"}, true, true).groups.count(files + 1));
+	}
+	else if (test == "tags")
+	{
+		for (const std::string label : {"2015", "VLIV", "Namco Museum Archives Vol 1", "Arcade CD-ROM",
+		                               "Mega-CD 32X", "Unrecognized", "USA, Unknown", "New (Remix)"})
+			assert(view({"A (USA).zip", "A (USA) (" + label + ").zip"}, true, true).groups.count(files));
+		assert(view({"A.zip", "a[New][Reprint].7z", "A (Enhanced) (USA).bin"},
+		            true, true, "", "c64").aliases.size() == 2);
+		for (const std::string tag : {"(I)", "(II)", "[2]", "(1 of 2)", "(Side A)", "(Bonus Disc)",
+		                             "(Track 1)", "(Disk A)", "(Vol. 1)", "(Part 2)", "(Tape 2)", "(CD1)"})
+			assert(view({"A (USA).zip", "A (USA) " + tag + ".zip"}, true, true).groups.empty());
+		for (const std::string publisher : {"(Ocean) (Europe)", "(ArtGame) (Hungary)", "(Alpha Omega Software) (USA)"})
+			assert(view({"A (Europe).zip", "A " + publisher + ".zip"}, true, true, "", "c64").groups.empty());
+		assert(view({"A (USA).nes", "A (USA] (Demo).nes", "A (USA) - II.nes"}, true, true).groups.empty());
+	}
+	else if (test == "special")
+	{
+		for (const std::string label : {"Demo", "Beta", "Hack", "Proto 1", "Prototype", "Sample", "Translation",
+		                               "Unl, Hack", "Virtual Console, Demo", "Alpha", "Kiosk", "Preview", "Bad Dump"})
+		{
+			auto tag = " (" + label + ")";
+			const std::vector<std::string> names = {"A (Japan).nes", "A (USA)" + tag + " (Aftermarket) (Unl).nes",
+			             "A (Germany)" + tag + ".nes", "A" + tag + " (Europe).nes", "A" + tag + " (USA).nes"};
+			auto result = view(names, true, true, "de", "nes");
+			assert(result.groups.at(files).versions.size() == names.size());
+			saved[result.groups.at(files).key] = encoded(names[2]);
+			assert(view(names, true, true, "jp", "nes").groups.count(files + 2));
+			saved.clear();
+		}
+		assert(view({"A (E) [h1].gba","A (U) [h1].gba","A.gba"}, true, true, "", "gba").groups.at(files+2).versions.size() == 3);
+		assert(view({"A (Europe).sfc","A (USA) (Virtual Console).sfc"}, false, true, "", "snes").groups.size() == 1);
+		assert(view({"one/A (Europe).nes","two/A (USA) (Virtual Console).nes"}, true, true, "", "nes").groups.empty());
+	}
+	else if (test == "both")
+	{
+		const std::vector<std::string> names = {"G (USA) (Disc 2).rvz", "G (Disc 2) (Europe).rvz",
+			"G (Disc 1) (Europe).rvz", "G (USA) (Disc 1).rvz"};
+		assert(view(names, true, false, "", "gamecube").groups.size() == 2);
+		assert(view(names, false, true, "", "gamecube").groups.empty());
+		auto result = view(names, true, true, "us", "gamecube");
+		assert(result.groups.size() == 1 && result.aliases.size() == 3);
+		const auto& group = result.groups.at(files + 3);
+		assert(group.title == "G" && group.versions[group.selected].discs[1] == files);
+		saved[group.key] = encoded(names[2]);
+		assert(view(names, true, true, "us", "gamecube").groups.count(files + 2));
+		assert(view({names[0], names[1]}, true, true, "us", "gamecube").groups.empty());
+		saved.clear();
+		assert(view(names, true, true, "us", "gamecube").groups.count(files + 3));
+	}
+	else if (test == "formats")
+	{
+		const std::vector<std::string> copies = {
+			"Title (Europe) (Disc 2).nkit.iso", "Title (Europe) (Disc 1).nkit.iso",
+			"Title (Germany) (Disc 2).rvz", "Title (Germany) (Disc 1).rvz",
+			"Title (Europe) (Disc 1).rvz", "Title (Europe) (Disc 2).rvz",
+			"Title (Europe) (Disc 1).iso", "Title (Germany) (Bonus Disc).rvz"};
+		auto result = view(copies, true, true, "", "gamecube");
+		assert(result.groups.size() == 1 && result.aliases.size() == 5);
+		auto& group = result.groups.at(files + 3);
+		assert(group.versions.size() == 3 && group.title == "Title");
+		for (auto& version : group.versions)
+		{
+			auto disc = version.discs.front();
+			assert((disc == files+1 || disc == files+3 || disc == files+4) &&
+			       version.discs.at(1) == (disc == files+4 ? files+5 : disc-1));
+		}
+		saved[group.key] = encoded(copies[1]);
+		assert(view(copies, true, true, "", "gamecube").groups.count(files + 1));
+		assert(view(copies, true, false, "", "gamecube").groups.size() == 3);
+		assert(view(copies, false, true, "", "gamecube").groups.empty());
+		assert(view({"T (USA) (Disc 1).iso", "T (USA) (Disc 2).nkit.iso"}, true, true, "", "gamecube").groups.empty());
+		assert(view({"T (USA) (Disc 1).cue", "T (Europe) (Disc 2).chd"}, true, true).groups.empty());
+		const std::vector<std::string> mixed = {"T (USA) (Disc 1).cue", "T (USA) (Disc 2).cue",
+			"T (Europe) (Disc 2).chd", "T (Europe) (Disc 1).chd"};
+		assert(view(mixed, true, true).groups.at(files + 3).versions.size() == 2);
+		auto separate = mixed;
+		separate[0] = "Other/" + mixed[0];
+		separate[1] = "Other/" + mixed[1];
+		assert(view(separate, true, true).groups.size() == 2);
+	}
+	else if (test == "arcade")
+	{
+		catalog = {{"rdft","Raiden Fighters (Japan set 1)"}, {"rdftu","Raiden Fighters (US)"},
+			{"rdftadi","Raiden Fighters (Korea)"}, {"rdftit","Raiden Fighters (Italy)"},
+			{"rdfta","Raiden Fighters (Austria)"}, {"rdft2","Raiden Fighters 2"},
+			{"rdftb","Raiden Fighters (Bootleg)"}, {"other","Raiden Fighters (Japan set 2)"}};
+		auto result = view({"rdft.zip","rdfta.zip","rdftadi.zip","rdftit.zip","rdftu.zip",
+			"other.zip","rdft2.zip","rdftb.zip","rdftxyz.zip","rdft.7z"}, true, true, "us","mame");
+		assert(result.groups.size() == 1 && result.aliases.size() == 6);
+		const auto& group = result.groups.at(files + 4);
+		assert(group.title == "Raiden Fighters" && group.versions.size() == 7);
+		assert(group.versions[group.selected].id == "rdftu.zip");
+		catalog["winrun"] = catalog["winrungp"] = "Winning Run (Japan)";
+		assert(view({"winrun.zip", "winrungp.zip"}, true, true, "", "mame").groups.empty());
+	}
+	else if (test == "playlists")
+	{
+		assert(view({"X.m3u","X (Disc 1).cue","X (Disc 2).cue"}).representative(files) == files);
+		assert(view({"X.m3u","X (Disc 1).cue","X (Disc 2).cue"}, true, true).groups.at(files).versions.size() == 2);
+		assert(view({"X (Disc 1).m3u","X (Disc 2).m3u"}).groups.empty());
+		assert(view({"X (Disc 1).bin","X (Disc 2).bin"}).groups.empty());
+		assert(view({"X (Track 1).iso","X (Track 2).iso"}).groups.empty());
+		assert(view({"X (Disk 1).d64","X (Disk 2).d64"}, true, true, "", "c64").groups.empty());
+		assert(view({"X (CD1).chd","X (CD2).chd"}, true, true, "", "mame").groups.empty());
+	}
+	else return 2;
+}

@@ -1,0 +1,118 @@
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroConfig.py
+@@ -1130,8 +1130,26 @@
+ 
+ 
+-def _bezel_viewport(layout: dict, size: tuple[int, int], stretch: bool) -> dict[str, object]:
++def _side_panels(layout: dict, width: int, height: int) -> tuple[int, int] | None:
++    """Fit a standard 4:3 frame to 16:10 without cropping its side art."""
++    w, h = layout['width'], layout['height']
++    left, right = layout['left'], layout['right']
++    aperture = w - left - right
++    # Leave handhelds, vertical cabinets, split screens and asymmetric
++    # layouts on the original aspect-preserving path.
++    if (width * 5 != height * 8 or w * 9 != h * 16
++            or max(layout['top'], layout['bottom']) > h * 0.04
++            or not math.isclose(aperture / (h - layout['top'] - layout['bottom']), 4 / 3, rel_tol=0.02)
++            or not math.isclose(left, right, rel_tol=0.1)):
++        return None
++    center = round(aperture * height / h)
++    start = round((width - center) * left / (left + right))
++    return (start, start + center) if 0 < start < start + center < width else None
++
++
++def _bezel_viewport(layout: dict, size: tuple[int, int], stretch: bool,
++                    panels: tuple[int, int] | None = None) -> dict[str, object]:
+     width, height = size
+-    # Match the single, centered operation used by ImageOps.fit or ImageOps.pad.
+-    scale = (max if stretch else min)(width / layout['width'], height / layout['height'])
++    # The center of a three-part frame uses the full height, as does stretch.
++    scale = (max if stretch or panels else min)(width / layout['width'], height / layout['height'])
+     sw, sh = layout['width'] * scale, layout['height'] * scale
+     dx, dy = (width - sw) / 2, (height - sh) / 2
+@@ -1141,4 +1159,7 @@
+     vw = round((layout['width'] - layout['left'] - layout['right']) * scale)
+     vh = round((layout['height'] - layout['top'] - layout['bottom']) * scale)
++    if panels:
++        left, end = panels
++        vw = end - left
+     if not (0 <= left < left + vw <= width and 0 <= top < top + vh <= height):
+         raise ValueError('Decoration would crop the game')
+@@ -1149,9 +1170,20 @@
+         return min(1.0, max(0.0, (margin + position * (size - 2 * margin)) / size))
+ 
++    message_x = fraction(layout['messagex'], width, dx)
++    if panels:
++        x = layout['messagex'] * layout['width']
++        if x < layout['left']:
++            message_x = x * left / layout['left'] / width
++        elif x > layout['width'] - layout['right']:
++            message_x = 1 - (layout['width'] - x) * (width - end) / layout['right'] / width
++        else:
++            message_x = (left + (x - layout['left']) * vw /
++                         (layout['width'] - layout['left'] - layout['right'])) / width
++
+     return {
+         'custom_viewport_x': left, 'custom_viewport_y': top,
+         'custom_viewport_width': vw, 'custom_viewport_height': vh,
+         # RetroArch uses fractions of the framebuffer for notification positions.
+-        'video_message_pos_x': fraction(layout['messagex'], width, dx),
++        'video_message_pos_x': message_x,
+         'video_message_pos_y': fraction(layout['messagey'], height, dy),
+     }
+@@ -1243,4 +1275,5 @@
+             'video_message_pos_y': layout['messagey'],
+         }
++        panels = None
+         stretch = system.config.get_bool('bezel_stretch')
+         if not shaderBezel:
+@@ -1256,5 +1289,7 @@
+             settings['video_viewport_bias_x'] = settings['video_viewport_bias_y'] = bias
+             if has_layout or adapt:
+-                settings.update(_bezel_viewport(layout, (width, height), stretch))
++                if has_layout and ratio == 'custom' and not stretch and gunsBordersSize is None:
++                    panels = _side_panels(layout, width, height)
++                settings.update(_bezel_viewport(layout, (width, height), stretch, panels))
+ 
+         output = None
+@@ -1262,5 +1297,5 @@
+             name = 'bezel_per_game.png' if bezel_game else f'{overlay_png_file.stem}_adapted.png'
+             output = RETROARCH_OVERLAY_CONFIG.parent / 'overlays' / name
+-        overlay_png_file = bezelsUtil.prepare_bezel(overlay_png_file, output, (width, height), stretch, layout)
++        overlay_png_file = bezelsUtil.prepare_bezel(overlay_png_file, output, (width, height), stretch, layout, panels)
+     except Exception as error:
+         _logger.warning('Skipping unusable decoration: %s', error)
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/utils/bezels.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/utils/bezels.py
+@@ -204,5 +204,5 @@
+ 
+ def prepare_bezel(source: Path, destination: Path | None, size: tuple[int, int],
+-                  stretch: bool, layout: dict) -> Path:
++                  stretch: bool, layout: dict, panels: tuple[int, int] | None = None) -> Path:
+     """Validate a direct overlay or atomically prepare its scaled copy."""
+     if destination is not None:
+@@ -210,4 +210,6 @@
+             digest = hashlib.file_digest(stream, 'sha256')
+         digest.update(json.dumps((size, stretch, layout), sort_keys=True).encode())
++        if panels:
++            digest.update(json.dumps(panels).encode())
+         signature = digest.hexdigest()
+         if _reuse_bezel(destination, size, signature):
+@@ -225,5 +227,16 @@
+         return source
+ 
+-    output = ImageOps.fit(rgba, size) if stretch else ImageOps.pad(rgba, size, color='black')
++    if panels:
++        # Keep the aperture and its top/bottom border at the game scale.
++        # Only the side panels adapt to the narrower space left and right.
++        source_x = (0, round(rgba.width * layout['left'] / layout['width']),
++                    round(rgba.width * (1 - layout['right'] / layout['width'])), rgba.width)
++        target_x = (0, *panels, size[0])
++        output = Image.new('RGBA', size)
++        for i in range(3):
++            strip = rgba.crop((source_x[i], 0, source_x[i + 1], rgba.height))
++            output.paste(strip.resize((target_x[i + 1] - target_x[i], size[1])), (target_x[i], 0))
++    else:
++        output = ImageOps.fit(rgba, size) if stretch else ImageOps.pad(rgba, size, color='black')
+     metadata = PngInfo()
+     metadata.add_text(_CACHE_TAG, signature)

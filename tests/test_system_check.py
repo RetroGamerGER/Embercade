@@ -189,6 +189,39 @@ class SystemCheckTests(unittest.TestCase):
             match.assert_not_called()
         self.assertEqual(self.paths.batocera_conf.read_bytes(), before)
 
+    def test_core_source_matches_the_selected_file_for_game_and_system(self):
+        rom = self.roms / "Example.sfc"
+        rom.touch()
+        managed = self.paths.data / "cores/snes9x_libretro.so"
+        managed.parent.mkdir(parents=True)
+        managed.write_bytes(b"fixture")
+        for source, expected, german in (
+                ("embercade-managed", "Managed by Embercade", "Von Embercade verwaltet"),
+                ("embercade-override", "Custom core file", "Manuell festgelegte Core-Datei"),
+                ("system-fallback", "System installation", "Systeminstallation"),
+                ("retroarch-user-config", "External folder or NAS", "Externer Ordner oder NAS"),
+                ("embercade-config", "External folder or NAS", "Externer Ordner oder NAS")):
+            check = self.check("de")
+            self.core.return_value = {"available": True, "source": source, "path": str(managed)}
+            with self.subTest(source=source), patch.object(check.core_resolver, "resolve",
+                    return_value=SimpleNamespace(source=source, path=managed)):
+                findings = {c.label: c for c in check.system("snes", rom)}
+                self.assertEqual(findings["Core-Quelle"].detail, german)
+                advice = findings["Core-Quelle"].advice
+                self.assertIn({"embercade-managed": "Updates & Downloads",
+                               "embercade-override": "Speicherort",
+                               "system-fallback": "Paketverwaltung"}.get(source, "Originalordner"), advice)
+                self.assertNotIn(str(self.root), advice)
+                system = {c.label: c for c in self.check().system("snes")}
+                self.assertEqual(system["Core"].advice, expected)
+                self.assertNotIn(str(self.root), system["Core"].advice)
+        external = self.root / "external"
+        managed.rename(external)
+        managed.symlink_to(external)
+        self.core.return_value = {"available": True, "source": "embercade-managed", "path": str(managed)}
+        self.assertEqual(next(c.advice for c in self.check().system("snes")
+                              if c.label == "Core"), "External folder or NAS")
+
     def test_7z_warning_only_for_the_affected_game_and_core(self):
         for core, suffix, bad in (("mame078plus", ".7Z", True), ("mame078plus", ".zip", False),
                                   ("fbneo", ".7z", False)):

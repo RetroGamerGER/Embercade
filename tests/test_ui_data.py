@@ -15,6 +15,20 @@ from embercade.ui_data import (
 
 
 class UiDataTests(unittest.TestCase):
+    def test_vertical_multipliers_use_the_existing_edge_option_only_once(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "es_features.cfg"
+            path.write_text(
+                '<features><emulator name="xenia-edge">'
+                '<feature value="xenia_edge_resolution_scale">'
+                '<choice value="1"/><choice value="2"/><choice value="3"/>'
+                '</feature></emulator></features>'
+            )
+            _filter_desktop_features(path)
+            _filter_desktop_features(path)
+            choices = ET.parse(path).findall("./emulator/feature/choice")
+            self.assertEqual([x.get("value") for x in choices], ["1", "2", "3", "1x2", "1x3"])
+
     def test_production_systems_use_stable_app_and_userdata_paths(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "es_systems.cfg"

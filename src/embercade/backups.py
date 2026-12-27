@@ -30,7 +30,9 @@ MANUAL = ("all", "saves", "settings")
 SCOPES = (*MANUAL, "xbox360", "shadps4")
 SCHEDULES = ("off", "daily", "weekly", "core")
 _INCREMENTAL = ("scheduled", "core")
-_ACTIONS = ("manual", "switch", "update", "safety", *_INCREMENTAL)
+# Keep partial recovery copies separate so they cannot retire a full one.
+_RECOVERY = ("safety", "selection")
+_ACTIONS = ("manual", "switch", "update", *_RECOVERY, *_INCREMENTAL)
 _NAME = re.compile(r"embercade-(\d{19})-([a-f0-9]{32})-([a-z0-9]+)-([a-z]+)-([a-f0-9]{64})\.zip")
 _SETTINGS = {"Xenia", "XeniaCanary", "shadPS4", "dolphin-emu", "PCSX2", "retroarch", "rpcs3", "xemu"}
 _SUFFIXES = {".cfg", ".ini", ".toml", ".json", ".yml", ".yaml", ".xml", ".rmp", ".opt", ".conf"}
@@ -63,6 +65,13 @@ class Snapshot:
     scope: str
     reason: str
     digest: str
+    size: int
+
+
+@dataclass(frozen=True)
+class SavedFile:
+    # Relative to the saves folder even for Xbox 360 and shadPS4 snapshots.
+    path: str
     size: int
 
 
@@ -352,12 +361,20 @@ def _publish(folder, owner, scope, reason, count, write):
     return snapshot
 
 
-def _archive(paths, scope, reason, policy):
+def _archive(paths, scope, reason, policy, *, selected=None):
     if reason not in _ACTIONS:
         raise BackupError("Invalid backup reason")
+    roots = _roots(paths, scope)
+    if selected is None:
+        candidates = _sources(roots)
+    else:
+        if (scope, reason) != ("saves", "selection"):
+            raise BackupError("Invalid recovery copy")
+        # Only existing targets from a validated snapshot are passed here.
+        candidates = (("saves/" + file.relative_to(roots["saves"]).as_posix(), file) for file in selected)
     sources = []
     total = 0
-    for name, file in _sources(_roots(paths, scope)):
+    for name, file in candidates:
         with _regular(file) as stream:
             info = os.fstat(stream.fileno())
             if not name.startswith(("saves/", "batocera/")) and _private(stream):
@@ -386,7 +403,7 @@ def _archive(paths, scope, reason, policy):
                     raise BackupError("Source changed during backup")
 
     snapshot = _publish(folder, _owner(paths), scope, reason, len(sources), write)
-    if reason != "safety":
+    if reason not in _RECOVERY:
         _prune(paths, snapshot, policy.keep)
     return snapshot
 
@@ -664,13 +681,13 @@ def _replace(staged):
         raise
 
 
-def restore(paths: EmbercadePaths, snapshot: Snapshot):
-    """Overlay only verified members. Preserve unrelated and newer-only files."""
-    with _exclusive(paths), ExitStack() as cleanup:
-        if snapshot not in snapshots(paths):
-            raise BackupError("Unknown backup")
-        roots = _roots(paths, snapshot.scope)
-        stream = cleanup.enter_context(_regular(snapshot.file))
+@contextmanager
+def _contents(paths, snapshot):
+    """Use the same archive identity, member and path checks for browsing and restoring."""
+    if snapshot not in snapshots(paths) or (snapshot.reason == "selection" and snapshot.scope != "saves"):
+        raise BackupError("Unknown backup")
+    roots = _roots(paths, snapshot.scope)
+    with _regular(snapshot.file) as stream, ExitStack() as cleanup:
         original = _stamp(os.fstat(stream.fileno()))
         if _hash(stream) != snapshot.digest:
             raise BackupError("Damaged backup")
@@ -682,59 +699,97 @@ def restore(paths: EmbercadePaths, snapshot: Snapshot):
             data = _data_folder(snapshot.file.parent, snapshot.owner)
             cleanup.enter_context(_lock(data, directory=True))
             index = _index(archive)
-            for digest in set(index.values()):
-                with _regular(data / digest) as saved:
-                    if _hash(saved) != digest:
-                        raise BackupError("Damaged save data")
         elif (archive.comment != f"embercade/1/{snapshot.scope}".encode("ascii")
                 or not 1 <= len(archive.infolist()) <= _MAX_FILES):
             raise BackupError("Unexpected archive format")
-        targets = {}
+        files, blobs = {}, {}
         for info in archive.infolist():
             path = _member_target(roots, info)
-            if path in targets:
+            if path in files:
                 raise BackupError("Duplicate backup member")
-            setting = not info.filename.startswith("saves/")
-            targets[path] = (info, _check_destination(path, setting and path != paths.batocera_conf), setting)
-        if archive.testzip() is not None:
-            raise BackupError("Damaged backup")
-        # A safety copy is mandatory even if optional pre-update copies are off.
-        policy = preferences(paths)
-        safety = _archive(paths, snapshot.scope, "safety", policy)
-        staged, staging_dirs = {}, {}
-        for path, (info, stamp, setting) in targets.items():
-            _safe(path)
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if path.parent not in staging_dirs:
-                staging_dirs[path.parent] = Path(cleanup.enter_context(
-                    tempfile.TemporaryDirectory(dir=path.parent, prefix=".restore-")))
-            folder = staging_dirs[path.parent]
-            temp, old = folder / f"{len(staged)}.new", folder / f"{len(staged)}.old"
-            source = _regular(data / index[info.filename]) if index else archive.open(info)
-            with source as src, temp.open("x+b") as output:
-                os.fchmod(output.fileno(), 0o600)
-                if index:
-                    if _save_digest(src, output=output) != index[info.filename]:
-                        raise BackupError("Save data changed during restore")
-                else:
-                    shutil.copyfileobj(src, output, length=1024**2)
-                output.flush()
-                if not index and output.tell() != info.file_size:
-                    raise BackupError("Incomplete backup")
-                output.seek(0)
-                if setting and _private(output):
-                    raise BackupError("Unexpected private settings")
-                if path == paths.batocera_conf and stamp is not None:
-                    with _regular(path) as current:
-                        private = _batocera_lines(current, private=True)
-                    if private:
-                        output.seek(0, os.SEEK_END)
-                        output.write(b"\n" + private)
-                        output.flush()
-                os.fsync(output.fileno())
-            staged[path] = (temp, old, stamp)
+            files[path] = info
+            if index:
+                blobs[path] = data / index[info.filename]
+        yield archive, files, blobs
         if _stamp(os.fstat(stream.fileno())) != original:
             raise BackupError("Backup changed")
+
+
+def browse(paths: EmbercadePaths, snapshot: Snapshot) -> tuple[list[SavedFile], bool]:
+    """List save names, logical sizes and whether the copy also contains settings."""
+    with _exclusive(paths), _contents(paths, snapshot) as (_, files, blobs):
+        sizes = {}
+        for blob in set(blobs.values()):
+            with _regular(blob) as saved:
+                sizes[blob] = os.fstat(saved.fileno()).st_size
+        saves = [SavedFile(path.relative_to(paths.saves).as_posix(),
+                           sizes[blobs[path]] if blobs else info.file_size)
+                 for path, info in files.items() if info.filename.startswith("saves/")]
+        return saves, len(saves) != len(files)
+
+
+def restore(paths: EmbercadePaths, snapshot: Snapshot, *, saves=None):
+    """Restore a complete copy or exact save names from browse. Never resolve user-supplied paths."""
+    if saves is not None and (not isinstance(saves, (set, frozenset, list, tuple)) or not saves
+                              or not all(isinstance(name, str) for name in saves)):
+        raise BackupError("Invalid save selection")
+    with _exclusive(paths), ExitStack() as cleanup:
+        with _contents(paths, snapshot) as (archive, files, blobs):
+            selected = None if saves is None else set(saves)
+            targets = {}
+            for path, info in files.items():
+                setting = not info.filename.startswith("saves/")
+                if selected is not None and (setting or path.relative_to(paths.saves).as_posix() not in selected):
+                    continue
+                stamp = _check_destination(path, setting and path != paths.batocera_conf)
+                targets[path] = info, stamp, setting
+            if selected is not None and len(targets) != len(selected):
+                raise BackupError("Unknown save selection")
+            for blob in set(blobs.values()):
+                with _regular(blob) as saved:
+                    if _hash(saved) != blob.name:
+                        raise BackupError("Damaged save data")
+            if archive.testzip() is not None:
+                raise BackupError("Damaged backup")
+            # A safety copy is mandatory even if optional pre-update copies are off.
+            policy = preferences(paths)
+            if selected is None:
+                safety = _archive(paths, snapshot.scope, "safety", policy)
+            else:
+                existing = [path for path, (_, stamp, _) in targets.items() if stamp is not None]
+                safety = _archive(paths, "saves", "selection", policy, selected=existing)
+            staged, staging_dirs = {}, {}
+            for path, (info, stamp, setting) in targets.items():
+                _safe(path)
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if path.parent not in staging_dirs:
+                    staging_dirs[path.parent] = Path(cleanup.enter_context(
+                        tempfile.TemporaryDirectory(dir=path.parent, prefix=".restore-")))
+                folder = staging_dirs[path.parent]
+                temp, old = folder / f"{len(staged)}.new", folder / f"{len(staged)}.old"
+                source = _regular(blobs[path]) if blobs else archive.open(info)
+                with source as src, temp.open("x+b") as output:
+                    os.fchmod(output.fileno(), 0o600)
+                    if blobs:
+                        if _save_digest(src, output=output) != blobs[path].name:
+                            raise BackupError("Save data changed during restore")
+                    else:
+                        shutil.copyfileobj(src, output, length=1024**2)
+                    output.flush()
+                    if not blobs and output.tell() != info.file_size:
+                        raise BackupError("Incomplete backup")
+                    output.seek(0)
+                    if setting and _private(output):
+                        raise BackupError("Unexpected private settings")
+                    if path == paths.batocera_conf and stamp is not None:
+                        with _regular(path) as current:
+                            private = _batocera_lines(current, private=True)
+                        if private:
+                            output.seek(0, os.SEEK_END)
+                            output.write(b"\n" + private)
+                            output.flush()
+                    os.fsync(output.fileno())
+                staged[path] = (temp, old, stamp)
         _replace(staged)
         # Pruning the selected archive before the restore changes its ctime
         # and could discard the very safety copy the user is trying to open.

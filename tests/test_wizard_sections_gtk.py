@@ -471,6 +471,74 @@ class SectionGtkTests(unittest.TestCase):
         self.press("b")
         self.assertTrue(wizard.closed)
 
+    def test_backup_controller_drills_down_one_save_returns_focus_and_can_undo(self):
+        from embercade import backups
+        wizard = self.open("backups")
+        page = wizard.backup_page
+        key = "snes/Adventure/A.srm"
+        root = page.paths.saves
+        for path in (root / key, root / "snes/Adventure/B.srm", root / "snes/Game.srm", root / "wii/Data"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"old")
+        backups.create(page.paths, "saves")
+        (root / key).write_bytes(b"new")
+        (root / "snes/Adventure/B.srm").write_bytes(b"later")
+        for action in ("down", "a", "a"):
+            self.press(action)
+        self.assertEqual(page.view, "saves")
+        self.assertEqual(wizard._focused_control().get_label(), "Ganze Sicherung wiederherstellen")
+        for action in ("down", "a", "down", "a", "b"):
+            self.press(action)
+        self.assertIn("Adventure  ·  2 Dateien", wizard._focused_control().get_label())
+        self.press("a")
+        self.assertEqual(wizard._focused_control().get_label(), "Ordner wiederherstellen · 2 Dateien")
+        self.press("down")
+        self.assertIn("A.srm  ·  3 B", wizard._focused_control().get_label())
+        with patch.object(wizard, "_question", return_value=False) as confirm:
+            self.press("a")
+            self.assertIn(key, confirm.call_args.args[1])
+            self.assertIn("Ausgewählte Dateien · 1 · 3 B", confirm.call_args.args[1])
+            self.assertEqual((root / key).read_bytes(), b"new")
+            self.assertEqual(len(backups.snapshots(page.paths)), 1)
+            confirm.return_value = True
+            self.press("a")
+            self.assertEqual(page.view, "home")
+            self.assertEqual((root / key).read_bytes(), b"old")
+            self.assertEqual((root / "snes/Adventure/B.srm").read_bytes(), b"later")
+            self.press("a")
+            self.assertIn("Vor der Teilwiederherstellung", wizard._focused_control().get_label())
+            self.press("a")
+            self.assertEqual((root / key).read_bytes(), b"new")
+            self.assertEqual((root / "snes/Adventure/B.srm").read_bytes(), b"later")
+        self.assertEqual(self.config.read_text(), self.original)
+
+    def test_backup_controller_folder_restore_and_cancel_in_english(self):
+        from embercade import backups
+        self.config.write_text(self.original.replace('"de"', '"en"'))
+        wizard = self.open("backups")
+        page = wizard.backup_page
+        backups.save_preferences(page.paths, backups.Preferences(schedule="core"))
+        root = page.paths.saves
+        paths = (root / "psx/Slot A", root / "psx/Slot B", root / "snes/Slot A")
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"a" * 2048)
+        backups.before_core_update(page.paths)
+        for path in paths:
+            path.write_bytes(b"current")
+        for action in ("down", "a", "a"):
+            self.press(action)
+        self.assertIn("6 KiB", page.caption)
+        self.assertEqual(wizard._focused_control().get_label(), "Restore entire backup")
+        self.press("b")
+        self.assertEqual(page.view, "restore")
+        with patch.object(wizard, "_question", return_value=True) as confirm:
+            for action in ("a", "down", "a", "a"):
+                self.press(action)
+            self.assertEqual(confirm.call_args.args[0], "Restore selected saves?")
+            self.assertIn("Selected files · 2 · 4 KiB", confirm.call_args.args[1])
+        self.assertEqual([path.read_bytes() for path in paths], [b"a" * 2048, b"a" * 2048, b"current"])
+
     def test_backup_controller_preferences_cancel_then_save(self):
         from embercade import backups
         wizard = self.open("backups")
@@ -498,6 +566,81 @@ class SectionGtkTests(unittest.TestCase):
         self.assertEqual(page.view, "home")
         self.assertEqual(backups.preferences(page.paths), backups.Preferences(self.root, False, 10, "core"))
         self.assertEqual(self.config.read_text(), self.original)
+
+    def test_backup_reason_filter_cycles_present_reasons_and_remembers_nested_selection(self):
+        from gi.repository import Gdk
+        from embercade import backups
+        wizard = self.open("backups")
+        page = wizard.backup_page
+        root = page.paths.saves / "xbox360"
+        root.mkdir(parents=True)
+        for name in ("A", "B"):
+            (root / name).write_bytes(b"old")
+        backups.create(page.paths, "saves")
+        backups.create(page.paths)
+        backups.save_preferences(page.paths, backups.Preferences(schedule="daily"))
+        backups.on_library_exit(page.paths)
+        backups.before_update(page.paths, "xenia-edge")
+        backups.save_preferences(page.paths, backups.Preferences(schedule="core"))
+        backups.before_core_update(page.paths)
+        (root / "A").write_bytes(b"new")
+
+        def verify(reason, count):
+            self.assertEqual(page.view, "restore")
+            self.assertEqual(len(wizard.focusables), count + 1)
+            self.assertIs(wizard._focused_control(), wizard.focusables[0])
+            labels = [child.get_text() for child in wizard.root.get_children() if isinstance(child, self.Gtk.Label)]
+            self.assertIn("←  Filter  ·  " + reason + "  →", labels)
+            if count < 5:
+                self.assertTrue(all(reason in button.get_label() for button in wizard.focusables[:-1]))
+
+        self.press("down")
+        self.press("a")
+        verify("Alle Sicherungen", 5)
+        self.press("left")
+        verify("Vor Core-Updates", 1)
+        self.assertTrue(wizard._key(None, Mock(keyval=Gdk.KEY_Left)))
+        verify("Vor dem Update", 1)
+        self.assertTrue(wizard._key(None, Mock(keyval=Gdk.KEY_Right)))
+        verify("Vor Core-Updates", 1)
+        self.press("right")
+        verify("Alle Sicherungen", 5)
+        self.press("right")
+        verify("Manuelle Sicherung", 2)
+        self.press("right")
+        verify("Zeitgesteuert", 1)
+        self.press("a")
+        self.assertEqual(page.view, "saves")
+        with patch.object(wizard, "_question", return_value=False) as confirm:
+            self.press("a")
+            confirm.assert_called_once()
+        self.press("b")
+        verify("Zeitgesteuert", 1)
+        self.press("b")
+        self.press("a")
+        verify("Alle Sicherungen", 5)
+        self.assertEqual((root / "A").read_bytes(), b"new")
+        self.assertEqual(len(backups.snapshots(page.paths)), 5)
+
+    def test_single_backup_reason_does_not_add_controls_or_steal_navigation(self):
+        from embercade import backups
+        self.config.write_text(self.original.replace('"de"', '"en"'))
+        wizard = self.open("backups")
+        page = wizard.backup_page
+        page.paths.saves.mkdir(parents=True)
+        (page.paths.saves / "Game.srm").write_bytes(b"save")
+        for _ in range(2):
+            backups.create(page.paths, "saves")
+        self.press("down")
+        self.press("a")
+        self.assertEqual(len(wizard.focusables), 3)
+        self.assertFalse(any("Filter" in child.get_text() for child in wizard.root.get_children()
+                             if isinstance(child, self.Gtk.Label)))
+        with patch.object(wizard, "_question", return_value=False) as confirm:
+            self.press("right")
+            confirm.assert_called_once()
+        self.press("left")
+        self.assertEqual(page.view, "home")
 
     def test_backup_controller_scheduled_restore_in_english(self):
         from embercade import backups

@@ -1,0 +1,29 @@
+Xenia Edge vertical multiplier choices compatible with Batocera fdbbc566bd4c4e030f743647b2635f52476da2b4.
+
+--- a/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
++++ b/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
+@@ -103,4 +103,14 @@
+             os.environ.get('EMBERCADE_XENIA_EDGE_CACHE_ROOT') or xenia_cache
+         )
++
++        # Keep the existing single-value choices and manual integer scales.
++        scale = self.config.get_str('xenia_edge_resolution_scale', '1')
++        if scale in ('1x2', '1x3'):
++            scale_x, scale_y = 1, int(scale[-1])
++        else:
++            try:
++                scale_x = scale_y = max(1, int(scale))
++            except ValueError:
++                scale_x = scale_y = 1
+ 
+         settings = dict(
+@@ -153,7 +163,6 @@
+                 'precise_interpolation': self.config.get_bool('xenia_edge_precise_interpolation', True),
+                 'async_shader_compilation': self.config.get_bool('xenia_edge_async_shader_compilation', True),
+-                # true upscaling, same factor on both axes
+-                'draw_resolution_scale_x': self.config.get_int('xenia_edge_resolution_scale', 1),
+-                'draw_resolution_scale_y': self.config.get_int('xenia_edge_resolution_scale', 1),
++                'draw_resolution_scale_x': scale_x,
++                'draw_resolution_scale_y': scale_y,
+                 'guest_display_refresh_cap': guest_refresh != 'uncapped',
+             },

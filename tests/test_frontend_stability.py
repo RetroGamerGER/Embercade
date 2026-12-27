@@ -21,6 +21,44 @@ def routine(file, declaration):
 
 @unittest.skipUnless((SOURCE / "es-core/src/Settings.cpp").is_file(), "Prepared frontend required")
 class FrontendStabilityTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("g++"), "C++ compiler required")
+    def test_netplay_options_never_reach_the_desktop_launch_command_or_log(self):
+        source = (SOURCE / "es-app/src/FileData.cpp").read_text()
+        if "Never send lobby data" not in source:
+            patch = (ROOT / "patches/emulationstation/0031-embercade-private-launch.patch").read_text()
+            with TemporaryDirectory() as work:
+                target = Path(work) / "FileData.cpp"
+                target.write_text(source)
+                subprocess.run(["patch", "--batch", "--forward", "--fuzz=0", target],
+                               input=patch.split("--- a/locale/", 1)[0], text=True, check=True,
+                               stdout=subprocess.DEVNULL)
+                source = target.read_text()
+        launch = source.split("bool FileData::launchGame(", 1)[1].split("\n}", 1)[0]
+        self.assertNotRegex(launch, r"LOG\(.*\bcommand\b")
+        command = source.split("std::string command = system->getLaunchCommand(emulator, core);", 1)[1]
+        guard = command.split("if (forceCore)", 1)[0]
+        with TemporaryDirectory() as work:
+            Path(work, "test.cpp").write_text(r'''
+#include <cassert>
+#include <string>
+enum Mode { DISABLED, CLIENT, SPECTATOR, SERVER };
+struct Options { Mode netPlayMode; };
+std::string build(Options options) {
+    std::string command = "\"/app/bin/embercade\" launch --system snes --rom sample.sfc";
+''' + guard + r'''
+    if (options.netPlayMode != DISABLED)
+        command += " -netplaysession test_session -netplaypass test_password";
+    return command;
+}
+int main() {
+    assert(!build({DISABLED}).empty());
+    for (auto mode : {CLIENT, SPECTATOR, SERVER})
+        assert(build({mode}).empty());
+}
+''')
+            subprocess.run(["g++", "-std=c++17", "test.cpp", "-o", "test"], cwd=work, check=True, timeout=30)
+            subprocess.run(["./test"], cwd=work, check=True, timeout=5)
+
     def test_detached_preload_copies_the_save_state_flag(self):
         cache = (SOURCE / "es-core/src/utils/FileSystemUtil.cpp").read_text()
         worker = cache.split("void preloadFileSystemCache(")[1].split("thread.detach();")[0]

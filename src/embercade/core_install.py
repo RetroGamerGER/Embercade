@@ -209,7 +209,7 @@ def install(config_path: Path, selected, *, cancel=None, progress=None) -> Resul
                     try:
                         _first_copy(paths, config_path, active, item, builds, cancel, report)
                     except CoreUpdateError as error:
-                        if error.code == "cancelled":
+                        if error.code in ("cancelled", "space"):
                             raise
                         failures.append((item.id, error.code))
                         offline = offline + 1 if error.code == "network" else 0

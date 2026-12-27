@@ -32,7 +32,7 @@ Bring your own legally obtained games, BIOS files and firmware. Emulators are se
 
 ## 2. Download Embercade
 
-Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.17-x86_64.AppImage`. Use the version shown on your release page.
+Open the [latest Embercade release on GitHub](https://github.com/RetroGamerGER/Embercade/releases/latest). Under **Assets**, download the file ending in `-x86_64.AppImage`. An example filename is `Embercade-1.0.18-x86_64.AppImage`. Use the version shown on your release page.
 
 Save it in your **Downloads** folder or another location you can easily find.
 
@@ -439,12 +439,27 @@ Both programs use the existing `saves/xbox360` folder, including the same local 
 
 If Embercade finds an additional profile with saves in a legacy `content` folder, keep both folders and check their contents before switching. Embercade will not merge or delete conflicting progress automatically.
 
+## Versions and discs
+
+Open **User Interface Settings → Gamelist Options → Versions and Discs** to change how games appear in system lists. Use the D-pad and confirm as usual. Collections such as Favorites keep their individual entries.
+
+- **Group multi-disc games** is on by default. For example, `Example (Japan) (Disc 1).chd` and `Example (Japan) (Disc 2) (Special CD-ROM).chd` appear as one game. Press confirm to start disc 1. Hold confirm and select **Choose disc** to see the disc numbers, subtitles and original filenames. Select a different disc to start it once.
+- **Group game versions** is on by default. For example, `Example (Europe)`, `Example (USA) (Anniversary Edition)` and `Example (Demo)` appear together. The group can also include prototypes, hacks, translations, reissues and other editions in parentheses or brackets. Hold confirm and open **Choose game version** to see each filename. Choose **Play once** or **Set as preferred version**. **Use region setting** clears a saved choice.
+- **Preferred region** defaults to **Auto**. A personal choice takes priority. Otherwise Embercade favors regular releases over recognized demos, prototypes and modifications, then applies the region preference. **Auto** prefers Germany, then Europe, then the USA. Combined regions such as `(USA, Europe)` match either region. Within the same region Embercade prefers the original release over a reissue.
+
+Embercade compares the base filenames within each system and folder, including across file formats. It keeps sequel numbers, disc sides and numbered parts distinct. Identical names may refer to different games, and releases with different base titles can remain separate even if their scraped names match. Arcade groups require a matching catalog title and driver family. A filter can change which files are visible together. Turn off either grouping option to see the individual entries.
+
+Each disc set needs a continuous sequence starting at 1, A or I. Letter and Roman markers use brackets or parentheses, such as `(Disc A)` or `[Disc II]`. An explicitly labeled opening disc such as `(Disc 0) (Opening Disc)` appears after the game discs and is optional at launch. Numbers must be unique within a set. If a total is given, it must match. A subtitle after a disc number can vary from one disc to the next. Embercade keeps region, revision and file format separate when assembling discs. Complete editions can then appear in the same version menu even when one uses CHD and another uses CUE.
+
+This only changes the list. Embercade keeps the original files, game settings, favorites, metadata and play history. It stores preferences locally, even for a network library. The emulator still determines which save files a version uses. Choosing a disc here selects the **starting disc**. Keep existing M3U playlists for in-game disc changes on compatible emulators. Embercade does not create playlists or modify your disc images.
+
 ## Backups
 
 Open **Embercade Settings → Backups**. Use the D-pad to move, **A** to confirm and **B** to return. Close games and emulator settings first.
 
 - **Create backup** offers **Saves and settings**, **Saved games** and **Emulator settings**. The first two include files in Embercade's saves folder. Settings include Xbox 360 game choices and eligible emulator configuration files. Separate ROM, BIOS and firmware folders, emulator programs and Embercade account files are outside this selection.
-- **Restore backup** lists the newest copies first with the date, contents, reason and size. Check the selection and confirm. Embercade verifies the archive, saves the current eligible files and replaces only matching files. Additional files stay in place. To go back, select the copy marked **Before restore**. Only restore trusted archives.
+- **Restore backup** lists the newest copies first with the date, contents, reason and size. When there are several reasons, use **Left/Right** to filter. Choose the entire backup or browse saved games by system, folder and file. Some games use numeric folder names. A shared memory card can contain progress for several games.
+- Check the selection and confirm. Embercade verifies the backup, saves existing matching files and replaces only the selected files. Additional files stay in place. To recover the previous contents, choose **Before restore** or **Before selective restore**. Only restore trusted backups.
 - **Backup options** lets you keep 3, 5 (default) or 10 copies per type and reason, change the destination, or turn off automatic backups before emulator updates. The first Xbox 360 switch and the safety copy before restore remain protected.
 
 In **Backup options**, set **Automatic save backups** to **Disabled** (default), **Daily**, **Weekly** or **Before core updates**. Daily and weekly checks run when you quit Embercade normally and the interval has passed. A core batch needs only one check. A required backup failure stops the update. If a scheduled backup fails, open **Backups** to check the destination. Embercade retries on the next normal exit.
@@ -462,13 +477,13 @@ The library briefly closes and returns when you leave this page. You can
 review your installed cores and restore a backup offline.
 
 1. Choose **Check for updates** to compare managed cores with Libretro's Linux x86-64 nightlies. A different build can be older or less stable.
-2. With two or more eligible updates, choose **Update all** and confirm **Download and install**. Check the count before confirming. Imported cores can have unknown dates. The batch skips known older builds, held versions and builds you rolled back.
-3. Press **B** to stop. Finished updates stay installed. **Recheck pending updates** limits the next list to the unfinished cores. Confirm the new selection before downloading.
+2. With two or more eligible updates, choose **Update all**. Review the count and estimated free space needed for downloads, extraction and rollback copies. Confirm **Download and install**. Embercade checks space again as actual sizes become available. Imported cores can have unknown dates. The batch skips known older builds, held versions and builds you rolled back.
+3. Press **B** to stop. Finished updates stay installed. Even after restarting Embercade, **Recheck pending updates** limits the next check to unfinished cores. Confirm the new selection before downloading.
 4. To update one core, select it in the list. Review its build date, last installation time when known and affected systems. **LB/RB** moves through long lists. One core can serve several systems.
 5. Under **Installed cores**, select **Keep this version** to exclude a core from updates. Choose **Allow updates** to release it.
 6. If a game regresses, select **Restore previous core** and confirm. The current build becomes the backup. Embercade skips that build in future batches. You can still reinstall it individually.
 
-Existing files supplied by your distribution or managed outside Embercade stay in place.
+Open **System Check** for a game to see which core it uses, where it comes from and how to update it. Existing files supplied by your distribution or managed outside Embercade stay in place.
 Consider a [save backup](#backups) before testing new builds. Save states may be version-specific.
 See [how downloads are checked](SOFTWARE_UPDATES.md#retroarch-core-updates).
 
@@ -555,7 +570,7 @@ These systems have additional requirements. You can leave them unconfigured unti
 
 **My console bezel doesn't fit the screen**
 
-On 16:10 displays, Embercade 1.0.17 fits standalone side panels into the available space. This can leave gaps above and below the artwork. Some RetroArch and custom layouts can still misalign. Choose **Decoration → None** to hide the bezel.
+On 16:10 displays, Embercade fits standalone side panels into the available space. In 1.0.18, RetroArch also fits compatible 16:9 artwork around a 4:3 game on these displays. This can leave gaps above and below the artwork. Custom layouts can still misalign. Choose **Decoration → None** to hide the bezel.
 
 For more technical help, see the [AppImage documentation](APPIMAGE.md), [controller guide](CONTROLLER_SETUP.md) and [compatibility notes](COMPATIBILITY_1_0.md).
 
@@ -565,23 +580,23 @@ For more technical help, see the [AppImage documentation](APPIMAGE.md), [control
 
 If you prefer the terminal, you can also make the AppImage executable and start it with commands.
 
-Open a terminal in the download folder. These examples use version 1.0.17. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
+Open a terminal in the download folder. These examples use version 1.0.18. Substitute the exact filename you downloaded, especially if you have several versions in the same folder.
 
 ```bash
-chmod +x Embercade-1.0.17-x86_64.AppImage
-./Embercade-1.0.17-x86_64.AppImage
+chmod +x Embercade-1.0.18-x86_64.AppImage
+./Embercade-1.0.18-x86_64.AppImage
 ```
 
 To reopen the setup wizard on an existing installation, run the following command.
 
 ```bash
-./Embercade-1.0.17-x86_64.AppImage wizard
+./Embercade-1.0.18-x86_64.AppImage wizard
 ```
 
 To run Embercade's built-in diagnostic check, use the AppImage's `doctor` command:
 
 ```bash
-./Embercade-1.0.17-x86_64.AppImage doctor
+./Embercade-1.0.18-x86_64.AppImage doctor
 ```
 
 For checkout installation, checksum verification, CLI diagnostics, updates, removal and development checks, see [Advanced usage](ADVANCED_USAGE.md).

@@ -170,6 +170,12 @@ def _filter_desktop_features(path: Path) -> None:
     # Linux binary is configured in its own settings application instead.
     for emulator in root.findall("./emulator[@name='xenia-canary']"):
         root.remove(emulator)
+    # Keep the existing horizontal + vertical presets and the default. The
+    # catalog can pass through this filter twice during production staging.
+    for scale in root.findall("./emulator[@name='xenia-edge']/feature[@value='xenia_edge_resolution_scale']"):
+        for value, name in (("1x2", "1280x1440 (1x2)"), ("1x3", "1280x2160 (1x3)")):
+            if scale.find(f"choice[@value='{value}']") is None:
+                ET.SubElement(scale, "choice", name=name, value=value)
     for parent in root.iter():
         for child in list(parent):
             if child.tag == "sharedFeature" and child.get("value") in BLOCKED_DESKTOP_FEATURES:

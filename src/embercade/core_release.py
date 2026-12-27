@@ -32,8 +32,9 @@ _BASE = "/nightly/linux/x86_64/latest/"
 _INDEX = ".index-extended"
 CORE_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_+-]{0,80}")
 MAX_SIZE = 640 * 1024**2
-_MAX_ZIP = 256 * 1024**2
+MAX_ZIP = 256 * 1024**2
 _CHUNK = 256 * 1024
+SPACE_RESERVE = 8 * 1024**2
 _LIBRETRO_EXPORTS = {
     "retro_init", "retro_deinit", "retro_api_version", "retro_reset", "retro_run",
     "retro_set_environment", "retro_set_video_refresh", "retro_set_audio_sample",
@@ -62,6 +63,21 @@ def check(cancel):
         raise CoreUpdateError("cancelled")
 
 
+def available(fd):
+    space = os.fstatvfs(fd)
+    return space.f_bavail * space.f_frsize
+
+
+def require_space(stream, size):
+    """Measure the actual output volume. In-memory index reads use no disk."""
+    try:
+        fd = stream.fileno()
+    except io.UnsupportedOperation:
+        return
+    if available(fd) < size + SPACE_RESERVE:
+        raise CoreUpdateError("space")
+
+
 def _transfer(name, stream, limit, cancel, progress=None):
     """Use one TLS origin. No redirects, server-supplied paths or resumptions."""
     check(cancel)
@@ -80,8 +96,14 @@ def _transfer(name, stream, limit, cancel, progress=None):
             raise CoreUpdateError("invalid")
         total = int(length) if length else 0
         count = 0
+        checkpoint = 0
         while True:
             check(cancel)
+            if count >= checkpoint and name != _INDEX:
+                # The index has no sizes. Check the actual ZIP length as soon
+                # as the server supplies it and again during large transfers.
+                require_space(stream, total - count if total else _CHUNK)
+                checkpoint = count + (8 * 1024**2 if total else _CHUNK)
             if time.monotonic() > deadline:
                 raise CoreUpdateError("network")
             try:
@@ -130,7 +152,7 @@ def _extract(stream, key, build, target, cancel=None, progress=None) -> str:
     """Bound ZIP metadata before parsing. Never extract a filesystem path."""
     size = stream.seek(0, os.SEEK_END)
     end = struct.Struct("<4s4H2LH")
-    if not end.size + 20 <= size <= _MAX_ZIP:
+    if not end.size + 20 <= size <= MAX_ZIP:
         raise CoreUpdateError("invalid")
     # Reject a ZIP64 locator that could replace the bounded size and offset.
     stream.seek(-end.size - 20, os.SEEK_END)
@@ -152,6 +174,8 @@ def _extract(stream, key, build, target, cancel=None, progress=None) -> str:
                 raise CoreUpdateError("invalid")
             if f"{item.CRC:08x}" != build.crc:
                 raise CoreUpdateError("changed")
+            # The ZIP still occupies space while this member is unpacked.
+            require_space(target, item.file_size)
             with archive.open(item) as source:
                 while block := source.read(_CHUNK):  # ZipExtFile checks CRC at EOF
                     check(cancel)
@@ -169,7 +193,7 @@ def _extract(stream, key, build, target, cancel=None, progress=None) -> str:
 def download(key, build, archive, target, cancel=None, progress=None, *, builds=None) -> str:
     if not CORE_ID.fullmatch(key) or (index(cancel) if builds is None else builds).get(key) != build:
         raise CoreUpdateError("changed")
-    _transfer(key + CORE_SUFFIX + ".zip", archive, _MAX_ZIP, cancel, progress)
+    _transfer(key + CORE_SUFFIX + ".zip", archive, MAX_ZIP, cancel, progress)
     return _extract(archive, key, build, target, cancel, progress)
 
 

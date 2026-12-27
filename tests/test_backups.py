@@ -337,6 +337,160 @@ class BackupTests(unittest.TestCase):
         backups.restore(self.paths, safety)
         self.assertEqual(self.file.read_bytes(), b"current")
 
+    def test_selective_restore_and_undo_keep_other_systems_slots_and_settings(self):
+        chosen = self.put(self.paths.saves / "psx/Adventure/Slot 1.srm", b"earlier")
+        other = self.put(chosen.with_name("Slot 2.srm"))
+        self.put(self.file)
+        self.put(self.edge)
+        backups.save_preferences(self.paths, backups.Preferences(automatic=False))
+        item = backups.create(self.paths)
+        files, settings = backups.browse(self.paths, item)
+        self.assertTrue(settings)
+        key = "psx/Adventure/Slot 1.srm"
+        self.assertIn(backups.SavedFile(key, 7), files)
+        self.assertEqual(len(files), 3)
+        for path in (chosen, other, self.file, self.edge):
+            self.put(path, b"current")
+        safety = backups.restore(self.paths, item, saves={key})
+        self.assertEqual(chosen.read_bytes(), b"earlier")
+        for path in (other, self.file, self.edge):
+            self.assertEqual(path.read_bytes(), b"current")
+        self.assertEqual((safety.reason, safety.scope), ("selection", "saves"))
+        self.assertEqual(backups.browse(self.paths, safety), ([backups.SavedFile(key, 7)], False))
+        backups.restore(self.paths, safety, saves={key})
+        self.assertEqual(chosen.read_bytes(), b"current")
+
+    def test_incremental_reports_file_sizes_and_restores_exact_folder_without_newer_files(self):
+        backups.save_preferences(self.paths, backups.Preferences(schedule="core"))
+        root = self.paths.saves
+        a = self.put(root / "snes/Adventure/a.srm", b"x" * 2049)
+        b = self.put(root / "snes/Adventure/b.srm", b"x" * 2049)
+        c = self.put(root / "snes/Adventure 2/a.srm", b"")
+        item = backups.before_core_update(self.paths)
+        files, settings = backups.browse(self.paths, item)
+        self.assertFalse(settings)
+        self.assertEqual(sorted(f.size for f in files), [0, 2049, 2049])
+        a.unlink()
+        self.put(b, b"current")
+        self.put(c, b"new")
+        extra = self.put(root / "snes/Adventure/c.srm", b"later")
+        safety = backups.restore(self.paths, item, saves={f.path for f in files if f.path.startswith("snes/Adventure/")})
+        self.assertEqual((a.read_bytes(), b.read_bytes()), (b"x" * 2049,) * 2)
+        self.assertEqual((c.read_bytes(), extra.read_bytes()), (b"new", b"later"))
+        self.assertEqual(backups.browse(self.paths, safety), ([backups.SavedFile("snes/Adventure/b.srm", 7)], False))
+
+    def test_system_snapshots_restore_only_their_own_paths_and_keep_settings(self):
+        for provider, system, config in (("xenia-edge", "xbox360", self.edge),
+                                         ("shadps4", "shadps4", self.paths.emulator_configs / "shadPS4/main.ini")):
+            with self.subTest(system=system):
+                key = system + "/user/save"
+                chosen = self.put(self.paths.saves / key)
+                self.put(config, b"previous")
+                item = backups.before_update(self.paths, provider)
+                self.assertEqual(backups.browse(self.paths, item), ([backups.SavedFile(key, 5)], True))
+                self.put(chosen, b"current")
+                self.put(config, b"changed")
+                with self.assertRaises(backups.BackupError):
+                    backups.restore(self.paths, item, saves={"user/save"})
+                safety = backups.restore(self.paths, item, saves={key})
+                self.assertEqual(chosen.read_bytes(), b"first")
+                self.assertEqual(config.read_bytes(), b"changed")
+                self.assertEqual(backups.browse(self.paths, safety), ([backups.SavedFile(key, 7)], False))
+
+    def test_selection_rejects_unsaved_paths_partial_misses_settings_and_late_links(self):
+        save = self.put(self.paths.saves / "psx/a.srm")
+        self.put(self.edge)
+        item = backups.create(self.paths)
+        files, _ = backups.browse(self.paths, item)
+        key = files[0].path
+        self.put(save, b"current")
+        for selection in (set(), key, [None], {"psx"}, {key, "psx/missing"}, {"psx//a.srm"}, {str(save)}, {"../a.srm"},
+                          {"Xenia/" + self.edge.name}):
+            with self.subTest(selection=selection), self.assertRaises(backups.BackupError):
+                backups.restore(self.paths, item, saves=selection)
+        self.assertEqual(backups.snapshots(self.paths), [item])
+        self.assertEqual(save.read_bytes(), b"current")
+        save.unlink()
+        extra = self.put(self.home / "external-file", b"keep")
+        save.symlink_to(extra)
+        with self.assertRaises(ValueError):
+            backups.restore(self.paths, item, saves={key})
+        self.assertEqual(extra.read_bytes(), b"keep")
+
+    def test_selective_restore_rolls_back_new_files_and_keeps_recovery_copy_on_failure(self):
+        root = self.paths.saves
+        missing = self.put(root / "psx/a")
+        existing = self.put(root / "psx/b")
+        other = self.put(root / "psx/c")
+        item = backups.create(self.paths)
+        missing.unlink()
+        self.put(existing, b"current")
+        self.put(other, b"unrelated")
+        replace_file = os.replace
+
+        def fail(src, dest, *args, **kwargs):
+            if dest == existing:
+                raise OSError("test failure")
+            return replace_file(src, dest, *args, **kwargs)
+
+        with patch.object(os, "replace", side_effect=fail), self.assertRaises(OSError):
+            backups.restore(self.paths, item, saves={"psx/a", "psx/b"})
+        self.assertFalse(missing.exists())
+        self.assertEqual((existing.read_bytes(), other.read_bytes()), (b"current", b"unrelated"))
+        safety, original = backups.snapshots(self.paths)
+        self.assertEqual(original, item)
+        self.assertEqual(backups.browse(self.paths, safety), ([backups.SavedFile("psx/b", 7)], False))
+
+    def test_no_selection_write_after_low_space_changed_archive_or_busy_session(self):
+        save = self.put(self.paths.saves / "snes/game.srm")
+        item = backups.create(self.paths, "saves")
+        key = backups.browse(self.paths, item)[0][0].path
+        self.put(save, b"current")
+        with profile_session(self.paths, "retroarch", editing=False):
+            with self.assertRaises(backups.BackupError):
+                backups.browse(self.paths, item)
+            with self.assertRaises(backups.BackupError):
+                backups.restore(self.paths, item, saves={key})
+        with patch.object(backups.shutil, "disk_usage") as usage:
+            usage.return_value.free = 1
+            with self.assertRaises(backups.BackupError):
+                backups.restore(self.paths, item, saves={key})
+        self.assertEqual(backups.snapshots(self.paths), [item])
+        item.file.write_bytes(b"changed")
+        with self.assertRaises(backups.BackupError):
+            backups.browse(self.paths, item)
+        with self.assertRaises(backups.BackupError):
+            backups.restore(self.paths, item, saves={key})
+        self.assertEqual(save.read_bytes(), b"current")
+
+    def test_partial_safety_retention_cannot_displace_full_recovery_copies(self):
+        self.custom()
+        save = self.put(self.paths.saves / "snes/game.srm")
+        item = backups.create(self.paths, "saves")
+        safety = backups.restore(self.paths, item)
+        for n in range(5):
+            self.put(save, str(n).encode())
+            backups.restore(self.paths, item, saves={"snes/game.srm"})
+        snapshots = backups.snapshots(self.paths)
+        self.assertIn(safety, snapshots)
+        self.assertEqual(sum(s.reason == "selection" for s in snapshots), 3)
+
+    def test_large_save_folders_have_bounded_controller_choices_and_no_lost_files(self):
+        from embercade.backups_ui import _groups, _ROWS
+        files = [backups.SavedFile(f"snes/Game {index:05}.srm", index) for index in range(4000)]
+        stack = [files]
+        found = []
+        while stack:
+            rows = list(_groups(stack.pop(), "snes/"))
+            self.assertLessEqual(len(rows), _ROWS)
+            for name, group, bucket in rows:
+                if bucket:
+                    stack.append(group)
+                else:
+                    self.assertEqual(group[0].path, "snes/" + name)
+                    found.extend(group)
+        self.assertCountEqual(files, found)
+
     def test_manual_scopes_and_sensitive_files(self):
         self.put(self.file)
         self.put(self.edge)

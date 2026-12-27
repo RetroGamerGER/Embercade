@@ -346,6 +346,10 @@ class Wizard:
         if event.keyval == Gdk.KEY_Escape and not self.busy:
             self._back()
             return True
+        if (event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right) and not self.busy
+                and self.page == "backups" and self.backup_page.filter_by_reason(
+                    -1 if event.keyval == Gdk.KEY_Left else 1)):
+            return True
         if event.keyval in (Gdk.KEY_Up, Gdk.KEY_Down) and not self.busy:
             self._focus_step(-1 if event.keyval == Gdk.KEY_Up else 1)
             return True
@@ -378,6 +382,9 @@ class Wizard:
             elif self.folder_dialog is not None:
                 self._folder_input(button)
             elif not self.busy:
+                if (button in {"left", "right"} and self.page == "backups"
+                        and self.backup_page.filter_by_reason(-1 if button == "left" else 1)):
+                    return True
                 if button in {"up", "down"}:
                     self._focus_step(-1 if button == "up" else 1)
                 elif button in {"left", "b"}:

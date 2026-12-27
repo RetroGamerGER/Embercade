@@ -181,3 +181,9 @@ overrides for that game only. Configuration mode receives no overrides.
 Patch 0052 stops overwriting an explicit PCSX2 shutdown confirmation choice.
 Fresh Embercade profiles keep the existing default. The native hotkey uses
 `ShutdownVM`. Any memory card busy warning depends on the installed PCSX2.
+
+## Display changes in 1.0.18
+
+Patch 0053 adds two vertical resolution choices for Xenia Edge. Patch 0054
+fits compatible RetroArch side panels around 4:3 content on narrower
+displays. The original artwork and layouts stay intact.

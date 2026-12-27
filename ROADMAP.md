@@ -90,26 +90,14 @@ save single scrapes promptly and handle service limits. Keep long dialog
 choices reachable with the D-pad and fit existing standalone bezels to
 narrower screens. See [project state](docs/PROJECT_STATE.md).
 
-### Other ideas for later review — stability first
+## 1.0.18 — game versions, discs and maintenance
 
-1. **Check free space before a batch.** Include space for downloads,
-   extracted cores and rollback copies. Label estimates clearly and
-   recheck space before each replacement. Keep completed updates if space
-   runs out and explain how to continue.
-2. **Resume after closing Embercade.** Remember unfinished cores from
-   the last batch across restarts. On request, recheck only those cores,
-   respect holds and rollbacks, and ask before downloading.
-
-### More ideas to consider
-
-- **Show where a core comes from.** In the game's existing System Check,
-  show whether Embercade manages the selected core, uses an external copy
-  or follows a manual override. Explain where to update it.
-- **Find a backup faster.** In Restore Backup, use left and right to
-  filter by reason, including manual, scheduled and pre-update copies.
-  Default to all backups and keep the restore confirmation.
-
-Keep the main menu unchanged. These ideas remain open for future releases.
+Group complete multi-disc sets and same-title releases across file formats
+by default. Include special editions and demos and favor regular releases. Offer
+independent switches, a preferred region and per-game choices in existing menus.
+Check available space for batch updates, remember unfinished cores and
+show the active core source. Filter backups by reason and restore selected
+saves with a safety copy. See [project state](docs/PROJECT_STATE.md).
 
 ## 1.1.0 — planned distribution support
 

@@ -146,6 +146,35 @@ class HotkeyGeneratorTests(unittest.TestCase):
         (folder / "PCSX2.ini").write_text("[Hotkeys]\nSaveStateToSlot = Keyboard/Home\n")
         self.assertEqual(self._ini()["Hotkeys"]["SaveStateToSlot"], "Keyboard/Home")
 
+    def test_gamescope_ps2_native_shutdown_retains_control_while_card_is_busy(self):
+        """A child simulates a delayed card write without a BIOS or game."""
+        from embercade.launcher import LaunchPlan, run_launch
+
+        os.environ["GAMESCOPE_WAYLAND_DISPLAY"] = "gamescope-test"
+        card = self.home / "test-card"
+        for confirm in (False, True):
+            with self.subTest(confirm=confirm):
+                folder = self.home / "inis"
+                folder.mkdir(exist_ok=True)
+                (folder / "PCSX2.ini").write_text(f"[UI]\nConfirmShutdown = {str(confirm).lower()}\n")
+                ini = self._ini()
+                self.assertEqual(ini.getboolean("UI", "ConfirmShutdown"), confirm)
+                self.assertEqual(ini["Hotkeys"]["ShutdownVM"], "SDL-3/Back & SDL-3/Start")
+                command = (sys.executable, "-IB", "-c",
+                           "import time\nwith open('test-card', 'wb') as card:\n"
+                           "    card.write(b'busy')\n    card.flush()\n    time.sleep(0.1)\n"
+                           "    card.write(b'-complete')\n")
+                plan = LaunchPlan(command, dict(os.environ), Path(sys.executable), None, self.home / "absent",
+                                  controller=self.pad, system="ps2", emulator="pcsx2", working_directory=self.home)
+                with patch("embercade.standalone_decoration.resolve_decoration", return_value=None), \
+                        patch("embercade.launcher.controller_exit_bridge") as bridge, \
+                        patch("embercade.launcher._request_process_exit") as interrupt:
+                    self.assertEqual(run_launch(plan), 0)
+                    bridge.assert_not_called()
+                    interrupt.assert_not_called()
+                self.assertEqual(card.read_bytes(), b"busy-complete")
+                card.unlink()
+
     def test_dolphin_extra_button_translation_and_hat_axes(self):
         profile = self._profile(modifier="b12", screenshot="b13")
         config = ConfigParser(interpolation=None)

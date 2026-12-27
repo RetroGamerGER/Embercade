@@ -370,6 +370,8 @@ class SystemCheck:
         except CoreResolutionError:
             pass  # The normal route check reports missing cores and recovery actions.
         else:
+            rows.insert(1, Check("good", tr("Core source", "Core-Quelle"),
+                                 *self._core_source(resolved.source, resolved.path)))
             if resolved.source == "embercade-managed":
                 date, timestamp = installed_info(self.paths, resolved.path.name.removesuffix(CORE_SUFFIX))
                 if timestamp:
@@ -456,6 +458,25 @@ class SystemCheck:
             return (found, Check("unknown", label, tr("Check incomplete", "Prüfung unvollständig"), advice))
         return (found, Check("good", label, tr("Available", "Vorhanden")))
 
+    def _core_source(self, source: str, path: Path) -> tuple[str, str]:
+        from embercade.core_updates import is_managed
+        tr = self.tr
+        if is_managed(self.paths, source, path):
+            return (tr("Managed by Embercade", "Von Embercade verwaltet"),
+                    tr("Updates & Downloads → RetroArch Core Updates",
+                       "Updates & Downloads → RetroArch-Core-Updates"))
+        if source == "embercade-override":
+            return (tr("Custom core file", "Manuell festgelegte Core-Datei"),
+                    tr("Update the selected file at its source.",
+                       "Aktualisiere die gewählte Datei an ihrem Speicherort."))
+        if source in ("system-fallback", "retroarch-system-config"):
+            return (tr("System installation", "Systeminstallation"),
+                    tr("Check for updates in your system's package manager.",
+                       "Prüfe die Paketverwaltung deines Systems auf Updates."))
+        return (tr("External folder or NAS", "Externer Ordner oder NAS"),
+                tr("Update in the original folder or import a copy under RetroArch Core Updates.",
+                   "Im Originalordner aktualisieren oder unter RetroArch-Core-Updates eine Kopie übernehmen."))
+
     def _core(self, core: str) -> Check:
         tr = self.tr
         if not re.fullmatch(r"[a-zA-Z0-9_+.-]+", core):
@@ -463,7 +484,8 @@ class SystemCheck:
                          tr("Check the core selection.", "Prüfe den gewählten Core."), "emulator")
         status = inspect_core(self.core_resolver, core)
         if status["available"]:
-            return Check("good", "Core", core)
+            source = self._core_source(status["source"], Path(status["path"]))[0] if status.get("path") else ""
+            return Check("good", "Core", core, source)
         reason = status["reason"]
         if reason == "CORE_MISSING":
             filenames = ", ".join(self.core_resolver.expected_binary(n)

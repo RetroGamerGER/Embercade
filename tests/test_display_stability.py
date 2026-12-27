@@ -113,7 +113,7 @@ class RetroArchDisplayTests(unittest.TestCase):
         with Image.open(self.adapted) as image:
             self.assertEqual(image.getpixel((0, 120))[:3], (231, 30, 40))
         self.info.write_text(self.info.read_text().replace('"left": 24', '"left": 26'))
-        self.assertEqual(self.render((384, 240))["custom_viewport_x"], 52)
+        self.assertEqual(self.render((384, 240))["custom_viewport_x"], 35)
         self.adapted.write_bytes(initial[:42])
         self.render((384, 216))
         with Image.open(self.adapted) as repaired:
@@ -130,12 +130,58 @@ class RetroArchDisplayTests(unittest.TestCase):
                 with Image.open(self.adapted) as image:
                     self.assertIsNone(ImageChops.difference(image, reference).getbbox(alpha_only=False))
                 self.assertEqual(pal, rgba)
-                y = (height - width * 9 // 16) // 2
-                self.assertEqual(pal["custom_viewport_x"], width // 8)
-                self.assertEqual(pal["custom_viewport_y"], y)
-                self.assertEqual(pal["custom_viewport_width"], width * 3 // 4)
-                self.assertEqual(pal["custom_viewport_height"], height - 2 * y)
-                self.assertAlmostEqual(pal["video_message_pos_y"], 0.158 if y else 0.12)
+                expected_width = round(height * 4 / 3)
+                left = round((width - expected_width) / 2)
+                self.assertEqual(pal["custom_viewport_x"], left)
+                self.assertEqual(pal["custom_viewport_y"], 0)
+                self.assertEqual(pal["custom_viewport_width"], expected_width)
+                self.assertEqual(pal["custom_viewport_height"], height)
+                self.assertAlmostEqual(pal["video_message_pos_y"], 0.12)
+                self.assertEqual(reference.getpixel((0, 0))[:3], (231, 30, 40))
+                self.assertEqual(reference.getpixel((width - 1, height - 1))[:3], (231, 30, 40))
+                # The single 16:9 resize anti-aliases the outer edge.
+                edge = int(width * 9 == height * 16)
+                self.assertIsNone(reference.getchannel("A").crop(
+                    (left + edge, 0, left + expected_width - edge, height)).getbbox())
+
+    def test_16_10_fits_both_outer_edges_and_preserves_the_unscaled_game_ratio(self):
+        image = Image.new("RGBA", (1920, 1080), "blue")
+        image.paste((0, 0, 0, 0), (250, 14, 1655, 1064))
+        image.paste("red", (0, 0, 16, 1080))
+        image.paste("green", (1904, 0, 1920, 1080))
+        image.save(self.png)
+        original = self.png.read_bytes()
+        self.info.write_text(json.dumps({
+            "width": 1920, "height": 1080, "left": 250, "right": 265,
+            "top": 14, "bottom": 16, "messagex": 0.22, "messagey": 0.12,
+        }))
+        for size, expected in (((1280, 800), (116, 10, 1041, 778)),
+                               ((2560, 1600), (233, 21, 2081, 1556)),
+                               ((2560, 1440), (333, 19, 1873, 1400))):
+            with self.subTest(size=size):
+                settings = self.render(size)
+                box = tuple(settings["custom_viewport_" + k] for k in ("x", "y", "width", "height"))
+                self.assertEqual(box, expected)
+                x, y, width, height = box
+                self.assertAlmostEqual(width / height, 1405 / 1050, delta=0.002)
+                self.assertLess(x / size[0], settings["video_message_pos_x"])
+                self.assertLess(settings["video_message_pos_x"], (x + width) / size[0])
+                with Image.open(self.adapted) as output:
+                    self.assertEqual(output.size, size)
+                    self.assertEqual(output.getpixel((0, 0)), (255, 0, 0, 255))
+                    self.assertEqual(output.getpixel((size[0] - 1, size[1] - 1)), (0, 128, 0, 255))
+                    self.assertIsNone(output.getchannel("A").crop(
+                        (x + 2, y + 2, x + width - 2, y + height - 2)).getbbox())
+        self.assertEqual(self.png.read_bytes(), original)
+
+    def test_special_frames_and_non_custom_ratios_keep_the_original_padding(self):
+        for settings in ({"ratio": "4/3"}, {"ratio": "core"}):
+            self.assertEqual(self.render((320, 200), **settings)["custom_viewport_y"], 10)
+        self.assertEqual(self.render((320, 200), ratio="custom")["custom_viewport_y"], 0)
+        self.info.write_text(self.info.read_text().replace('"left": 24', '"left": 55'))
+        self.assertEqual(self.render((320, 200))["custom_viewport_y"], 10)
+        self.info.unlink()
+        self.assertGreater(self.render((320, 200))["custom_viewport_y"], 0)
 
     def test_explicit_stretch_replaces_padded_image_and_aligns_aperture(self):
         self.render((320, 200))

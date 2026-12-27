@@ -1,0 +1,41 @@
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -554,4 +554,9 @@
+ 	std::string command = system->getLaunchCommand(emulator, core);
+ 
++	// Core metadata may advertise Netplay even though the desktop launcher
++	// cannot accept it. Never send lobby data through the shell or its logs.
++	if (options.netPlayMode != DISABLED && command.rfind("\"/app/bin/embercade\" launch ", 0) == 0)
++		return "";
++
+ 	if (forceCore)
+ 	{
+@@ -680,5 +685,11 @@
+ 	std::string command = getlaunchCommand(options);
+ 	if (command.empty())
++	{
++		if (options.netPlayMode != DISABLED)
++			window->pushGui(new GuiMsgBox(window,
++				_("Netplay is unavailable in Embercade. Disable Netplay to play locally."),
++				_("OK"), nullptr, GuiMsgBoxIcon::ICON_WARNING));
+ 		return false;
++	}
+ 
+ 	AudioManager::getInstance()->deinit();
+@@ -694,6 +705,4 @@
+ 
+ 	time_t tstart = time(NULL);
+-
+-	LOG(LogInfo) << "	" << command;
+ 
+ 	auto p2kConv = convertP2kFile();
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -172,4 +172,7 @@
+ msgstr "NETPLAY"
+ 
++msgid "Netplay is unavailable in Embercade. Disable Netplay to play locally."
++msgstr "Netplay ist in Embercade nicht verfügbar. Deaktiviere Netplay, um lokal zu spielen."
++
+ msgid "SEARCH"
+ msgstr "SUCHE"

@@ -55,7 +55,7 @@ class XeniaProfileSlotTests(unittest.TestCase):
             '<inputList><inputConfig type="joystick" deviceName="Pad" deviceGUID="abc"/></inputList>'
         )
 
-    def generate(self, provider, count, rom):
+    def generate(self, provider, count, rom, **settings):
         argv = ["batocera-launch", "-system", "xbox360", "-rom", str(rom)]
         for slot in range(1, count + 1):
             device = ControllerDevice(slot + 3, "abc", "Pad", self.home / f"event{slot}", 12, 1, 6, "")
@@ -64,10 +64,23 @@ class XeniaProfileSlotTests(unittest.TestCase):
             parsed = self.arguments.parse(8)
         pads = self.controller.Controller.load_for_players(parsed.players)
         self.assertEqual(len(pads), count)
-        session = SimpleNamespace(rom=parsed.rom, controllers=pads, config=self.settings({}),
+        session = SimpleNamespace(rom=parsed.rom, controllers=pads, config=self.settings(settings),
                                   config_dir=self.home / provider)
         command = asyncio.run(self.generators[provider].configure(session))
         return [translate_provider_argument(str(arg), {}) for arg in command.args]
+
+    def test_edge_vertical_and_legacy_scales_change_rendering_only(self):
+        profile = self.home / "xenia-edge/xenia-edge.config.toml"
+        for value, pair in ((None, (1, 1)), ("1x2", (1, 2)), ("1x3", (1, 3)),
+                            ("2", (2, 2)), ("3", (3, 3)), ("1", (1, 1)),
+                            ("4", (4, 4)), ("1x", (1, 1)), ("0", (1, 1))):
+            with self.subTest(value=value):
+                settings = {} if value is None else {"xenia_edge_resolution_scale": value}
+                self.generate("xenia-edge", 1, self.game, **settings)
+                config = tomllib.loads(profile.read_text())
+                self.assertEqual(config["Console"]["internal_display_resolution"], 8)
+                self.assertEqual(tuple(config["GPU"]["draw_resolution_scale_" + axis]
+                                       for axis in "xy"), pair)
 
     def test_only_unused_slots_are_suppressed_for_each_game_launch(self):
         profiles = {f"logged_profile_slot_{i}_xuid": f"E00000000000000{i}" for i in range(4)}

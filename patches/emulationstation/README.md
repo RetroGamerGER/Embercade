@@ -90,3 +90,13 @@ and [request limits](https://github.com/batocera-linux/batocera-emulationstation
 It uses the existing loading indicator, commit queue and controller grid.
 The desktop revision guard checks the list loaded into memory and the
 commit queue checks the destination again before publication.
+
+## Library and launch changes in 1.0.18
+
+Patch 0030 groups versions and disc sets in filtered system lists. The
+controller menus select original game files and store preferences locally.
+Named discs retain their labels. The grouping and selection tests compile
+the same library header directly from the patch.
+
+Patch 0031 omits the launch command from the frontend log and stops
+unsupported netplay requests before adding any lobby credentials.

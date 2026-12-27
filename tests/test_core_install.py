@@ -207,6 +207,15 @@ class CoreInstallation(unittest.TestCase):
         self.assertFalse(self.active.exists())
         self.assertEqual((self.cores / ("fbneo" + CORE_SUFFIX)).read_bytes(), NEW)
 
+    def test_low_space_while_unpacking_stops_remaining_downloads(self):
+        self.games("mame", "neogeo")
+        selected = setup.preview(self.path)
+        self.transfer.reset_mock()
+        with patch.object(core_release, "available", return_value=0):
+            self.assertEqual(setup.install(self.path, selected), setup.Result((), (), "space"))
+        self.assertEqual(self.transfer.call_count, 2)
+        self.assertFalse(any(self.cores.glob("*" + CORE_SUFFIX)))
+
     def test_invalid_binary_and_profile_lock(self):
         self.games("mame")
         selected = setup.preview(self.path)
