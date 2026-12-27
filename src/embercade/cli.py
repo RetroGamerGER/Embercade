@@ -245,6 +245,9 @@ def _parser() -> argparse.ArgumentParser:
     core_updates.add_argument("--language", choices=("de", "en"))
     settings = subparsers.add_parser("settings", help="edit one setting or open a download page")
     settings.add_argument("--section", required=True, choices=SETTINGS_SECTIONS)
+    for command in (edit, settings):
+        command.add_argument("--game-system")
+        command.add_argument("--game-rom")
     wizard = subparsers.add_parser("wizard", help="open the graphical first-run setup")
     wizard.add_argument("--section", choices=WIZARD_SECTIONS, help="edit a single setting")
     install = subparsers.add_parser("install", help=argparse.SUPPRESS)
@@ -325,6 +328,7 @@ def _parser() -> argparse.ArgumentParser:
     launch = subparsers.add_parser("launch", help="launch a game through the desktop Batocera runtime")
     launch.add_argument("--system", required=True)
     launch.add_argument("--rom", required=True, type=Path)
+    launch.add_argument("--disc-set", help=argparse.SUPPRESS)
     launch.add_argument("--once-core", help="use this installed Libretro core for this launch only")
     launch.add_argument("--dry-run", action="store_true", help="generate config and print the emulator command")
     launch.add_argument(
@@ -576,8 +580,17 @@ def main(argv: list[str] | None = None) -> int:
 
     base_paths = EmbercadePaths.from_environment()
     config_path = args.config
+    game = None
+    if args.command == "settings" or (args.command == "system-check" and args.check_command == "setup"):
+        from embercade.game_saves import requested
+        try:
+            game = requested(args.section, args.game_system, args.game_rom)
+        except ValueError:
+            return 2
     if args.command == "system-check" and args.check_command == "setup":
         from embercade.production import request_setup
+        if game is not None:
+            return request_setup(base_paths, args.section, game=game)
         return request_setup(base_paths, args.section)
     if config_path is None and args.command in ("launch", "emulator-settings", "system-check"):
         session_config = os.environ.get("EMBERCADE_SESSION_CONFIG")
@@ -606,6 +619,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 module = "embercade.first_run_ui"
                 options = ["--section", args.section] if args.section else []
+                if args.command == "settings" and game is not None:
+                    options.extend(["--game-system", game.system, "--game-rom", game.rom])
             result = subprocess.run(
                 ["/usr/bin/python", "-B", "-m", module, "--config", str(config_path), *options],
                 env=environment, check=False,
@@ -984,9 +999,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(error))
 
     if args.command == "start":
-        def open_setup(section: str | None = None) -> int:
+        from embercade.game_saves import Game
+
+        def open_setup(section: str | Game | None = None) -> int:
             nonlocal reopen
             reopen = section is not None
+            if isinstance(section, Game):
+                return main(["--config", str(config_path), "settings", "--section", "backups",
+                             "--game-system", section.system, "--game-rom", section.rom])
             if section == "core-updates":
                 return main(["--config", str(config_path), "core-updates"])
             if section:
@@ -1485,7 +1505,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.system == "xbox360" and not args.dry_run:
                     from embercade.backups import prepare_xenia_session
                     prepare_xenia_session(paths, plan.emulator, os.environ)
-                status = run_launch(plan)
+                from embercade.disc_sets import with_disc_set
+                with with_disc_set(plan, paths.runtime, args.disc_set) as launch:
+                    status = run_launch(launch)
                 if not args.dry_run and status not in (0, -2, -9, -15, 130, 137, 143):
                     # Preserve normal controller exits and Batocera's documented
                     # startup diagnoses. Unknown failures get no guessed cause.

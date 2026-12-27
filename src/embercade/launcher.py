@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 from typing import Any, Mapping
@@ -11,6 +12,7 @@ import os
 import signal
 import shutil
 import subprocess
+import tempfile
 
 from embercade.azahar import AzaharConfigError, sync_azahar_system_language
 from embercade.batocera_config import BatoceraConfigError, BatoceraSystemChoice, resolve_system_choice
@@ -18,7 +20,7 @@ from embercade.bios_inventory import inspect_opera_bios
 from embercade.controller import ControllerDevice
 from embercade.controller_exit import ControllerExitError, controller_exit_bridge, forwarded_chord
 from embercade.exit_hotkey import EXIT_HOTKEYS, launch_hotkeys, resolve_exit_hotkey
-from embercade.cores import CoreResolutionError, LibretroCoreResolver, game_core_ids
+from embercade.cores import CORE_SUFFIX, CoreResolutionError, LibretroCoreResolver, game_core_ids
 from embercade.display import DisplayResolutionError, current_resolution
 from embercade.executables import ExecutableResolutionError, ExecutableResolver, ProviderType
 from embercade.paths import EmbercadePaths
@@ -128,6 +130,8 @@ class LaunchPlan:
     provider_type: ProviderType | None = None
     working_directory: Path | None = None
     controller_hotkeys: Mapping[str, str] | None = None
+    core_trial: tuple[EmbercadePaths, str] | None = None
+    once_core: bool = False
 
     @property
     def retroarch(self) -> Path:
@@ -237,6 +241,7 @@ def prepare_launch_layout(paths: EmbercadePaths, project_root: Path) -> None:
 def emulator_environment(paths: EmbercadePaths, source_env: Mapping[str, str]) -> dict[str, str]:
     """Keep desktop sockets reachable when switching to the emulator XDG roots."""
     launch_env = dict(source_env)
+    launch_env.pop("EMBERCADE_DISC_PLAYLIST", None)
     launch_env.pop("PYTHONPATH", None)
     host_runtime_dir = launch_env.get("XDG_RUNTIME_DIR")
     if host_runtime_dir and Path(host_runtime_dir).is_absolute():
@@ -376,6 +381,7 @@ def create_launch_plan(
     core: Path | None = None
     core_name: str | None = None
     core_dir = Path("/usr/lib/libretro")
+    trial_digest = ""
     libretro_share = _configured_path(config, "share", runtime.share / "libretro")
     effective_emulator = executable_name
     if system in SIMPLE_LIBRETRO_SYSTEMS:
@@ -405,21 +411,30 @@ def create_launch_plan(
             if once_core is not None:
                 # The menu may be stale. Recheck the packaged allowlist and the
                 # resolved binary without modifying any Batocera preferences.
-                from embercade import core_release
+                from embercade import core_release, core_updates
 
                 relative = Path("resources/emulationstation/es_systems.cfg")
                 catalog = runtime.project_root / relative
                 if runtime.installed_root is None and not catalog.is_file():
                     catalog = runtime.project_root / ".work/stage/share/embercade" / relative
-                if once_core not in game_core_ids(catalog, system, rom):
+                requested, trial_digest = core_updates.split_trial(once_core)
+                if requested not in game_core_ids(catalog, system, rom):
                     raise CoreResolutionError("Core not supported for this game")
-                core_name = once_core
+                core_name = requested
             elif system == "mame" and not choice.core_forced:
                 from embercade.mame import select_core
 
                 core_name = select_core(rom, core_name, resolver)
-            core = resolver.resolve(core_name).path
-            if once_core is not None:
+            resolved = resolver.resolve(core_name)
+            core = resolved.path
+            if trial_digest:
+                if not core_updates.is_managed(paths, resolved.source, core):
+                    raise CoreResolutionError("Core trial requires a managed copy")
+                if dry_run:
+                    versions = core_updates.installed_versions(paths, core.name.removesuffix(CORE_SUFFIX))
+                    if trial_digest != versions.previous_sha256:
+                        raise CoreResolutionError("Previous core is unavailable")
+            elif once_core is not None:
                 try:
                     with core.open("rb") as stream:
                         core_release.inspect(stream)
@@ -461,6 +476,7 @@ def create_launch_plan(
     except ResourceError as error:
         raise LaunchError(str(error), reason="runtime") from error
     launch_env = emulator_environment(paths, source_env)
+    launch_env.pop("EMBERCADE_TRIAL_CONFIG", None)
     # Never accept a parent process' stale P1 selection. The frontend can
     # have edited a mapping or changed player order since the previous game.
     launch_env.pop("EMBERCADE_HOTKEYS", None)
@@ -629,6 +645,8 @@ def create_launch_plan(
         dry_run=dry_run,
         emulator=effective_emulator,
         core_name=core_name,
+        core_trial=(paths, trial_digest) if trial_digest else None,
+        once_core=once_core is not None,
         controller_hotkeys=bindings,
         provider_type=executable_resolution.provider_type,
         working_directory=(
@@ -642,8 +660,26 @@ def run_launch(plan: LaunchPlan) -> int:
     """Run synchronously so the frontend resumes only after launcher cleanup."""
     if not plan.dry_run and (notice := plan.environment.get("EMBERCADE_LAUNCH_NOTICE_PATH")):
         Path(notice).unlink(missing_ok=True)
-    with standalone_decoration(plan):
-        return _run_launch(plan)
+    with ExitStack() as stack:
+        if plan.core_trial:
+            from embercade import core_updates, emulator_install
+
+            paths, digest = plan.core_trial
+            try:
+                trial = stack.enter_context(core_updates.trial_copy(paths, plan.core, digest))
+            except (OSError, core_updates.CoreUpdateError, emulator_install.InstallError) as error:
+                raise LaunchError("Cannot verify the previous core", reason="core") from error
+            plan = replace(plan, core=trial, environment=dict(plan.environment, EMBERCADE_LIBRETRO_CORE=str(trial)))
+        if plan.once_core:
+            # Last --appendconfig wins, including over per-game defaults. Avoid
+            # loading or overwriting an auto-state written by a different build.
+            override = stack.enter_context(tempfile.NamedTemporaryFile(
+                mode="w", encoding="ascii", dir="/tmp", prefix="embercade-once-", suffix=".cfg"))
+            override.write('savestate_auto_load = "false"\nsavestate_auto_save = "false"\n')
+            override.flush()
+            plan = replace(plan, environment=dict(plan.environment, EMBERCADE_TRIAL_CONFIG=override.name))
+        with standalone_decoration(plan):
+            return _run_launch(plan)
 
 
 def _run_launch(plan: LaunchPlan) -> int:

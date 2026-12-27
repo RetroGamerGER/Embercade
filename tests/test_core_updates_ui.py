@@ -57,6 +57,14 @@ class CoreWindowTests(unittest.TestCase):
     def labels(self):
         return [button.label for button in self.w.buttons]
 
+    def press(self, *buttons):
+        for key in buttons:
+            # Release before a new press, including across page transitions.
+            self.pad.poll.return_value = self.pad.previous = set()
+            self.w._poll()
+            self.pad.poll.return_value = self.pad.previous = {key}
+            self.w._poll()
+
     def test_open_only_reads_local_inventory_and_preserves_profile(self):
         self.open()
         self.assertEqual(self.scan.call_count, 1)
@@ -130,14 +138,20 @@ class CoreWindowTests(unittest.TestCase):
             self.w.buttons[2].clicked()
             self.w.buttons[-1].clicked()
             self.finish()
-            self.assertTrue(self.focus.label.startswith("Snes9x  ·  Held"))
+            self.assertTrue(self.focus.label.startswith("MAME"))
+            self.assertNotIn("Snes9x", " ".join(self.labels()))
             self.assertTrue(hold.call_args.args[2])
-            self.focus.clicked()
+            self.w.back()
+            self.w.buttons[-2].clicked()
+            self.assertTrue(self.labels()[1].startswith("Snes9x  ·  Held"))
+            self.w.buttons[1].clicked()
             self.assertEqual(self.labels(), ["Back", "Allow updates"])
             self.w.buttons[-1].clicked()
             self.finish()
             self.assertFalse(hold.call_args.args[2])
             self.assertTrue(self.focus.label.startswith("Snes9x"))
+            self.w.back()
+            self.w.buttons[1].clicked()
             self.assertTrue(self.labels()[0].startswith("Update all"))
         self.update.assert_not_called()
 
@@ -243,7 +257,7 @@ class CoreWindowTests(unittest.TestCase):
         self.scan.side_effect = cores.CoreUpdateError("network")
         self.w.buttons[0].clicked()
         self.finish()
-        self.assertFalse(any("Different builds" in text for text in self.labels()))
+        self.assertFalse(any("Available updates" in text for text in self.labels()))
         self.w.buttons[-2].clicked()
         self.focus.clicked()
         self.assertEqual(self.labels(), ["Check for updates", "Back", "Keep this version"])
@@ -274,6 +288,63 @@ class CoreWindowTests(unittest.TestCase):
         self.finish()
         self.gtk.main_quit.assert_called_once()
         self.assertTrue(self.scan.call_args.kwargs["cancel"]())
+
+    def test_available_only_keeps_older_skipped_and_held_under_installed(self):
+        self.open("en")
+        self.scan.return_value = [replace(CHANGED, installed_date="2026-03-04"),
+                                  replace(SNES, remote_crc="ab123456", skipped=True),
+                                  replace(FBNEO, remote_crc="aa123456", installed_date="2027-01-01",
+                                          date="2026-02-01"),
+                                  replace(CHANGED, id="held", pinned=True)]
+        self.focus.clicked()
+        self.finish()
+        self.assertEqual(len(self.labels()), 2)
+        self.assertIn("2026-03-04 → 2026-03-05", self.focus.label)
+        self.w.back()
+        self.assertEqual(self.focus.label, "Available updates  ·  1")
+        self.w.buttons[-2].clicked()
+        self.assertEqual(len(self.labels()), 5)
+        for mark in ("Older", "Skipped", "Held"):
+            self.assertIn(mark, " ".join(self.labels()))
+        self.w.buttons[1].clicked()
+        self.assertIn("Download and install", self.labels())
+        self.assertEqual(self.focus.label, "Cancel")
+
+    def test_startup_is_opt_in_and_toggle_keeps_focus_without_network(self):
+        # Keep this independent of the installed RetroArch cores and of the
+        # staged ES catalog. Import discovery has its own integration tests.
+        with (patch.dict(ui.os.environ, {"HOME": str(self.home)}, clear=True),
+              patch.object(ui.core_adoption, "preview", return_value=())):
+            self.open()
+            self.press("down", "down")
+            self.assertEqual(self.focus.label, "Beim Start prüfen  ·  Aus")
+            self.press("a")
+            self.assertEqual(self.focus.label, "Beim Start prüfen  ·  Ein")
+            self.assertTrue(cores.check_on_startup(self.paths))
+            self.open("en")
+            self.press("down", "down")
+            self.assertEqual(self.focus.label, "Check at startup  ·  On")
+            self.press("a")
+            self.assertEqual(self.focus.label, "Check at startup  ·  Off")
+            self.assertFalse(cores.check_on_startup(self.paths))
+            self.assertFalse(any(c.kwargs["online"] for c in self.scan.call_args_list))
+
+    def test_rollback_dates_and_focus_on_repeat_visit(self):
+        self.scan.return_value = [replace(MAME, backup=True), replace(
+            FBNEO, installed_date="2026-03-07", previous_date="2026-03-02")]
+        self.open("en")
+        self.w.buttons[1].clicked()
+        self.w.buttons[1].clicked()
+        text = " ".join(c.kwargs.get("label", "") for c in self.gtk.Label.call_args_list)
+        self.assertIn("2026-03-07", text)
+        self.assertIn("2026-03-02", text)
+        self.assertEqual(self.focus.label, "Cancel")
+        self.w.back()
+        self.w.back()
+        self.assertIn("Restore previous", self.focus.label)
+        self.focus.clicked()
+        self.assertIn("FinalBurn", self.focus.label)
+        self.restore.assert_not_called()
 
     def test_held_confirm_and_controller_reconnect_do_not_install(self):
         self.open()

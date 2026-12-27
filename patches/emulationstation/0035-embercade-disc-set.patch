@@ -1,0 +1,50 @@
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -1,2 +1,3 @@
+ #include "FileData.h"
++#include "EmbercadeLibrary.h"
+ #include "EmbercadeLaunchNotice.h"
+@@ -482,2 +483,39 @@
+ 
++// Use the library's exact set rules, including edition, language and format.
++// A collection or filtered view may contain only one disc. Consult the
++// original folder in memory, never rescan the network share on launch.
++static std::string embercadeDiscSet(FileData* game, const std::string& system)
++{
++	using namespace EmbercadeLibrary;
++	if ((system != "psx" && system != "saturn" && system != "dreamcast" && system != "megacd") ||
++	    !Settings::getInstance()->getBool("EmbercadeGroupDiscs") || !game->getParent())
++		return {};
++	if (system == "dreamcast" && lower(Utils::FileSystem::getExtension(game->getPath())) == ".gdi" &&
++	    lower(Utils::FileSystem::getFileName(game->getParent()->getPath())).find("(disc 1 of ") != std::string::npos)
++		return " --disc-set=folders";
++	const auto disc = parseDisc(Utils::FileSystem::getStem(game->getPath()));
++	if (disc.number != 1) return {}; // Respect an explicit alternate starting disc.
++	Builder builder(true, false, "");
++	for (auto file : game->getParent()->getChildren())
++	{
++		if (file->getType() != GAME) continue;
++		builder.add(file, system, file->getPath(), [](const std::string&) { return std::string(); });
++	}
++	const auto groups = builder.finish([](const std::string&) { return std::string(); });
++	auto found = groups.groups.find(game);
++	if (found == groups.groups.end()) return {};
++	for (const auto& version : found->second.versions)
++	{
++		if (version.discs.size() < 2 || version.discs.front() != game) continue;
++		std::string names;
++		for (auto part : version.discs)
++		{
++			if (!names.empty()) names += ',';
++			names += encoded(Utils::FileSystem::getFileName(part->getPath()));
++		}
++		if (names.size() <= 16384) return " --disc-set=" + names;
++	}
++	return {};
++}
++
+ std::string FileData::getlaunchCommand(LaunchGameOptions& options, bool includeControllers)
+@@ -646,2 +684,3 @@
+ 
++	command += embercadeDiscSet(gameToUpdate, systemName);
+ 	if (!options.onceCore.empty())

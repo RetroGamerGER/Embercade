@@ -29,15 +29,17 @@ def due(interval: str, now: float, last: float, first: bool) -> bool:
 
 
 class CoreCheck:
-    """Read-only result for this library session. No scheduler or automatic downloads."""
+    """Read-only comparison, started manually or once when the library is ready."""
 
     def __init__(self, paths, config_path):
         self.paths, self.config_path = paths, config_path
         self.snapshot = ("idle", 0)
+        self.notify = False
         self.worker = None
         self.stop = threading.Event()
 
-    def start(self):
+    def start(self, *, automatic=False):
+        self.notify = automatic
         if self.worker and self.worker.is_alive():
             return
         self.stop.clear()
@@ -61,7 +63,7 @@ class CoreCheck:
                 state = "held"
             else:
                 state = "current" if rows else "missing"
-            self.snapshot = (state, count)
+            self.snapshot = ("idle", 0) if self.stop.is_set() else (state, count)
         except core_updates.CoreUpdateError as exc:
             self.snapshot = ("idle" if exc.code == "cancelled" else "failed", 0)
         except Exception:
@@ -161,6 +163,8 @@ class UpdateSession:
                                 and found.version not in (self.skipped, self.rejected))
         return dict(self.policy, **(self.emulators.status(self.playing) if self.emulators else {}),
                     core_state=core_state, core_count=core_count,
+                    core_notify=int(bool(core_count and self.core_check.notify and not self.playing
+                                         and not self.quitting)),
                     version=__version__, available=found.version if found else "",
                     size=round(found.size / 1_000_000, 1) if found else "", progress=self.progress,
                     state=state, planned=self.plan, notes=found.notes if found else "",
@@ -230,6 +234,10 @@ class UpdateSession:
                 if self.managed:
                     starter.signal_session("ready", self.env)
                 self.active = True
+                if self.core_check and not self.playing and not self.quitting:
+                    from embercade.core_updates import check_on_startup
+                    if check_on_startup(self.core_check.paths):
+                        self.core_check.start(automatic=True)
                 if self.notice == "failed":
                     self._save()
         elif action == "playing":

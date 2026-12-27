@@ -368,8 +368,10 @@ mounted as a runtime requirement. `stage-manifest.json` records the final
 relative file set, sizes, SHA-256 digests and upstream pins without timestamps
 or installation-host paths.
 
-Normal startup performs no network access, package installation, source build
-or emulator probe execution. `embercade doctor` validates the installed
+Local play works offline. Depending on the user's update settings, Embercade
+can check GitHub or Libretro for updates in the background. The RetroArch
+core check is off by default. Startup does not install system packages,
+build sources or run emulator probes. `embercade doctor` validates the installed
 runtime/frontend/resources, collection roots, writable XDG destinations,
 desktop session, controller visibility, native emulators, Libretro cores and
 configured external providers without launching an emulator.

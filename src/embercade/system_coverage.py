@@ -43,6 +43,7 @@ OUT_OF_SCOPE = frozenset({
 
 def structure_inputs_digest(project: Path) -> str:
     inputs = [project / "src/embercade/mame.py", project / "src/embercade/launcher.py", project / "src/embercade/libretro_dry_run.py",
+              project / "src/embercade/disc_sets.py", project / "src/embercade/core_updates.py",
               project / "src/embercade/controller.py", project / "src/embercade/exit_hotkey.py",
               project / "src/embercade/controller_exit.py", project / "src/embercade/shadps4.py",
               project / "src/embercade/wii.py", project / "integration/dolphinbar/startup.h",

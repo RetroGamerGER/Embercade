@@ -99,6 +99,15 @@ Check available space for batch updates, remember unfinished cores and
 show the active core source. Filter backups by reason and restore selected
 saves with a safety copy. See [project state](docs/PROJECT_STATE.md).
 
+## 1.0.19 — controller shortcuts for everyday maintenance
+
+Try the previous managed core for one launch and opt in to update notifications.
+Use the game menu to check media references or back up an individual cartridge save.
+Browse grouped versions in collections and search results. Use the existing disc
+hotkeys with temporary playlists on compatible RetroArch systems. No systems or
+emulator providers were added. The [older-system rule](README.md#a-simple-rule)
+continues to apply to future releases.
+
 ## 1.1.0 — planned distribution support
 
 Debian, Ubuntu, Linux Mint and Fedora are targets for installation and update

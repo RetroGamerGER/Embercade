@@ -1,4 +1,4 @@
-"""Manual Nightly updates for Embercade's own Libretro directory.
+"""Nightly comparisons and user-confirmed updates for managed Libretro cores.
 
 One durable rollback slot is active at a time. Write the other slot and
 its receipt *before* replacing the core. The SHA-256 of the live file then
@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 import errno
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -45,6 +46,7 @@ class CoreRow:
     size: int = 0
     previous_size: int = 0
     pending: bool = False
+    previous_date: str = ""
 
     @property
     def changed(self) -> bool:
@@ -66,6 +68,29 @@ def batch_candidates(rows) -> tuple[CoreRow, ...]:
                 and (not row.installed_date or row.date >= row.installed_date)):
             selected.setdefault(row.id, row)
     return tuple(selected.values())
+
+
+def check_on_startup(paths: EmbercadePaths) -> bool:
+    """Only explicit opt-in permits a background Libretro index request."""
+    try:
+        with (files._directory(paths.config) as folder,
+              files._open(folder, "core-updates.json") as source):
+            if os.fstat(source.fileno()).st_size <= 1024:
+                data = json.loads(source.read(1025))
+                return isinstance(data, dict) and data.get("startup") is True
+    except (OSError, ValueError, RecursionError, files.InstallError):
+        pass
+    return False
+
+
+def set_check_on_startup(paths: EmbercadePaths, enabled: bool) -> None:
+    from embercade.update_starter import _safe, _write_json
+
+    path = paths.config / "core-updates.json"
+    with _operation(paths, None, None):
+        _safe(path)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _write_json(path, {"startup": enabled})
 
 
 def estimated_space(rows):
@@ -229,18 +254,78 @@ def _timestamp(receipt):
     return value if type(value) is int and 0 < value <= 253402300799 else 0
 
 
-def installed_info(paths, key: str) -> tuple[str, int]:
-    """Return build date and local activation time only for the matching binary."""
+@dataclass(frozen=True)
+class CoreVersions:
+    date: str = ""
+    installed_at: int = 0
+    previous_date: str = ""
+    previous_sha256: str = ""
+
+
+def installed_versions(paths, key: str) -> CoreVersions:
+    """Offer a trial only after checking both files against the same receipt."""
     if not core_release.CORE_ID.fullmatch(key):
-        return "", 0
+        return CoreVersions()
+    versions = CoreVersions()
     try:
         with (files._directory(_storage(paths, key)) as store,
               files._directory(paths.data / "cores") as active,
               files._open(active, key + CORE_SUFFIX) as current):
-            _, receipt = _slot(store, key, _copy(current, None)[0])
-            return receipt.get("date", ""), _timestamp(receipt)
+            slot, receipt = _slot(store, key, _copy(current, None)[0])
+            versions = CoreVersions(receipt.get("date", ""), _timestamp(receipt))
+            if slot:
+                with files._open(store, slot + ".bin") as previous:
+                    if _copy(previous, None)[0] == receipt["before"]:
+                        core_release.inspect(previous)
+                        return replace(versions, previous_date=receipt["previous_date"],
+                                       previous_sha256=receipt["before"])
     except (OSError, CoreUpdateError, files.InstallError):
-        return "", 0
+        pass
+    return versions
+
+
+def installed_info(paths, key: str) -> tuple[str, int]:
+    versions = installed_versions(paths, key)
+    return versions.date, versions.installed_at
+
+
+def split_trial(selection: str) -> tuple[str, str]:
+    # A leading underscore is outside Libretro's core ID alphabet at position 0.
+    # Carry the exact digest the user saw through the existing one-shot channel.
+    match = re.fullmatch(r"_previous_([0-9a-f]{64})_(.+)", selection)
+    if match and core_release.CORE_ID.fullmatch(match[2]):
+        return match[2], match[1]
+    return selection, ""
+
+
+@contextmanager
+def trial_copy(paths, core: Path, expected: str):
+    """Supply one private, verified RetroArch -L target. Never swap the live file."""
+    key = core.name.removesuffix(CORE_SUFFIX)
+    if not core_release.CORE_ID.fullmatch(key) or core != paths.data / "cores" / (key + CORE_SUFFIX):
+        raise CoreUpdateError("backup")
+    storage = _storage(paths, key)
+    with (files._directory(core.parent) as active, files._directory(storage) as store,
+          files._open(active, core.name) as current):
+        # A second user state directory can point at the same managed cores.
+        fcntl.flock(active, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        stamp = files._stamp(os.fstat(current.fileno()))
+        slot, receipt = _slot(store, key, _copy(current, None)[0])
+        if not slot or receipt["before"] != expected:
+            raise CoreUpdateError("backup")
+        with tempfile.TemporaryDirectory(prefix="trial-", dir=f"/proc/self/fd/{store}") as temp:
+            directory = storage / Path(temp).name
+            with (files._directory(directory) as folder,
+                  files._open(store, slot + ".bin") as previous,
+                  files._new(folder, core.name) as target):
+                core_release.require_space(target, os.fstat(previous.fileno()).st_size)
+                if _copy(previous, None, target)[0] != expected:
+                    raise CoreUpdateError("backup")
+                copied = _verify(target, expected, None)
+                core_release.inspect(target)
+                if files._stamp_at(active, core.name) != stamp or files._stamp_at(folder, core.name) != copied:
+                    raise CoreUpdateError("changed")
+            yield directory / core.name
 
 
 def _marked(store, name, digest):
@@ -317,7 +402,8 @@ def _local(paths, active, key, systems, build, cancel):
     return CoreRow(key, systems, crc, build.date, build.crc, bool(slot), receipt.get("date", ""),
                    digest, receipt.get("before", "") if slot else "", _timestamp(receipt), pinned,
                    bool(build.crc and receipt.get("skip_crc") == build.crc),
-                   size=stamp[2], previous_size=previous_size, pending=pending)
+                   size=stamp[2], previous_size=previous_size, pending=pending,
+                   previous_date=receipt.get("previous_date", ""))
 
 
 def scan(paths: EmbercadePaths, *, online=False, reconcile=False, cancel=None, progress=None,

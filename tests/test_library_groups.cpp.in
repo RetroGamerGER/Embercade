@@ -1,10 +1,49 @@
 #include "EmbercadeLibrary.h"
 #include <cassert>
 
-class FileData {};
+// Minimal adapters for the ES projection. Collection wrappers deliberately
+// expose different paths and systems to catch grouping by the wrong identity.
+enum { GAME, FOLDER };
+enum class MetaDataId { LastPlayed };
+struct FolderData {};
+struct System
+{
+	std::string name;
+	const std::string& getName() const { return name; }
+};
+class FileData
+{
+public:
+	std::string path, stamp;
+	System* system = nullptr;
+	FolderData* folder = nullptr;
+	FileData* source = nullptr;
+	int type = GAME;
+
+	int getType() const { return type; }
+	FileData* getSourceFileData() { return source ? source : this; }
+	System* getSystem() const { return system; }
+	FolderData* getParent() const { return folder; }
+	const std::string& getPath() const { return path; }
+	const std::string& getMetadata(MetaDataId) const { return stamp; }
+};
 using namespace EmbercadeLibrary;
 static FileData files[128];
 static std::map<std::string, std::string> saved, catalog;
+
+struct Settings
+{
+	static Settings* getInstance() { static Settings instance; return &instance; }
+	bool discs = true, versions = true;
+	bool getBool(const std::string& key) const { return key == "EmbercadeGroupDiscs" ? discs : versions; }
+	std::string getString(const std::string& key) const { return saved.count(key) ? saved.at(key) : ""; }
+};
+struct MameNames
+{
+	static MameNames* getInstance() { static MameNames instance; return &instance; }
+	std::string getRealName(const std::string& id) const { return catalog.count(id) ? catalog.at(id) : id; }
+};
+#include "SystemData.cpp"
 
 static Projection view(std::vector<std::string> names, bool discs = true, bool versions = false,
                        std::string region = "", std::string system = "psx")
@@ -335,6 +374,112 @@ int main(int argc, char** argv)
 		assert(view({"X (Track 1).iso","X (Track 2).iso"}).groups.empty());
 		assert(view({"X (Disk 1).d64","X (Disk 2).d64"}, true, true, "", "c64").groups.empty());
 		assert(view({"X (CD1).chd","X (CD2).chd"}, true, true, "", "mame").groups.empty());
+	}
+	else if (test == "collections")
+	{
+		System nes{"nes"}, snes{"snes"}, favorites{"favorites"}, recent{"recent"}, custom{"My games"}, search{"all"};
+		FolderData folder, second;
+		auto eu = files, usa = files+1, other = files+2;
+		eu->path = "/roms/test/Game (Europe).nes";
+		usa->path = "/roms/test/Game (USA).nes";
+		other->path = eu->path;
+		eu->system = usa->system = &nes;
+		other->system = &snes;
+		auto key = project({eu,usa},false).groups.at(eu).key;
+		saved[key] = encoded("Game (USA).nes");
+		auto a = files+3, b = files+4, c = files+5;
+		a->source = eu;
+		b->source = usa;
+		c->source = other;
+		a->folder = b->folder = c->folder = &folder;
+		for (auto owner : {&favorites, &recent, &custom, &search})
+		{
+			a->system = b->system = c->system = owner;
+			auto collection = project({a,b,c}, true);
+			assert(collection.groups.size() == 1 && collection.aliases.size() == 1);
+			auto& group = collection.groups.at(b);
+			assert(group.key == key && group.preferred && group.primary() == b);
+			assert(group.versions.size() == 2 && collection.representative(a) == b);
+			assert(collection.rows({a,c,b}) == std::vector<FileData*>({b,c}));
+			assert(project({a,c},true).groups.empty());
+			assert(project({a},true).groups.empty());
+		}
+		c->source = eu;
+		c->folder = &second;
+		assert(project({a,b,c},true).representative(c) == c);
+		b->type = FOLDER;
+		assert(project({a,b},true).aliases.empty());
+		b->type = GAME;
+		Settings::getInstance()->versions = false;
+		assert(project({a,b},true).aliases.empty());
+	}
+	else if (test == "recent")
+	{
+		System system{"snes"};
+		auto eu = files, us = files+1, jp = files+2, unrelated = files+3;
+		eu->path = "Title (Europe).sfc";
+		us->path = "Title (USA).sfc";
+		jp->path = "Title (Japan).sfc";
+		unrelated->path = "Another.sfc";
+		eu->system = us->system = jp->system = unrelated->system = &system;
+		std::vector<FileData*> list = {jp,unrelated,us,eu};
+		eu->stamp = "00000000T000000";
+		us->stamp = "unknown";
+		jp->stamp = "20261315T000000";
+		auto initial = project(list,false);
+		auto key = initial.groups.at(eu).key;
+		assert(!initial.groups.at(eu).played);
+		us->stamp = "20261015T200015";
+		jp->stamp = "20261015T200016";
+		auto latest = project(list,false);
+		assert(latest.groups.at(jp).played && !latest.groups.at(jp).preferred);
+		assert(latest.representative(eu) == jp);
+		saved[key] = encoded(eu->path);
+		auto pinned = project(list,false);
+		assert(pinned.groups.at(eu).preferred && !pinned.groups.at(eu).played);
+		assert(pinned.rows(list) == std::vector<FileData*>({eu,unrelated}));
+		assert(pinned.representative(jp) == eu);
+		// Filtered-out choices do not introduce new files or erase preferences.
+		assert(project({us,jp},true).groups.at(jp).played && saved.at(key) == encoded(eu->path));
+		saved.clear();
+		us->stamp = jp->stamp;
+		assert(project(list,false).groups.at(us).played);
+	}
+	else if (test == "disc_history")
+	{
+		System saturn{"saturn"};
+		auto eu = files, first = files+1, second = files+2, playlist = files+3;
+		eu->path = "Test (Europe).chd";
+		first->path = "Test (USA) (Disc 1).chd";
+		second->path = "Test (USA) (Disc 2).chd";
+		playlist->path = "Test (USA).m3u";
+		eu->system = first->system = second->system = playlist->system = &saturn;
+		second->stamp = "20261201T143042";
+		auto discs = project({first,second,eu},true);
+		assert(discs.groups.at(first).played && discs.representative(second) == first);
+		auto mixed = project({first,second,playlist,eu},true);
+		assert(mixed.groups.at(playlist).played && mixed.representative(second) == playlist);
+		saved[mixed.groups.at(playlist).key] = encoded(first->path);
+		assert(project({first,second,playlist,eu},true).groups.at(first).preferred);
+		assert(project({second,eu},true).groups.empty());
+	}
+	else if (test == "labels")
+	{
+		std::string title(175, 'X');
+		auto eu = title + " (Europe) (En,Fr,De) (Rev 1).nes";
+		auto usa = title + " (USA) (Mega Man iam8bit 30th Anniversary) (Unl).nes";
+		auto library = view({eu,usa},true,true,"","nes");
+		const auto& group = library.groups.at(files);
+		auto localize = [](const std::string& code, const std::string& fallback) -> std::string {
+			return code == "eu" ? "Europa" : fallback;
+		};
+		assert(caption(group.title,group.versions[0],localize) == "Europa · EN, FR, DE · Rev 1");
+		assert(caption(group.title,group.versions[1],localize) == "USA · Mega Man iam8bit 30th Anniversary · Unl");
+		assert(group.versions[1].id == usa && group.versions[0].id == eu);
+		auto media = view({"Mix (Europe) (Disc 1).chd", "Mix (Europe) (De,It) (Disc 2).chd",
+		                   "Mix (USA).chd"}, true, true);
+		const auto& set = media.groups.at(files);
+		assert(caption(set.title,set.versions[0],localize) == "Europa · DE, IT");
 	}
 	else return 2;
 }

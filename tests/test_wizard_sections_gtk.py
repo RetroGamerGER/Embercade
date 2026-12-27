@@ -51,8 +51,8 @@ class SectionGtkTests(unittest.TestCase):
         while self.Gtk.events_pending():
             self.Gtk.main_iteration_do(False)
 
-    def open(self, section):
-        self.wizard = wizard = Wizard(self.config, self.GLib, self.Gtk, section=section)
+    def open(self, section, *, game=None):
+        self.wizard = wizard = Wizard(self.config, self.GLib, self.Gtk, section=section, game=game)
         self.GLib.source_remove(wizard.pad_source)
         wizard.pad_source = self.GLib.timeout_add(60000, lambda: True)
         wizard._message = Mock()
@@ -641,6 +641,52 @@ class SectionGtkTests(unittest.TestCase):
             confirm.assert_called_once()
         self.press("left")
         self.assertEqual(page.view, "home")
+
+    def test_game_saves_controller_focus_cancel_restore_and_recovery(self):
+        from embercade.game_saves import Game
+        from embercade.paths import EmbercadePaths
+        game = Game("snes", "/userdata/roms/snes/" + "Ü" * 100 + " (USA).sfc")
+        rom = self.games / "snes" / Path(game.rom).name
+        rom.parent.mkdir()
+        rom.write_bytes(b"game")
+        save = EmbercadePaths.from_environment().saves / (game.key + ".srm")
+        save.parent.mkdir(parents=True)
+        save.write_bytes(b"earlier")
+        wizard = self.open("backups", game=game)
+        self.press(None)
+        self.assertEqual(wizard._focused_control().get_label(), "Spielstand sichern")
+        labels = [child.get_text() for child in wizard.root.get_children() if isinstance(child, self.Gtk.Label)]
+        self.assertTrue(any("Zuletzt geändert" in text for text in labels))
+        self.assertLessEqual(wizard.window.get_size().width, 1280)
+        self.press("a")
+        self.assertEqual(wizard._focused_control().get_label(), "Spielstand sichern")
+        save.write_bytes(b"later")
+        self.press("down")
+        self.assertIn("Spielsicherung", wizard._focused_control().get_label())
+        with patch.object(wizard, "_question", return_value=False) as confirm:
+            self.press("a")
+            confirm.assert_called_once()
+            self.assertEqual(save.read_bytes(), b"later")
+            self.assertIn("Spielsicherung", wizard._focused_control().get_label())
+            confirm.return_value = True
+            self.press("a")
+            self.assertEqual(save.read_bytes(), b"earlier")
+        self.assertEqual(wizard.backup_page.overview.copies[0].item.reason, "selection")
+        self.press("b")
+        self.assertTrue(wizard.closed)
+
+        self.config.write_text(self.original.replace('"de"', '"en"'))
+        save.unlink()
+        wizard = self.open("backups", game=game)
+        self.press(None)
+        self.assertIn("Before selective restore", wizard._focused_control().get_label())
+        with patch.object(wizard, "_question", return_value=True):
+            self.press("a")
+        self.assertEqual(save.read_bytes(), b"later")
+        self.assertEqual(wizard._focused_control().get_label(), "Back up this game")
+        self.press("b")
+        self.assertTrue(wizard.closed)
+        self.assertEqual(rom.read_bytes(), b"game")
 
     def test_backup_controller_scheduled_restore_in_english(self):
         from embercade import backups

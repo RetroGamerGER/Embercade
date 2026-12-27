@@ -25,7 +25,7 @@ _MAX_SIGNATURES = 128
 _SIGNATURE_RANGE = 1024 * 1024
 
 
-def _signatures(rom: Path) -> set[tuple[int, int]]:
+def _signatures(rom: Path, *, minimum: int = 2) -> set[tuple[int, int]]:
     """Read only the central directory of an ordinary, bounded, single-disk ZIP."""
     with rom.open("rb") as stream:
         # ZipFile otherwise accepts arbitrary directory sizes and ZIP64. Leave
@@ -37,7 +37,8 @@ def _signatures(rom: Path) -> set[tuple[int, int]]:
         stream.seek(max(0, size - window))
         tail = stream.read(window)
         offset = tail.rfind(b"PK\x05\x06")
-        if offset < 20 or tail[offset - 20:offset - 16] == b"PK\x06\x07":
+        if (offset < 20 or offset + 22 > len(tail)
+                or tail[offset - 20:offset - 16] == b"PK\x06\x07"):
             return set()
         _, disk, start, count, total, length, position, comment = struct.unpack_from("<4s4H2LH", tail, offset)
         if (disk or start or count != total or total > _MAX_FILES or length > _MAX_DIRECTORY
@@ -54,7 +55,7 @@ def _signatures(rom: Path) -> set[tuple[int, int]]:
                 if item.flag_bits & 1 or not item.CRC or item.file_size > 0xffffffff:
                     return set()
                 records.add((item.file_size, item.CRC))
-            return records if 2 <= len(records) <= _MAX_SIGNATURES else set()
+            return records if minimum <= len(records) <= _MAX_SIGNATURES else set()
 
 
 def _matches(data: mmap.mmap, name: bytes, signatures: set[tuple[int, int]], core: str) -> bool:

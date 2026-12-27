@@ -30,6 +30,7 @@ from embercade.elf_runtime import inspect_elf_runtime
 from embercade.emulator_settings import PROVIDERS
 from embercade.emulator_updates import installed_version
 from embercade.executables import ExecutableResolutionError, ExecutableResolver, ProviderType
+from embercade.game_media import game_files, parent_check
 from embercade.host_requirements import CORE_ARCH_PACKAGES, appimage_host_dependencies, inspect_appimage_provider
 from embercade.imports import ImportError as AppImageError
 from embercade.launcher import (
@@ -260,6 +261,8 @@ class SystemCheck:
                                     tr("Missing or unreadable", "Fehlt oder nicht lesbar"),
                                     tr("Check the selected game and its files.", "Prüfe das Spiel und seine Dateien."),
                                     "folders"))
+            else:
+                result.extend(game_files(self.paths, system_id, rom, tr))
         if system_id != "xbox360":
             result.extend(self._program(system_provider(system_id)))
 
@@ -282,6 +285,9 @@ class SystemCheck:
                     if choice is None:
                         result.extend(details)
                         continue
+                    if system_id in ("mame", "fbneo", "neogeo"):
+                        if parent := parent_check(self.paths, rom, choice.core, tr):
+                            result.append(parent)
                 if (rom is not None and choice.emulator == "libretro"
                         and choice.core == "mame078plus" and rom.suffix.lower() == ".7z"):
                     result.append(Check("bad", tr("Game format", "Spielformat"),
@@ -328,7 +334,7 @@ class SystemCheck:
     def _game_core(self, system: str, rom: Path, choice: CheckChoice,
                    once_core: str | None) -> tuple[CheckChoice | None, list[Check]]:
         """Resolve the same per-game route as the launcher, without starting it."""
-        from embercade.core_updates import installed_info
+        from embercade.core_updates import installed_versions, is_managed, split_trial
         from embercade.mame import matching_core
 
         tr = self.tr
@@ -337,12 +343,14 @@ class SystemCheck:
                  "mame2003": "MAME 2003"}
         candidates = game_core_ids(self.catalog_root / "es_systems.cfg", system, rom)
         key = choice.core
+        trial_digest = ""
         if once_core is not None:
-            if once_core not in candidates:
+            key, trial_digest = split_trial(once_core)
+            if key not in candidates:
                 return None, [Check("bad", "Core", tr("Unavailable for this game", "Für dieses Spiel ungeeignet"),
                                     tr("Choose a different core.", "Wähle einen anderen Core."), "emulator")]
-            key = once_core
-            reason = tr("One-time selection", "Einmalige Auswahl")
+            reason = (tr("Previous version for one launch", "Vorherige Version für einen Start")
+                      if trial_digest else tr("One-time selection", "Einmalige Auswahl"))
         elif choice.core_forced:
             reason = tr("Saved selection", "Gespeicherte Auswahl")
         elif system == "mame":
@@ -372,8 +380,22 @@ class SystemCheck:
         else:
             rows.insert(1, Check("good", tr("Core source", "Core-Quelle"),
                                  *self._core_source(resolved.source, resolved.path)))
-            if resolved.source == "embercade-managed":
-                date, timestamp = installed_info(self.paths, resolved.path.name.removesuffix(CORE_SUFFIX))
+            if trial_digest and not is_managed(self.paths, resolved.source, resolved.path):
+                rows.append(Check("bad", "Core", tr("Backup unavailable", "Sicherung nicht verfügbar")))
+            elif resolved.source == "embercade-managed":
+                versions = installed_versions(self.paths, resolved.path.name.removesuffix(CORE_SUFFIX))
+                date, timestamp = versions.date, versions.installed_at
+                if trial_digest and trial_digest != versions.previous_sha256:
+                    rows.append(Check("bad", "Core", tr("Backup unavailable", "Sicherung nicht verfügbar")))
+                elif versions.previous_sha256 and key in candidates and is_managed(
+                        self.paths, resolved.source, resolved.path):
+                    unknown = tr("unknown", "unbekannt")
+                    comparison = tr(f"Installed {date or unknown} · Previous {versions.previous_date or unknown}",
+                                    f"Installiert {date or unknown} · Vorher {versions.previous_date or unknown}")
+                    rows.append(Check("good", tr("Core versions", "Core-Versionen"), comparison,
+                                      tr("A trial uses normal in-game saves. No save state is loaded automatically.",
+                                         "Der Test nutzt die normalen Spielstände. Kein Speicherstand wird automatisch geladen."),
+                                      f"_previous_{versions.previous_sha256}_{key}"))
                 if timestamp:
                     try:
                         date = datetime.fromtimestamp(timestamp).strftime("%d.%m.%Y" if self.german else "%Y-%m-%d")

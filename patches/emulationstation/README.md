@@ -100,3 +100,10 @@ the same library header directly from the patch.
 
 Patch 0031 omits the launch command from the frontend log and stops
 unsupported netplay requests before adding any lobby credentials.
+
+## Game management in 1.0.19
+
+- 0032 projects collection and search results with shared preferences, last-played ordering and controller-readable version details.
+- 0033 offers the verified previous core in the game check and displays optional core notices.
+- 0034 passes exact cartridge games to the existing backup editor.
+- 0035 passes ordered disc basenames from the original folder as one hex-encoded argument. The launcher checks the files and active core before preparing any playlist.

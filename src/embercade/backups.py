@@ -32,7 +32,7 @@ SCHEDULES = ("off", "daily", "weekly", "core")
 _INCREMENTAL = ("scheduled", "core")
 # Keep partial recovery copies separate so they cannot retire a full one.
 _RECOVERY = ("safety", "selection")
-_ACTIONS = ("manual", "switch", "update", *_RECOVERY, *_INCREMENTAL)
+_ACTIONS = ("manual", "game", "switch", "update", *_RECOVERY, *_INCREMENTAL)
 _NAME = re.compile(r"embercade-(\d{19})-([a-f0-9]{32})-([a-z0-9]+)-([a-z]+)-([a-f0-9]{64})\.zip")
 _SETTINGS = {"Xenia", "XeniaCanary", "shadPS4", "dolphin-emu", "PCSX2", "retroarch", "rpcs3", "xemu"}
 _SUFFIXES = {".cfg", ".ini", ".toml", ".json", ".yml", ".yaml", ".xml", ".rmp", ".opt", ".conf"}
@@ -361,16 +361,16 @@ def _publish(folder, owner, scope, reason, count, write):
     return snapshot
 
 
-def _archive(paths, scope, reason, policy, *, selected=None):
+def _archive(paths, scope, reason, policy, *, selected=None, game_key=None):
     if reason not in _ACTIONS:
         raise BackupError("Invalid backup reason")
     roots = _roots(paths, scope)
     if selected is None:
         candidates = _sources(roots)
     else:
-        if (scope, reason) != ("saves", "selection"):
+        if scope != "saves" or reason not in ("selection", "game"):
             raise BackupError("Invalid recovery copy")
-        # Only existing targets from a validated snapshot are passed here.
+        # Exact existing targets from a validated snapshot or game selection.
         candidates = (("saves/" + file.relative_to(roots["saves"]).as_posix(), file) for file in selected)
     sources = []
     total = 0
@@ -402,7 +402,12 @@ def _archive(paths, scope, reason, policy, *, selected=None):
                 if _stamp(file.lstat()) != stamp:
                     raise BackupError("Source changed during backup")
 
-    snapshot = _publish(folder, _owner(paths), scope, reason, len(sources), write)
+    owner = _owner(paths)
+    if game_key is not None:
+        # Keep each game's retention independent of every other game, full
+        # manual snapshots and the general selective restore history.
+        owner = uuid.uuid5(uuid.UUID(hex=owner), "game/" + game_key).hex
+    snapshot = _publish(folder, owner, scope, reason, len(sources), write)
     if reason not in _RECOVERY:
         _prune(paths, snapshot, policy.keep)
     return snapshot
@@ -728,7 +733,7 @@ def browse(paths: EmbercadePaths, snapshot: Snapshot) -> tuple[list[SavedFile], 
         return saves, len(saves) != len(files)
 
 
-def restore(paths: EmbercadePaths, snapshot: Snapshot, *, saves=None):
+def restore(paths: EmbercadePaths, snapshot: Snapshot, *, saves=None, game_key=None):
     """Restore a complete copy or exact save names from browse. Never resolve user-supplied paths."""
     if saves is not None and (not isinstance(saves, (set, frozenset, list, tuple)) or not saves
                               or not all(isinstance(name, str) for name in saves)):
@@ -757,7 +762,7 @@ def restore(paths: EmbercadePaths, snapshot: Snapshot, *, saves=None):
                 safety = _archive(paths, snapshot.scope, "safety", policy)
             else:
                 existing = [path for path, (_, stamp, _) in targets.items() if stamp is not None]
-                safety = _archive(paths, "saves", "selection", policy, selected=existing)
+                safety = _archive(paths, "saves", "selection", policy, selected=existing, game_key=game_key)
             staged, staging_dirs = {}, {}
             for path, (info, stamp, setting) in targets.items():
                 _safe(path)

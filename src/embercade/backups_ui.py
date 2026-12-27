@@ -3,14 +3,14 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from embercade import backups
+from embercade import backups, game_saves
 from embercade.paths import EmbercadePaths
 from embercade.runtime import load_config
 
 
 _SCOPES = {"all": "Saves and settings", "settings": "Emulator settings",
            "saves": "Saved games", "xbox360": "Xbox 360", "shadps4": "shadPS4"}
-_REASONS = {"manual": "Manual backup", "scheduled": "Scheduled", "update": "Before update",
+_REASONS = {"manual": "Manual backup", "game": "Game backup", "scheduled": "Scheduled", "update": "Before update",
             "core": "Before core updates", "switch": "Before switching",
             "safety": "Before restore", "selection": "Before selective restore"}
 _SCHEDULES = {"off": "Disabled", "daily": "Daily", "weekly": "Weekly", "core": "Before core updates"}
@@ -54,6 +54,10 @@ class BackupPage:
     def __init__(self, wizard):
         self.wizard = wizard
         self.view = "home"
+        self.game = getattr(wizard, "game", None)
+        self.overview = None
+        self.loading = False
+        self.unavailable = False
         self.trail = []
         self.reason = None
         self.reasons = ()
@@ -102,6 +106,10 @@ class BackupPage:
 
     def render(self):
         ui = self.wizard
+        if self.game:
+            self._game()
+            ui._button("Back", ui._back)
+            return
         try:
             self.policy = backups.preferences(self.paths)
         except backups.FAILURES:
@@ -154,6 +162,83 @@ class BackupPage:
                 ui._label(ui._t("Backup folder · {folder}", folder=backups.destination(self.paths, self.policy)),
                           muted=True)
         ui._button("Back", ui._back)
+
+    def _load_game(self):
+        ui = self.wizard
+        if ui.closed:
+            return False
+
+        def load():
+            try:
+                return game_saves.overview(self.paths, self.game)
+            except backups.FAILURES:
+                return None
+
+        def done(result):
+            self.loading = False
+            self.unavailable = result is None
+            self.overview = result
+            self.show()
+
+        ui._run_job(load, done)
+        return False
+
+    def _game(self):
+        from gi.repository import Pango
+        ui = self.wizard
+        # A filename can happen to be an interface string. Never translate it.
+        title = ui._label("", title=True)
+        title.set_text(_display(self.game.stem))
+        title.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        if self.unavailable:
+            ui._label("This save cannot be matched safely. Check for duplicate game names or use Backups.")
+            return
+        if self.overview is None:
+            if not self.loading:
+                self.loading = True
+                ui.GLib.idle_add(self._load_game)
+            return
+        overview = self.overview
+        if overview.modified is None:
+            ui._label("No matching save yet.")
+        else:
+            stamp = datetime.fromtimestamp(overview.modified).strftime("%Y-%m-%d  %H:%M:%S")
+            ui._label(ui._t("Last changed · {date} · {size}", date=stamp, size=_size(overview.size)))
+            ui._button("Back up this game", self._save_game).get_style_context().add_class("primary")
+        if overview.incomplete:
+            ui._label("Some backups could not be read. Check your backup drive.")
+        if overview.copies:
+            ui._label("Choose a backup to restore.", muted=True)
+            for copy in overview.copies:
+                stamp = datetime.fromtimestamp(copy.item.created / 1e9).strftime("%Y-%m-%d  %H:%M:%S")
+                self._row(stamp + "  ·  " + ui._t(_REASONS[copy.item.reason]),
+                          lambda selected=copy: self._restore_game(selected))
+        elif not overview.incomplete:
+            ui._label("No backups for this game yet.", muted=True)
+
+    def _save_game(self):
+        def done(item):
+            self.overview = None
+            if item is None:
+                self.wizard._message("Nothing to back up", "This selection contains no eligible files yet.")
+            else:
+                self.wizard._message("Backup verified", self._caption(item))
+            self.show()
+        self._job(lambda: game_saves.create(self.paths, self.game), done)
+
+    def _restore_game(self, copy):
+        ui = self.wizard
+        body = _display(self.game.stem) + "\n" + self._caption(copy.item) + "\n\n" + ui._t(
+            "Only this game's matching save files will be replaced. Embercade will back up the current files first.")
+        if not ui._question("Restore this game's save?", body):
+            return
+
+        def done(safety):
+            self.overview = None
+            ui._message("Backup restored", ui._t("Previous files saved · {info}", info=self._caption(safety))
+                        if safety else "No previous files needed a safety copy.")
+            self.show()
+        self._job(lambda: game_saves.restore(self.paths, self.game, copy), done)
 
     def _schedule_label(self, value):
         return self.wizard._t("Automatic save backups · {schedule}", schedule=self.wizard._t(_SCHEDULES[value]))
@@ -218,7 +303,7 @@ class BackupPage:
                 self._restore(item)
             elif len(files) == 1 and not settings:
                 name = _display(files[0].path) + "  ·  " + _size(files[0].size)
-                self._restore(item, files if item.reason == "selection" else None, name)
+                self._restore(item, files if item.reason in ("selection", "game") else None, name)
             else:
                 self.item = item
                 self.caption = self._caption(item, files)

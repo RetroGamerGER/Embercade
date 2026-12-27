@@ -1,0 +1,24 @@
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
+@@ -363,4 +363,9 @@
+             commandArray.extend(["--set-shader", video_shader])
+ 
++        # Trial launches share in-game saves, never automatic save states.
++        trial = os.environ.get('EMBERCADE_TRIAL_CONFIG')
++        if trial:
++            configToAppend.append(Path(trial))
++
+         # Generate the append
+         if configToAppend:
+@@ -368,5 +373,5 @@
+ 
+         # Netplay mode
+-        if netplay_mode := system.config.get('netplay.mode'):
++        if not trial and (netplay_mode := system.config.get('netplay.mode')):
+             if netplay_mode == 'host':
+                 commandArray.append("--host")
+@@ -429,3 +434,3 @@
+-        if (state_slot := system.config.get_str('state_slot')) and not system.config.get('state_filename', '.auto').endswith(".auto"):
++        if not trial and (state_slot := system.config.get_str('state_slot')) and not system.config.get('state_filename', '.auto').endswith(".auto"):
+             # if the file ends by .auto, this is the auto loading, else it is the states
+             # retroarch need the file be named with .entry at the end to load the state

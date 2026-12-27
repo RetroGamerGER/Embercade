@@ -164,6 +164,22 @@ class LauncherTests(unittest.TestCase):
                         self.assertEqual(failed.exception.reason, "core")
                 with self.assertRaises(LaunchError):  # Broken file after the menu was opened.
                     create_launch_plan(**options, once_core="fbneo")
+            from embercade.core_updates import CoreVersions
+            token = "_previous_" + "a" * 64 + "_mame078plus"
+            with self.assertRaises(LaunchError):  # Explicit external path is not a managed core.
+                create_launch_plan(**options, once_core=token)
+            managed = paths.data / "cores"
+            managed.mkdir(parents=True)
+            (managed / "mame2003_plus_libretro.so").write_bytes(b"fixture")
+            with patch("embercade.core_updates.installed_versions",
+                       return_value=CoreVersions(previous_sha256="a" * 64)) as inspect:
+                trial = create_launch_plan(**dict(options, config={}), once_core=token)
+                self.assertEqual(trial.core_trial, (paths, "a" * 64))
+                self.assertEqual(trial.command[-2:], ("-core", "mame078plus"))
+                self.assertTrue(trial.once_core)
+                inspect.assert_called_once_with(paths, "mame2003_plus")
+                with self.assertRaises(LaunchError):
+                    create_launch_plan(**dict(options, config={}), once_core=token.replace("a" * 64, "b" * 64))
             self.assertEqual(paths.batocera_conf.read_text(), settings)
             options["system"] = "xbox360"
             with self.assertRaises(LaunchError):

@@ -1,0 +1,106 @@
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -4,4 +4,5 @@
+ 
+ class Window;
++class MenuComponent;
+ 
+ namespace EmbercadeChecks
+@@ -11,4 +12,5 @@
+ 	void chooseEmulatorFile(Window* window, const std::string& id);
+ 	void openBackups(Window* window);
++	void addGameSaves(Window* window, MenuComponent& menu, const std::string& system, const std::string& rom);
+ 	void openEmulatorDownloads(Window* window);
+ 	void openCoreDownloads(Window* window);
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -138,13 +138,15 @@
+ Session session;
+ 
+-void requestSetup(Window* window, const std::string& section = {})
++void requestSetup(Window* window, const std::string& section = {},
++                  const std::string& system = {}, const std::string& rom = {})
+ {
+ 	auto message = section.empty() ? tr("Close Embercade and open the setup wizard?") :
+ 		tr("Open this setting? Your library will reopen after saving or going back.");
+ 	window->pushGui(new GuiMsgBox(window, message,
+-		_("YES"), [window, section] {
++		_("YES"), [window, section, system, rom] {
+ 			if (session.setup > 0) return;
+ 			const char* args[] = { EmbercadeEmulatorMenu::launcher, "system-check", "setup",
+-				section.empty() ? nullptr : "--section", section.c_str(), nullptr };
++				section.empty() ? nullptr : "--section", section.c_str(),
++				rom.empty() ? nullptr : "--game-system", system.c_str(), "--game-rom", rom.c_str(), nullptr };
+ 			session.setup = EmbercadeEmulatorMenu::start(args[0], args);
+ 			if (session.setup <= 0)
+@@ -153,6 +155,6 @@
+ }
+ 
+-// Only named destinations can leave the frontend. Never pass a display
+-// string, an arbitrary finding action or a path to the host wizard.
++// Only named destinations can leave the frontend. The backup page also
++// validates its optional game against the read-only library on the host.
+ struct Destination
+ {
+@@ -515,4 +517,14 @@
+ {
+ 	requestSetup(window, "backups");
++}
++
++void addGameSaves(Window* window, MenuComponent& menu, const std::string& system, const std::string& rom)
++{
++	// Keep in sync with game_saves.SYSTEMS. Do not query the NAS here.
++	static const std::string systems = " atari2600 atari7800 fds gamegear gb gba gbc lynx mastersystem megadrive n64 nds nes ngp ngpc pcengine pico pokemini satellaview sega32x sg1000 sgb snes virtualboy wswan wswanc ";
++	if (!rom.empty() && !system.empty() && systems.find(" " + system + " ") != std::string::npos)
++		menu.addEntry(tr("SAVED GAMES"), true, [window, system, rom] {
++			requestSetup(window, "backups", system, rom);
++		});
+ }
+ 
+--- a/es-app/src/guis/GuiGameOptions.cpp
++++ b/es-app/src/guis/GuiGameOptions.cpp
+@@ -255,7 +255,13 @@
+ 		mMenu.addGroup(_("GAME"));
+ 
++		if (!game->isPlaceHolder() && UIModeController::getInstance()->isUIModeFull())
++		{
++			auto source = game->getSourceFileData();
++			EmbercadeChecks::addGameSaves(window, mMenu, source->getSystem()->getName(), source->getPath());
++		}
++
+ 		if (SaveStateRepository::isEnabled(game))
+ 		{
+-			mMenu.addEntry(_("SAVE STATES"), false, [window, game, this]
++			mMenu.addEntry(pgettext("embercade-check", "SAVE STATES"), false, [window, game, this]
+ 			{
+ 				mWindow->pushGui(new GuiSaveState(mWindow, game, [this, game](SaveState* state)
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4810,4 +4810,12 @@
+ 
+ msgctxt "embercade-check"
++msgid "SAVED GAMES"
++msgstr "SPIELSTÄNDE"
++
++msgctxt "embercade-check"
++msgid "SAVE STATES"
++msgstr "SCHNELLSPEICHERSTÄNDE"
++
++msgctxt "embercade-check"
+ msgid "BACKUPS"
+ msgstr "DATENSICHERUNG"
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4773,4 +4773,12 @@
+ 
+ msgctxt "embercade-check"
++msgid "SAVED GAMES"
++msgstr "SAVED GAMES"
++
++msgctxt "embercade-check"
++msgid "SAVE STATES"
++msgstr "SAVE STATES"
++
++msgctxt "embercade-check"
+ msgid "BACKUPS"
+ msgstr "BACKUPS"

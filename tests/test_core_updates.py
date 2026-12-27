@@ -85,6 +85,75 @@ class CoreUpdates(unittest.TestCase):
         row, = updates.scan(self.paths, online=online, **kwargs)
         return row
 
+    def test_trial_uses_verified_backup_once_even_after_failed_game_start(self):
+        from embercade.launcher import LaunchError, LaunchPlan, run_launch
+
+        updates.update(self.paths, self.scan(True))
+        after = self.scan()
+        versions = updates.installed_versions(self.paths, KEY)
+        digest = hashlib.sha256(OLD).hexdigest()
+        self.assertEqual(versions.previous_sha256, digest)
+        self.assertEqual(versions.date, DATE)
+        self.assertEqual(updates.split_trial(f"_previous_{digest}_mame078plus"), ("mame078plus", digest))
+        self.transfer.reset_mock()
+        plan = LaunchPlan(("fixture",), {}, Path("/retroarch"), self.active, Path("/sample.zip"),
+                          system="mame", core_name="mame078plus", once_core=True, core_trial=(self.paths, digest))
+        trial_files = []
+
+        def verify_trial(trial):
+            self.assertEqual(trial.core.read_bytes(), OLD)
+            self.assertEqual(trial.core.name, NAME)
+            self.assertEqual(trial.environment["EMBERCADE_LIBRETRO_CORE"], str(trial.core))
+            self.assertEqual(self.active.read_bytes(), NEW)
+            override = Path(trial.environment["EMBERCADE_TRIAL_CONFIG"])
+            self.assertIn('savestate_auto_load = "false"', override.read_text())
+            self.assertIn('savestate_auto_save = "false"', override.read_text())
+            trial_files.extend((trial.core, override))
+            raise LaunchError("Simulated launch failure")
+
+        with patch("embercade.launcher._run_launch", side_effect=verify_trial):
+            with self.assertRaisesRegex(LaunchError, "Simulated"):
+                run_launch(plan)
+        self.assertEqual(len(trial_files), 2)
+        self.assertFalse(any(path.exists() for path in trial_files))
+        self.assertEqual(self.active.read_bytes(), NEW)
+        self.assertEqual(self.scan(), after)
+        self.transfer.assert_not_called()
+        updates.restore(self.paths, after)
+        self.assertEqual(self.scan().previous_date, DATE)
+        with patch("embercade.launcher._run_launch") as runner, self.assertRaises(LaunchError):
+            run_launch(plan)
+        runner.assert_not_called()
+        self.assertEqual(self.active.read_bytes(), OLD)
+
+    def test_trial_refuses_wrong_digest_link_changed_core_and_damaged_backup(self):
+        updates.update(self.paths, self.scan(True))
+        digest = hashlib.sha256(OLD).hexdigest()
+        with self.assertRaisesRegex(updates.CoreUpdateError, "backup"):
+            with updates.trial_copy(self.paths, self.active, "a" * 64):
+                self.fail("stale selection was accepted")
+        self.active.write_bytes(OLD)
+        self.assertFalse(updates.installed_versions(self.paths, KEY).previous_sha256)
+        with self.assertRaises(updates.CoreUpdateError):
+            with updates.trial_copy(self.paths, self.active, digest):
+                self.fail("changed core was accepted")
+        self.active.write_bytes(NEW)
+        previous, = self.storage.glob("*.bin")
+        previous.write_bytes(OLD + b"bad")
+        self.assertFalse(updates.installed_versions(self.paths, KEY).previous_sha256)
+        with self.assertRaises(updates.CoreUpdateError):
+            with updates.trial_copy(self.paths, self.active, digest):
+                self.fail("damaged backup was accepted")
+        previous.unlink()
+        previous.symlink_to(self.active)
+        self.assertFalse(updates.installed_versions(self.paths, KEY).previous_sha256)
+        with self.assertRaises(OSError) as error:
+            with updates.trial_copy(self.paths, self.active, digest):
+                self.fail("symlink was accepted")
+        self.assertEqual(error.exception.errno, errno.ELOOP)
+        self.assertFalse(list(self.storage.glob("trial-*")))
+        self.assertEqual(self.active.read_bytes(), NEW)
+
     def test_only_effective_managed_core_aliases_and_supported_systems(self):
         for other in ("unrelated", "excluded", "unused"):
             (self.cores / f"{other}_libretro.so").write_bytes(OLD)

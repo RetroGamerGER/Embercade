@@ -149,6 +149,7 @@ class SystemCheckTests(unittest.TestCase):
             self.assertFalse((self.paths.state / "emulator-updates").exists())
 
     def test_mame_diagnostics_follow_launch_match_explicit_and_once_without_mutating(self):
+        from embercade.core_updates import CoreVersions
         rom = self.roms / "sample.zip"
         rom.touch()
         catalog = self.catalog / "es_systems.cfg"
@@ -164,7 +165,7 @@ class SystemCheckTests(unittest.TestCase):
         with patch("embercade.mame.matching_core", return_value="fbneo") as match, \
                 patch.object(check.core_resolver, "resolve", return_value=SimpleNamespace(
                     source="embercade-managed", path=Path("fbneo_libretro.so"))), \
-                patch("embercade.core_updates.installed_info", return_value=("2026-10-12", 0)) as metadata:
+                patch("embercade.core_updates.installed_versions", return_value=CoreVersions("2026-10-12")) as metadata:
             results = {r.label: r for r in check.system("mame", rom)}
             self.assertNotIn("Core", results)
             self.assertEqual(results["Core-Auswahl"].detail, "FinalBurn Neo")
@@ -180,11 +181,21 @@ class SystemCheckTests(unittest.TestCase):
             choice = choice._replace(core_forced=True)
             results = {r.label: r for r in check.system("mame", rom)}
             self.assertEqual(results["Core-Auswahl"].advice, "Gespeicherte Auswahl")
-            metadata.return_value = ("2026-10-12", 1791806400)
+            metadata.return_value = CoreVersions("2026-10-12", 1791806400)
             results = {r.label: r for r in check.system("mame", rom, once_core="fbneo")}
             self.assertEqual(results["Core-Auswahl"].detail, "FinalBurn Neo")
             self.assertEqual(results["Core-Auswahl"].advice, "Einmalige Auswahl")
             self.assertIn("Letzte Core-Installation", results)
+            metadata.return_value = CoreVersions("2026-10-12", 1791806400, "2026-10-04", "a" * 64)
+            with patch("embercade.core_updates.is_managed", return_value=True):
+                game = {r.label: r for r in check.system("mame", rom, once_core="fbneo")}
+                trial = game["Core-Versionen"]
+                self.assertIn("2026-10-12", trial.detail)
+                self.assertIn("2026-10-04", trial.detail)
+                self.assertEqual(trial.action, "_previous_" + "a" * 64 + "_fbneo")
+                self.assertNotEqual(worst_state(check.system("mame", rom, once_core=trial.action)), "bad")
+                metadata.return_value = CoreVersions("2026-10-12")
+                self.assertEqual(worst_state(check.system("mame", rom, once_core=trial.action)), "bad")
             self.assertEqual(worst_state(check.system("mame", rom, once_core="other")), "bad")
             match.assert_not_called()
         self.assertEqual(self.paths.batocera_conf.read_bytes(), before)

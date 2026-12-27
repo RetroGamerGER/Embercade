@@ -187,3 +187,9 @@ Fresh Embercade profiles keep the existing default. The native hotkey uses
 Patch 0053 adds two vertical resolution choices for Xenia Edge. Patch 0054
 fits compatible RetroArch side panels around 4:3 content on narrower
 displays. The original artwork and layouts stay intact.
+
+## Per-launch RetroArch choices in 1.0.19
+
+0055 accepts a temporary playlist for the final content argument while preserving
+the original game configuration. 0056 appends the temporary state safeguards
+for one-time core trials after the user's other overrides.

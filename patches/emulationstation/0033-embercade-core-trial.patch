@@ -1,0 +1,164 @@
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -649,5 +649,6 @@
+ 		// These identifiers come from the installed catalog. Use a single safe
+ 		// command token and let the launcher revalidate the system and core.
+-		if (options.onceCore.size() > 81 ||
++		const bool previous = options.onceCore.compare(0, 10, "_previous_") == 0;
++		if (options.onceCore.size() > (previous ? 156u : 81u) ||
+ 			options.onceCore.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+-") != std::string::npos)
+ 			return "";
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.cpp
+@@ -222,4 +222,5 @@
+ 	const std::string system;
+ 	const std::string rom, onceCore;
++	const Trial trial;
+ 	unsigned seen = 0;
+ 	bool dirty = true;
+@@ -250,5 +251,15 @@
+ 		for (const auto& check : row.checks)
+ 		{
+-			if (check.action == "core") actions.insert("cores");
++			if (trial && check.action.compare(0, 10, "_previous_") == 0)
++			{
++				mMenu.addWithDescription(tr("TRY PREVIOUS CORE ONCE"), check.detail + "\n" + check.advice,
++					badge(check.state), [this, start = trial, token = check.action] {
++						auto launch = start;
++						auto choice = token;
++						close();
++						launch(choice);
++					}, "", false, true, "", false);
++			}
++			else if (check.action == "core") actions.insert("cores");
+ 			else actions.insert(check.action);
+ 			if (check.action == "software") actions.insert("programs");
+@@ -264,4 +275,5 @@
+ 		for (const auto& check : row.checks)
+ 		{
++			if (trial && check.action.compare(0, 10, "_previous_") == 0) continue;
+ 			auto text = check.detail;
+ 			if (!check.advice.empty())
+@@ -385,6 +397,6 @@
+ public:
+ 	Page(Window* window, const std::string& item = {}, const std::string& path = {},
+-		const std::string& core = {}) :
+-		GuiSettings(window, tr("SYSTEM CHECK")), system(item), rom(path), onceCore(core)
++		const std::string& core = {}, const Trial& start = {}) :
++		GuiSettings(window, tr("SYSTEM CHECK")), system(item), rom(path), onceCore(core), trial(start)
+ 	{
+ 		session.notifyOnCompletion = false;
+@@ -641,5 +653,5 @@
+ }
+ 
+-void openGame(Window* window, const std::string& system, const std::string& rom, const std::string& onceCore)
++void openGame(Window* window, const std::string& system, const std::string& rom, const std::string& onceCore, const Trial& trial)
+ {
+ 	// A game-specific retry must never reuse the system-wide result.
+@@ -647,5 +659,5 @@
+ 	session.worker.phase = Phase::Idle;
+ 	session.check(system, rom, false, onceCore);
+-	window->pushGui(new Page(window, system, rom, onceCore));
++	window->pushGui(new Page(window, system, rom, onceCore, trial));
+ }
+ 
+--- a/es-app/src/guis/GuiEmbercadeSystemCheck.h
++++ b/es-app/src/guis/GuiEmbercadeSystemCheck.h
+@@ -1,4 +1,5 @@
+ #pragma once
+ #include "EmbercadeLaunchNotice.h"
++#include <functional>
+ #include <string>
+ 
+@@ -20,6 +21,7 @@
+ 	void update(Window* window);
+ 	void stop();
++	using Trial = std::function<void(const std::string&)>;
+ 	void openGame(Window* window, const std::string& system, const std::string& rom,
+-		const std::string& onceCore = {});
++		const std::string& onceCore = {}, const Trial& trial = {});
+ 	void launchError(Window* window, int code, EmbercadeLaunchNotice::Reason reason,
+ 		const std::string& system, const std::string& rom, const std::string& onceCore = {});
+--- a/es-app/src/guis/GuiGameOptions.cpp
++++ b/es-app/src/guis/GuiGameOptions.cpp
+@@ -299,10 +299,8 @@
+ 				}
+ 			}
+-			auto check = [window, system, rom] { EmbercadeChecks::openGame(window, system, rom); };
+-			const auto checkLabel = pgettext("embercade-check", "SYSTEM CHECK");
+ 			if (choices.size() > 1 || (choices.size() == 1 && choices.front() != source->getCore(true)))
+ 			{
+ 				const auto title = pgettext("embercade-check", "LAUNCH ONCE WITH CORE");
+-				mMenu.addEntry(title, true, [this, window, game, choices, title, check, checkLabel] {
++				mMenu.addEntry(title, true, [this, window, game, choices, title] {
+ 					auto menu = new GuiSettings(window, title);
+ 					menu->setSubTitle(pgettext("embercade-check", "Your saved core choice stays unchanged."));
+@@ -321,10 +319,15 @@
+ 						});
+ 					}
+-					menu->addEntry(checkLabel, true, check);
+ 					window->pushGui(menu);
+ 				});
+ 			}
+-			else if (system == "mame")
+-				mMenu.addEntry(checkLabel, true, check);
++			mMenu.addEntry(pgettext("embercade-check", "SYSTEM CHECK"), true, [this, window, system, rom, game] {
++				EmbercadeChecks::openGame(window, system, rom, {}, [this, game](const std::string& token) {
++					LaunchGameOptions options;
++					options.onceCore = token;
++					ViewController::get()->launch(game, options);
++					close();
++				});
++			});
+ 		}
+ 
+--- a/es-app/src/main.cpp
++++ b/es-app/src/main.cpp
+@@ -740,4 +740,5 @@
+ 	int readyAttempts = 0;
+ 	std::string lastUpdateNotice;
++	bool coreNoticeShown = false;
+ 
+ #ifdef BATOCERA
+@@ -913,4 +914,11 @@
+ 			{
+ 				auto& status = monitor.data;
++				if (!coreNoticeShown && !monitor.viewing && status["core_notify"] == "1")
++				{
++					coreNoticeShown = true;
++					window.displayNotificationMessage(
++						std::string(pgettext("embercade-check", "RETROARCH CORE UPDATES AVAILABLE")) +
++						"   " + status["core_count"], 5000);
++				}
+ 				for (const std::string id : { "edge", "canary", "ps" })
+ 				{
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4862,4 +4862,12 @@
+ 
+ msgctxt "embercade-check"
++msgid "RETROARCH CORE UPDATES AVAILABLE"
++msgstr "RETROARCH-CORE-UPDATES VERFÜGBAR"
++
++msgctxt "embercade-check"
++msgid "TRY PREVIOUS CORE ONCE"
++msgstr "VORHERIGE CORE-VERSION EINMAL TESTEN"
++
++msgctxt "embercade-check"
+ msgid "LAUNCH ONCE WITH CORE"
+ msgstr "EINMALIG MIT CORE STARTEN"
+--- a/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/en_GB/LC_MESSAGES/emulationstation2.po
+@@ -4825,4 +4825,12 @@
+ 
+ msgctxt "embercade-check"
++msgid "RETROARCH CORE UPDATES AVAILABLE"
++msgstr "RETROARCH CORE UPDATES AVAILABLE"
++
++msgctxt "embercade-check"
++msgid "TRY PREVIOUS CORE ONCE"
++msgstr "TRY PREVIOUS CORE ONCE"
++
++msgctxt "embercade-check"
+ msgid "LAUNCH ONCE WITH CORE"
+ msgstr "LAUNCH ONCE WITH CORE"

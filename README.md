@@ -10,7 +10,7 @@ Browse your collection with a controller, launch a game and come back to your li
 
 **[Download Embercade](https://github.com/RetroGamerGER/Embercade/releases/latest)** · [First setup](#download-and-installation) · [Supported systems](docs/COMPATIBILITY_1_0.md) · [Get help](#help-and-feedback) · [AI and maintenance](#development-and-maintenance)
 
-**Embercade 1.0.18** · x86-64 · Pacman · CPython 3.14 at `/usr/bin/python`<br>
+**Embercade 1.0.19** · x86-64 · Pacman · CPython 3.14 at `/usr/bin/python`<br>
 **Installer supports Arch-based Linux distributions.**
 
 ![Embercade — classic consoles against an orange sunset](docs/images/embercade-poster.jpg)
@@ -72,16 +72,18 @@ Embercade focuses on older systems. Consoles still sold new at retail are outsid
 
 ## Game versions and discs
 
-Embercade groups matching releases and multi-disc games in system lists. Hold the confirm button on a game to choose a version or starting disc. You can try another version once or save it as your preference. [Versions and Discs](docs/GETTING_STARTED.md#versions-and-discs) lets you change the preferred region or switch off either grouping option. Your original files stay in place.
+Embercade groups matching releases and multi-disc games in system lists, collections and search results. Compatible RetroArch cores can switch discs during play without manual playlist setup. Hold the confirm button on a game to choose a version or starting disc. You can try another version once or save it as your preference. [Versions and Discs](docs/GETTING_STARTED.md#versions-and-discs) lets you change the preferred region or switch off either grouping option. Your original files stay in place.
 
 ## Updates and save backups
 
 **Upgrading from 1.0.11?** Start in **Embercade Settings → Software Updates**. From 1.0.12 onward, open **Updates & Downloads** from the main menu. Versions up to 1.0.2 need a [first manual upgrade](docs/SOFTWARE_UPDATES.md#one-time-setup-for-older-installations).
 
-| What you want to do | Where to go in 1.0.18 |
+| What you want to do | Where to go in 1.0.19 |
 | --- | --- |
 | Update Embercade | **Updates & Downloads → Embercade**. The default is **Notify me only**. A managed installation can install updates on exit. |
 | Install or update Xenia Edge, Xenia Canary or shadPS4 | Choose the emulator under [Updates & Downloads](docs/GETTING_STARTED.md#updating-emulators). |
+| Try the previous core once | Hold confirm on a game and open **System Check**. The option appears when a verified previous copy is available. |
+| Back up one game | Hold confirm on a supported cartridge game and open **Saved Games**. |
 | Keep a working core | Open [RetroArch Core Updates](docs/GETTING_STARTED.md#updating-retroarch-cores) and select **Keep this version**. You can update the rest together or restore the previous core. |
 | Protect saves before changing cores | In **Embercade Settings → [Backups](docs/GETTING_STARTED.md#backups) → Backup options**, set **Automatic save backups** to **Before core updates**. The default is **Disabled**. |
 
@@ -103,7 +105,7 @@ I use Embercade myself and plan to maintain it for the long term. Even in quiet 
 
 | Project health | Current scope |
 | --- | --- |
-| Active development and maintenance | [1.0.18 release notes](https://github.com/RetroGamerGER/Embercade/releases/tag/v1.0.18) · [Release history](https://github.com/RetroGamerGER/Embercade/releases) |
+| Active development and maintenance | [Latest release notes](https://github.com/RetroGamerGER/Embercade/releases/latest) · [Release history](https://github.com/RetroGamerGER/Embercade/releases) |
 | Tested environments | Garuda KDE Plasma on Wayland and CachyOS Handheld Edition with Steam/Gamescope. See [game and system coverage](docs/COMPATIBILITY_1_0.md). |
 | Hardware check · 10 Dec 2026 | [Graphics fix for 1.0.2](https://github.com/RetroGamerGER/Embercade/issues/1#issuecomment-7593212562) tested on an RTX 4080 Laptop GPU and an RX 9070 XT. |
 | Planned for 1.1 | Installation and update tests on Debian, Ubuntu, Linux Mint and Fedora. Track progress in the [roadmap](ROADMAP.md). |

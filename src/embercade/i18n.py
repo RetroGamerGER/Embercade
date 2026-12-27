@@ -1184,6 +1184,18 @@ GERMAN.update({
     "Saves and settings": "Spielstände und Einstellungen",
     "Emulator settings": "Emulator-Einstellungen",
     "Saved games": "Spielstände",
+    "Game backup": "Spielsicherung",
+    "Back up this game": "Spielstand sichern",
+    "Last changed · {date} · {size}": "Zuletzt geändert · {date} · {size}",
+    "No matching save yet.": "Noch kein passender Spielstand vorhanden.",
+    "No backups for this game yet.": "Noch keine Sicherungen für dieses Spiel.",
+    "Some backups could not be read. Check your backup drive.":
+        "Einige Sicherungen sind nicht lesbar. Prüfe das Sicherungslaufwerk.",
+    "This save cannot be matched safely. Check for duplicate game names or use Backups.":
+        "Der Spielstand lässt sich nicht eindeutig zuordnen. Prüfe doppelte Spielnamen oder öffne die Datensicherung.",
+    "Restore this game's save?": "Diesen Spielstand wiederherstellen?",
+    "Only this game's matching save files will be replaced. Embercade will back up the current files first.":
+        "Nur die passenden Spielstände dieses Spiels werden ersetzt. Embercade sichert vorher die aktuellen Dateien.",
     "Manual backup": "Manuelle Sicherung",
     "Scheduled": "Zeitgesteuert",
     "Before core updates": "Vor Core-Updates",

@@ -1,0 +1,12 @@
+--- a/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
++++ b/package/batocera/core/batocera-configgen/configgen/configgen/generators/libretro/libretroGenerator.py
+@@ -425,5 +425,8 @@
+ 
+         if not dontAppendROM:
+-            commandArray.append(rom)
++            # Keep configuration, overrides and artwork keyed to the original disc.
++            # Only RetroArch's final content argument needs the private playlist.
++            playlist = os.environ.get('EMBERCADE_DISC_PLAYLIST')
++            commandArray.append(Path(playlist) if playlist and os.environ.get('EMBERCADE_DESKTOP') == '1' else rom)
+ 
+         if (state_slot := system.config.get_str('state_slot')) and not system.config.get('state_filename', '.auto').endswith(".auto"):

@@ -1,5 +1,12 @@
 # Embercade Project State
 
+## Game management in 1.0.19
+
+- [Versions and discs](GETTING_STARTED.md#versions-and-discs) extends grouping to filtered collections and search results. A saved preference wins over play history and region defaults. Complete sets use the original system folder for playback. Only the final RetroArch content argument can change to a private per-launch playlist. The original ROM remains the configuration key.
+- The [game check](GETTING_STARTED.md#system-check) inspects media links and numbering and can report arcade parent hints from local catalogs. Only verified managed core backups are eligible for a one-time trial. The optional startup check for cores starts disabled.
+- [Saved Games](GETTING_STARTED.md#backups) uses the existing backup store for unambiguous per-game files. Shared memory cards and emulator states remain separate.
+- Existing system and provider scope is unchanged. Current retail console generations remain outside the project.
+
 ## Library and maintenance in 1.0.18
 
 - [Versions and discs](GETTING_STARTED.md#versions-and-discs) groups

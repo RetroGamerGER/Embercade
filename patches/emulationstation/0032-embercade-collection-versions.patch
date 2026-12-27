@@ -1,0 +1,454 @@
+--- a/es-app/src/EmbercadeLibrary.h
++++ b/es-app/src/EmbercadeLibrary.h
+@@ -9,4 +9,5 @@
+ #include <string>
+ #include <unordered_map>
++#include <unordered_set>
+ #include <vector>
+ 
+@@ -22,4 +23,5 @@
+ 	std::string legacyKey;
+ 	std::vector<std::string> discLabels;
++	std::string discLanguages;
+ };
+ struct Group
+@@ -28,4 +30,5 @@
+ 	std::vector<Version> versions;
+ 	size_t selected = 0;
++	bool preferred = false, played = false;
+ 	FileData* primary() const { return versions[selected].discs.front(); }
+ };
+@@ -39,4 +42,21 @@
+ 		auto found = aliases.find(file);
+ 		return found == aliases.end() ? file : found->second;
++	}
++
++	// Respect the sort order of the filtered results. In "recent" the newest
++	// member fixes the row position even if another version is pinned.
++	std::vector<FileData*> rows(const std::vector<FileData*>& files) const
++	{
++		if (aliases.empty()) return files;
++		std::unordered_set<FileData*> shown;
++		std::vector<FileData*> result;
++		result.reserve(files.size());
++		for (auto file : files)
++		{
++			auto row = representative(file);
++			if (!groups.count(row) || shown.insert(row).second)
++				result.push_back(row);
++		}
++		return result;
+ 	}
+ };
+@@ -227,4 +247,69 @@
+ }
+ 
++// ES stores local timestamps as YYYYMMDDTHHMMSS. Unplayed defaults
++// and malformed metadata must not override a region choice.
++inline bool validPlayed(const std::string& value)
++{
++	if (value.size() != 15 || value[8] != 'T') return false;
++	for (size_t i = 0; i < value.size(); ++i)
++		if (i != 8 && (value[i] < '0' || value[i] > '9')) return false;
++	auto pair = [&](size_t i) { return (value[i] - '0') * 10 + value[i + 1] - '0'; };
++	return pair(0) >= 19 && pair(4) >= 1 && pair(4) <= 12 && pair(6) >= 1 && pair(6) <= 31 &&
++	       pair(9) < 24 && pair(11) < 60 && pair(13) < 60;
++}
++
++// Display only what distinguishes the releases above the original filename.
++// Keep publisher, hack, anniversary, etc. verbatim. A region never implies a
++// language. Read both language and region from the tags the parser accepted.
++template<class Region>
++std::string caption(const std::string& title, const Version& version, Region translate)
++{
++	std::vector<std::string> details, regions, languages;
++	for (auto end = version.name.size(); end > title.size(); )
++	{
++		auto at = tagStart(version.name, end);
++		if (at == std::string::npos || at < title.size()) break;
++		auto text = version.name.substr(at + 1, end - at - 2);
++		const auto tag = lower(text);
++		if (!regionList(tag, "").empty())
++		{
++			size_t start = 0;
++			while (start < text.size())
++			{
++				auto comma = text.find(',', start);
++				auto part = text.substr(start, comma - start);
++				regions.push_back(translate(regionCode(part), part));
++				if (comma == std::string::npos) break;
++				start = text.find_first_not_of(' ', comma + 1);
++			}
++		}
++		else if (isLanguage(tag)) languages.push_back(text);
++		else details.push_back(text);
++		end = at;
++		while (end && version.name[end-1] == ' ') --end;
++	}
++	std::string label;
++	auto append = [&](const std::string& value) {
++		if (!label.empty()) label += " · ";
++		label += value;
++	};
++	for (const auto& region : regions) append(region);
++	if (languages.empty() && !version.discLanguages.empty()) languages.push_back(version.discLanguages);
++	for (const auto& language : languages)
++	{
++		std::string codes;
++		for (char c : language)
++		{
++			if (c == ' ') continue;
++			if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
++			codes += c;
++			if (c == ',') codes += ' ';
++		}
++		append(codes);
++	}
++	for (auto it = details.rbegin(); it != details.rend(); ++it) append(*it);
++	return label.empty() ? version.name : label;
++}
++
+ struct Disc
+ {
+@@ -346,5 +431,5 @@
+ 	void addVersion(const std::string& scope, const std::string& name, const std::string& id,
+ 	                const std::string& family, std::vector<FileData*> files,
+-	                std::vector<std::string> labels = {})
++	                std::vector<std::string> labels = {}, const std::string& languages = "")
+ 	{
+ 		auto edition = mVersions ? parseEdition(name, !family.empty(), mPreferred) : Edition{};
+@@ -362,5 +447,5 @@
+ 		const bool raw = (format == ".img" || format == ".bin") && discSystem(scope.substr(0, scope.find('/')));
+ 		group.versions.push_back({name, edition.region, id, std::move(files),
+-		                          edition.reissue, edition.special, raw, format == ".m3u", oldKey, std::move(labels)});
++		                          edition.reissue, edition.special, raw, format == ".m3u", oldKey, std::move(labels), languages});
+ 	}
+ 
+@@ -394,5 +479,5 @@
+ 			labels.push_back(disc.label);
+ 		}
+-		addVersion(scope, title, parts.front().filename, "", std::move(files), std::move(labels));
++		addVersion(scope, title, parts.front().filename, "", std::move(files), std::move(labels), languages);
+ 		return true;
+ 	}
+@@ -460,4 +545,10 @@
+ 	template<class Preference>
+ 	Projection finish(Preference saved)
++	{
++		return finish(saved, [](FileData*) { return std::string{}; });
++	}
++
++	template<class Preference, class LastPlayed>
++	Projection finish(Preference saved, LastPlayed lastPlayed)
+ 	{
+ 		for (auto& pair : mParts)
+@@ -506,9 +597,35 @@
+ 					                       version.reissue, version.raw, !version.playlist);
+ 				};
++				std::string latest;
+ 				for (size_t i = 0; i < versions.size(); ++i)
+ 				{
+-					if (!chosen.empty() && encoded(versions[i].id) == chosen) { group.selected = i; break; }
+-					if (priority(versions[i]) < priority(versions[group.selected])) group.selected = i;
++					if (!chosen.empty() && encoded(versions[i].id) == chosen)
++					{
++						group.selected = i;
++						group.preferred = true;
++						break;
++					}
++					std::string played;
++					for (auto file : versions[i].discs)
++					{
++						auto stamp = lastPlayed(file);
++						if (validPlayed(stamp) && stamp > played) played = stamp;
++					}
++					if (played > latest || (played == latest && priority(versions[i]) < priority(versions[group.selected])))
++					{
++						group.selected = i;
++						latest = played;
++					}
+ 				}
++				group.played = !group.preferred && !latest.empty();
++				// Playing a disc should not bypass the user's playlist for
++				// that edition. An explicitly pinned disc set still wins.
++				if (!group.preferred && versions[group.selected].discs.size() > 1)
++					for (size_t i = 0; i < versions.size(); ++i)
++						if (versions[i].playlist && lower(versions[i].name) == lower(versions[group.selected].name))
++						{
++							group.selected = i;
++							break;
++						}
+ 			}
+ 			auto primary = group.primary();
+--- a/es-app/src/SystemData.cpp
++++ b/es-app/src/SystemData.cpp
+@@ -1470,16 +1470,33 @@
+ 	const bool discs = settings->getBool("EmbercadeGroupDiscs");
+ 	const bool versions = settings->getBool("EmbercadeGroupVersions");
+-	if (collection || files.size() < 2 || (!discs && !versions)) return {};
+-
+-	Builder builder(discs, versions, settings->getString("EmbercadeRegion"));
++	if (files.size() < 2 || (!discs && !versions)) return {};
++
++	// The collection wrapper stays in the view. Only the identity, metadata
++	// and system-specific parsing come from its original ROM. A bundle of
++	// custom collections may reference the same ROM in several subfolders.
++	const auto region = settings->getString("EmbercadeRegion");
++	std::map<FolderData*, Builder> folders;
+ 	for (auto file : files)
+ 	{
+-		if (file->getType() != GAME || file->getSourceFileData() != file) continue;
+-		const auto& system = file->getSystem()->getName();
++		if (!file || file->getType() != GAME) continue;
++		auto source = file->getSourceFileData();
++		if (!source || !source->getSystem() || source->getType() != GAME) continue;
++		const auto& system = source->getSystem()->getName();
+ 		if (!versions && !discSystem(system)) continue;
+-		builder.add(file, system, file->getPath(),
++		auto& builder = folders.try_emplace(collection ? file->getParent() : nullptr, discs, versions, region).first->second;
++		builder.add(file, system, source->getPath(),
+ 			[](const std::string& id) { return MameNames::getInstance()->getRealName(id); });
+ 	}
+-	return builder.finish([settings](const std::string& key) { return settings->getString(key); });
++	Projection result;
++	for (auto& folder : folders)
++	{
++		auto part = folder.second.finish(
++			[settings](const std::string& key) { return settings->getString(key); },
++			[](FileData* file) { return file->getSourceFileData()->getMetadata(MetaDataId::LastPlayed); });
++		if (folders.size() == 1) return part;
++		result.groups.merge(part.groups);
++		result.aliases.merge(part.aliases);
++	}
++	return result;
+ }
+ 
+--- a/es-app/src/guis/GuiGameOptions.cpp
++++ b/es-app/src/guis/GuiGameOptions.cpp
+@@ -39,4 +39,14 @@
+ using LibraryDone = std::function<void()>;
+ 
++std::string libraryRegion(const std::string& code, const std::string& tag)
++{
++	if (code == "eu") return pgettext("library", "EUROPE");
++	if (code == "de") return pgettext("library", "GERMANY");
++	if (code == "world") return pgettext("library", "WORLD");
++	if (code == "us") return "USA";
++	if (code == "jp") return "Japan";
++	return tag;
++}
++
+ void chooseDisc(Window* window, const EmbercadeLibrary::Version& version, LibraryDone done)
+ {
+@@ -51,5 +61,5 @@
+ 			menu->close();
+ 			finish();
+-		});
++		}, "", false, true);
+ 	}
+ 	window->pushGui(menu);
+@@ -75,4 +85,5 @@
+ 				view->repopulate();
+ 				view->setCursor(cursor);
++				ViewController::get()->refreshLibraryChoice(key, view);
+ 				auto top = parent;
+ 				auto choices = list;
+@@ -85,8 +96,19 @@
+ 			{
+ 				auto version = group.versions[i];
+-				auto title = (i == group.selected ? _U("\uF005 ") : std::string()) + version.name;
+-				list->addWithDescription(title, version.id, nullptr, [window, parent, list, preference, version, full] {
+-					auto actions = new GuiSettings(window, version.name);
+-					actions->setSubTitle(version.id);
++				auto caption = EmbercadeLibrary::caption(group.title, version, libraryRegion);
++				if (version.playlist) caption += " · M3U";
++				if (version.discs.size() > 1)
++					caption += " · " + std::to_string(version.discs.size()) + " " + pgettext("library", "discs");
++				auto title = caption;
++				if (i == group.selected)
++				{
++					if (group.preferred) title = pgettext("library", "PREFERRED") + std::string(" · ") + title;
++					else if (group.played) title = pgettext("library", "LAST PLAYED") + std::string(" · ") + title;
++					title = _U("\uF005 ") + title;
++				}
++				list->addWithDescription(title, version.id, nullptr, [window, parent, list, preference, version, full, pinned = group.preferred] {
++					// The fixed-height subtitle overlaps long titles. Let the menu
++					// row wrap the full, unmodified filename instead.
++					auto actions = new GuiSettings(window, pgettext("library", "GAME VERSION"));
+ 					auto done = [actions, list, parent] {
+ 						actions->close();
+@@ -94,9 +116,10 @@
+ 						parent->close();
+ 					};
+-					actions->addEntry(pgettext("library", "PLAY ONCE"), false, [version, done] {
++					auto play = pinned ? pgettext("library", "PLAY ONCE") : pgettext("library", "PLAY THIS VERSION");
++					actions->addWithDescription(play, version.id, nullptr, [version, done] {
+ 						auto finish = done;
+ 						ViewController::get()->launch(version.discs.front());
+ 						finish();
+-					});
++					}, "", false, true);
+ 					if (version.discs.size() > 1)
+ 						actions->addEntry(pgettext("library", "CHOOSE DISC"), true,
+@@ -109,8 +132,8 @@
+ 							});
+ 					window->pushGui(actions);
+-				}, "", i == group.selected);
++				}, "", i == group.selected, true);
+ 			}
+ 			if (full && !Settings::getInstance()->getString(group.key).empty())
+-				list->addEntry(pgettext("library", "USE REGION SETTING"), false, [preference] {
++				list->addEntry(pgettext("library", "USE AUTOMATIC SELECTION"), false, [preference] {
+ 					auto save = preference;
+ 					save("", nullptr);
+--- a/es-app/src/guis/GuiMenu.cpp
++++ b/es-app/src/guis/GuiMenu.cpp
+@@ -4367,5 +4367,5 @@
+ 			"EmbercadeGroupVersions", true, refresh);
+ 		menu->addOptionList(pgettext("library", "PREFERRED REGION"),
+-			pgettext("library", "Auto prefers Germany, then Europe, then the USA. Your game choices take priority."),
++			pgettext("library", "Your choice comes first, then the last version played. Auto then prefers Germany, Europe and the USA, in that order."),
+ 			{ { _("AUTO"), "" }, { pgettext("library", "EUROPE"), "eu" }, { pgettext("library", "GERMANY"), "de" },
+ 			  { "USA", "us" }, { "Japan", "jp" }, { pgettext("library", "WORLD"), "world" } },
+--- a/es-app/src/views/ViewController.cpp
++++ b/es-app/src/views/ViewController.cpp
+@@ -1041,4 +1041,19 @@
+ }
+ 
++// A preference belongs to the source system. Refresh the other open
++// views of that title too, without discarding their filters or cursor.
++void ViewController::refreshLibraryChoice(const std::string& key, IGameListView* active)
++{
++	for (auto& entry : mGameListViews)
++	{
++		auto view = dynamic_cast<ISimpleGameListView*>(entry.second.get());
++		if (!view || view == active || !view->hasLibraryChoice(key)) continue;
++		auto cursor = view->getCursor();
++		if (cursor && cursor->isPlaceHolder()) cursor = nullptr;
++		view->repopulate();
++		if (cursor) view->setCursor(cursor);
++	}
++}
++
+ void ViewController::reloadGameListView(IGameListView* view)
+ {
+--- a/es-app/src/views/ViewController.h
++++ b/es-app/src/views/ViewController.h
+@@ -45,4 +45,5 @@
+ 	// the current gamelist view (as it may change to be detailed).
+ 	void reloadGameListView(IGameListView* gamelist);
++	void refreshLibraryChoice(const std::string& key, IGameListView* active);
+ 	inline void reloadGameListView(SystemData* system) { reloadGameListView(getGameListView(system).get()); }
+ 	void reloadSystemListViewTheme(SystemData* system);
+--- a/es-app/src/views/gamelist/BasicGameListView.cpp
++++ b/es-app/src/views/gamelist/BasicGameListView.cpp
+@@ -74,7 +74,6 @@
+ 		GameNameFormatter formatter(mRoot->getSystem());
+ 
+-		for (auto file : files)		
+-			if (mLibrary.representative(file) == file)
+-				mList.add(formatter.getDisplayName(file, true, true, true, libraryName(file)), file, file->getType() == FOLDER);
++		for (auto file : mLibrary.rows(files))
++			mList.add(formatter.getDisplayName(file, true, true, true, libraryName(file)), file, file->getType() == FOLDER);
+ 
+ 		// if we have the ".." PLACEHOLDER, then select the first game instead of the placeholder
+--- a/es-app/src/views/gamelist/CarouselGameListView.cpp
++++ b/es-app/src/views/gamelist/CarouselGameListView.cpp
+@@ -81,7 +81,6 @@
+ 		GameNameFormatter formatter(mRoot->getSystem());
+ 
+-		for (auto file : files)		
+-			if (mLibrary.representative(file) == file)
+-				mList.add(formatter.getDisplayName(file, true, true, true, libraryName(file)), file);
++		for (auto file : mLibrary.rows(files))
++			mList.add(formatter.getDisplayName(file, true, true, true, libraryName(file)), file);
+ 
+ 		// if we have the ".." PLACEHOLDER, then select the first game instead of the placeholder
+--- a/es-app/src/views/gamelist/GridGameListView.cpp
++++ b/es-app/src/views/gamelist/GridGameListView.cpp
+@@ -192,11 +192,13 @@
+ 		GameNameFormatter formatter(mRoot->getSystem());
+ 
+-		for (auto file : files)
+-			if (mLibrary.representative(file) == file)
+-			{
+-				auto label = libraryName(file);
+-				bool folder = file->getType() == FOLDER && Utils::FileSystem::exists(getImagePath(file));
+-				mGrid.add(formatter.getDisplayName(file, folder, true, true, label), getImagePath(file), file, label);
+-			}
++		for (auto file : mLibrary.rows(files))
++		{
++			auto label = libraryName(file);
++			bool folder = file->getType() == FOLDER && Utils::FileSystem::exists(getImagePath(file));
++			auto display = formatter.getDisplayName(file, folder, true, true, label);
++			if (!label.empty() && mRoot->getSystem()->isCollection())
++				label = formatter.getDisplayName(file, false, false, false, label);
++			mGrid.add(display, getImagePath(file), file, label);
++		}
+ 
+ 		// if we have the ".." PLACEHOLDER, then select the first game instead of the placeholder
+--- a/es-app/src/views/gamelist/ISimpleGameListView.cpp
++++ b/es-app/src/views/gamelist/ISimpleGameListView.cpp
+@@ -347,4 +347,11 @@
+ 
+ 
++bool ISimpleGameListView::hasLibraryChoice(const std::string& key) const
++{
++	for (const auto& entry : mLibrary.groups)
++		if (entry.second.key == key) return true;
++	return false;
++}
++
+ std::string ISimpleGameListView::libraryName(FileData* file)
+ {
+@@ -355,5 +362,5 @@
+ 	std::string name = file->getName();
+ 	// Keep scraped and user-edited titles. Only shorten a raw edition name.
+-	if (name == file->getDisplayName() || name == selected.name) name = group.title;
++	if (name == file->getSourceFileData()->getDisplayName() || name == selected.name) name = group.title;
+ 	if (group.versions.size() > 1)
+ 		name += " · " + std::to_string(group.versions.size()) + " " + pgettext("library", "versions");
+--- a/es-app/src/views/gamelist/ISimpleGameListView.h
++++ b/es-app/src/views/gamelist/ISimpleGameListView.h
+@@ -43,4 +43,5 @@
+ 
+ 	virtual void repopulate() override;
++	bool hasLibraryChoice(const std::string& key) const;
+ 
+ 	void setPopupContext(std::shared_ptr<IGameListView> pThis, std::shared_ptr<GuiComponent> parentView, const std::string label, const std::function<void()>& onExitTemporary);
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -5029,6 +5029,6 @@
+ 
+ msgctxt "library"
+-msgid "Auto prefers Germany, then Europe, then the USA. Your game choices take priority."
+-msgstr "Auto bevorzugt Deutschland, dann Europa, dann die USA. Deine Spielauswahl hat Vorrang."
++msgid "Your choice comes first, then the last version played. Auto then prefers Germany, Europe and the USA, in that order."
++msgstr "Deine Auswahl gilt zuerst, dann die zuletzt gespielte Version. Danach bevorzugt Auto Deutschland, Europa und die USA in dieser Reihenfolge."
+ 
+ msgctxt "library"
+@@ -5073,6 +5073,22 @@
+ 
+ msgctxt "library"
+-msgid "USE REGION SETTING"
+-msgstr "REGIONSEINSTELLUNG VERWENDEN"
++msgid "USE AUTOMATIC SELECTION"
++msgstr "WIEDER AUTOMATISCH AUSWÄHLEN"
++
++msgctxt "library"
++msgid "PREFERRED"
++msgstr "BEVORZUGT"
++
++msgctxt "library"
++msgid "LAST PLAYED"
++msgstr "ZULETZT GESPIELT"
++
++msgctxt "library"
++msgid "GAME VERSION"
++msgstr "SPIELVERSION"
++
++msgctxt "library"
++msgid "PLAY THIS VERSION"
++msgstr "DIESE VERSION STARTEN"
+ 
+ msgctxt "library"

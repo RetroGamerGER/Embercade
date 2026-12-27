@@ -44,6 +44,10 @@ controller_hotkeys_patch="$patch_root/0028-embercade-controller-hotkeys.patch"
 interface_stability_patch="$patch_root/0029-embercade-interface-stability.patch"
 library_patch="$patch_root/0030-embercade-library.patch"
 private_launch_patch="$patch_root/0031-embercade-private-launch.patch"
+collection_versions_patch="$patch_root/0032-embercade-collection-versions.patch"
+core_trial_patch="$patch_root/0033-embercade-core-trial.patch"
+game_saves_patch="$patch_root/0034-embercade-game-saves.patch"
+disc_set_patch="$patch_root/0035-embercade-disc-set.patch"
 personal_ra_header="$patch_root/EmbercadeRetroAchievements.h"
 decoration_header="$patch_root/EmbercadeDecorationAvailability.h"
 frontend_libraries="$project_root/.work/frontend-libs"
@@ -108,6 +112,10 @@ required=(
   "$interface_stability_patch"
   "$library_patch"
   "$private_launch_patch"
+  "$collection_versions_patch"
+  "$core_trial_patch"
+  "$game_saves_patch"
+  "$disc_set_patch"
   "$personal_ra_header"
   "$decoration_header"
 )
@@ -129,7 +137,7 @@ if [[ "$(git -C "$es_repo" cat-file -t "$es_commit" 2>/dev/null || true)" != com
 fi
 
 mkdir -p "$ui_root"
-patch_checksum="$(sha256sum "$policy_patch" "$scraper_patch" "$scraper_header" "$startup_patch" "$user_secrets_patch" "$startup_header" "$notice_patch" "$notice_header" "$polish_patch" "$decoration_patch" "$system_decoration_patch" "$decoration_header" "$personal_ra_patch" "$personal_ra_header" "$clipboard_patch" "$gamelist_patch" "$media_patch" "$theme_patch" "$controller_save_patch" "$scraper_commit_patch" "$ui_language_patch" "$emulator_settings_patch" "$software_updates_patch" "$system_check_patch" "$stability_patch" "$diagnostics_patch" "$emulator_updates_patch" "$xenia_choice_patch" "$core_updates_patch" "$try_core_patch" "$overview_patch" "$downloads_settings_patch" "$controller_hotkeys_patch" "$interface_stability_patch" "$library_patch" "$private_launch_patch" | sha256sum | awk '{print $1}')"
+patch_checksum="$(sha256sum "$policy_patch" "$scraper_patch" "$scraper_header" "$startup_patch" "$user_secrets_patch" "$startup_header" "$notice_patch" "$notice_header" "$polish_patch" "$decoration_patch" "$system_decoration_patch" "$decoration_header" "$personal_ra_patch" "$personal_ra_header" "$clipboard_patch" "$gamelist_patch" "$media_patch" "$theme_patch" "$controller_save_patch" "$scraper_commit_patch" "$ui_language_patch" "$emulator_settings_patch" "$software_updates_patch" "$system_check_patch" "$stability_patch" "$diagnostics_patch" "$emulator_updates_patch" "$xenia_choice_patch" "$core_updates_patch" "$try_core_patch" "$overview_patch" "$downloads_settings_patch" "$controller_hotkeys_patch" "$interface_stability_patch" "$library_patch" "$private_launch_patch" "$collection_versions_patch" "$core_trial_patch" "$game_saves_patch" "$disc_set_patch" | sha256sum | awk '{print $1}')"
 source_identity="$es_commit $patch_checksum"
 if [[ ! -f "$source_root/.embercade-source-commit" ]] || \
    [[ "$(<"$source_root/.embercade-source-commit")" != "$source_identity" ]]; then
@@ -173,6 +181,10 @@ if [[ ! -f "$source_root/.embercade-source-commit" ]] || \
   patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$interface_stability_patch"
   patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$library_patch"
   patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$private_launch_patch"
+  patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$collection_versions_patch"
+  patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$core_trial_patch"
+  patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$game_saves_patch"
+  patch --directory "$source_root" --strip=1 --forward --fuzz=0 < "$disc_set_patch"
   cp -- "$personal_ra_header" "$source_root/es-core/src/EmbercadeRetroAchievements.h"
   cp -- "$decoration_header" "$source_root/es-app/src/EmbercadeDecorationAvailability.h"
   cp -- "$scraper_header" "$source_root/es-core/src/EmbercadeScreenScraper.h"

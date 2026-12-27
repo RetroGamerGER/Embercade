@@ -22,6 +22,7 @@ from embercade.controller import (
 from embercade.display import DisplayResolutionError, current_resolution
 from embercade.elf_runtime import FrontendRuntimeReport, inspect_frontend_runtime
 from embercade.paths import EmbercadePaths
+from embercade.game_saves import Game
 from embercade.ppsspp import PpssppAssetsError, resolve_ppsspp_assets
 from embercade.policy import DesktopPolicy
 from embercade.runtime import ProjectRuntime, probe_runtime
@@ -320,7 +321,7 @@ def _nvidia_graphics_mounts(dev: Path = Path("/dev")) -> list[str]:
     return mounts
 
 
-def request_setup(paths: EmbercadePaths, section: str | None = None) -> int:
+def request_setup(paths: EmbercadePaths, section: str | None = None, *, game: Game | None = None) -> int:
     """Signal only this frontend's supervisor, never start GTK in the sandbox."""
     from embercade.first_run import SETUP_TARGETS
     name = os.environ.get("EMBERCADE_SETUP_REQUEST", "")
@@ -328,24 +329,32 @@ def request_setup(paths: EmbercadePaths, section: str | None = None) -> int:
         section is not None and section not in SETUP_TARGETS
     ):
         return 2
+    if game is not None and (section != "backups" or not isinstance(game, Game)):
+        return 2
+    payload = (section or "").encode("ascii")
+    if game is not None:
+        payload += b"\0" + game.system.encode("ascii") + b"\0" + game.rom.encode()
     try:
         # The sandbox runtime is the supervisor's private session directory.
         with (paths.runtime / name).open("xb") as stream:
-            stream.write((section or "").encode("ascii"))
+            stream.write(payload)
     except OSError:
         return 1
     return 0
 
 
-def _setup_target(marker: Path) -> str | None:
+def _setup_target(marker: Path) -> str | Game | None:
     """Empty means full wizard. An invalid or absent request opens nothing."""
     from embercade.first_run import SETUP_TARGETS
     if marker.is_symlink() or not marker.is_file():
         return None
     try:
         with marker.open("rb") as stream:
-            section = stream.read(64).decode("ascii")
-    except (OSError, UnicodeError):
+            section = stream.read(4200).decode("utf-8")
+        if section.startswith("backups\0"):
+            _, system, rom = section.split("\0")
+            return Game(system, rom)
+    except (OSError, ValueError):
         return None
     return section if not section or section in SETUP_TARGETS else None
 

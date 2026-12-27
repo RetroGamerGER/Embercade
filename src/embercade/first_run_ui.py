@@ -193,10 +193,11 @@ class Wizard:
     core_page = None
     _controller_activation = False
 
-    def __init__(self, config_path: Path, GLib, Gtk, *, section: str | None = None) -> None:
+    def __init__(self, config_path: Path, GLib, Gtk, *, section: str | None = None, game=None) -> None:
         if section is not None and section not in SETTINGS_SECTIONS:
             raise FirstRunError("Unknown settings section")
         self.section = section
+        self.game = game
         if section:
             try:
                 self._original = SetupDraft.read(config_path).original
@@ -617,7 +618,7 @@ class Wizard:
         pages.update(folders="Games and BIOS", bios="BIOS folder", programs="Emulator programs",
                      cores="RetroArch cores", xenia="Xbox 360 · Xenia Edge", canary="Xbox 360 · Xenia Canary",
                      psp="PSP system files", xemu="Xbox system files")
-        pages["backups"] = "Backups"
+        pages["backups"] = "Saved games" if self.game else "Backups"
         if self.section:
             pages.update(desktop="Desktop and Steam", language="Setup language")
         pages["core-downloads"] = "Download RetroArch cores"
@@ -2033,14 +2034,21 @@ def main(argv: list[str] | None = None, *, section: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog="embercade wizard")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--section", choices=SETTINGS_SECTIONS, default=section)
+    parser.add_argument("--game-system")
+    parser.add_argument("--game-rom")
     args = parser.parse_args(argv)
+    from embercade.game_saves import requested
+    try:
+        game = requested(args.section, args.game_system, args.game_rom)
+    except ValueError:
+        return 2
     try:
         GLib, Gtk = _gtk()
     except (ImportError, OSError, FirstRunError) as error:
         print(Translator(system_language())("Graphical setup is unavailable. Check GTK3/PyGObject and your desktop session."), file=sys.stderr)
         return 2
     try:
-        wizard = Wizard(args.config, GLib, Gtk, section=args.section)
+        wizard = Wizard(args.config, GLib, Gtk, section=args.section, game=game)
     except (OSError, ValueError, FirstRunError) as error:
         dialog = Gtk.MessageDialog(
             modal=True, message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.NONE,

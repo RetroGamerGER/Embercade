@@ -54,6 +54,37 @@ class UpdatePolicyTests(unittest.TestCase):
             prefs.preference_path(env).write_text("{")
             self.assertEqual(prefs.load_preferences(env), prefs.preset("manual"))
 
+    def test_opt_in_core_check_once_on_ready_no_download_or_stale_notice(self):
+        from embercade import core_updates as cores, updates
+
+        row = cores.CoreRow("fbneo", (), "12345678", "2026-01-15", "00000001")
+        with (TemporaryDirectory() as home, patch.dict(os.environ, {"HOME": home}, clear=True),
+              patch.object(cores, "scan", return_value=[row]) as scan,
+              patch.object(cores, "update_all") as batch, patch.object(cores, "update") as single):
+            paths = updates.EmbercadePaths.from_environment()
+            self.assertFalse(cores.check_on_startup(paths))
+            prefs.save_preferences(prefs.preset("manual"))
+            cores.set_check_on_startup(paths, True)
+            session = UpdateSession(os.environ)
+            session.core_check = updates.CoreCheck(paths, None)
+            session.tick()
+            scan.assert_not_called()
+            session.command("ready")
+            session.core_check.worker.join(5)
+            session.command("ready")
+            session.tick()
+            scan.assert_called_once()
+            self.assertTrue(scan.call_args.kwargs["online"])
+            self.assertEqual(session.status()["core_notify"], 1)
+            session.command("playing")
+            self.assertEqual(session.status()["core_notify"], 0)
+            self.assertEqual(session.status()["interval"], "manual")
+            single.assert_not_called()
+            batch.assert_not_called()
+            for value in ("{", '{"startup":"yes"}', '{"startup":1}'):
+                (paths.config / "core-updates.json").write_text(value)
+                self.assertFalse(cores.check_on_startup(paths))
+
     def test_check_all_is_explicit_and_counts_only_eligible_cores(self):
         from embercade import core_updates as cores, updates
         from unittest.mock import Mock
