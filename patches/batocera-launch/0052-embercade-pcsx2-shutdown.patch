@@ -1,0 +1,18 @@
+Keep the owner's native shutdown confirmation setting on desktop.
+The PCSX2 ShutdownVM action runs the emulator's memory-card busy check.
+The separate general confirmation prompt stays off on fresh profiles.
+
+--- a/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
++++ b/python-src/batocera-launch-pcsx2/batocera_launch_pcsx2/emulator.py
+@@ -339,7 +339,10 @@
+         # set the settings we want always enabled
+         pcsx2_ini_config.set('UI', 'SettingsVersion', '1')
+         pcsx2_ini_config.set('UI', 'InhibitScreensaver', 'true')
+-        pcsx2_ini_config.set('UI', 'ConfirmShutdown', 'false')
++        # Use the normal ShutdownVM path. An opted-in confirmation is
++        # independent of the emulator's own check for a busy memory card.
++        if environ.get('EMBERCADE_DESKTOP') != '1' or not pcsx2_ini_config.has_option('UI', 'ConfirmShutdown'):
++            pcsx2_ini_config.set('UI', 'ConfirmShutdown', 'false')
+         pcsx2_ini_config.set('UI', 'StartPaused', 'false')
+         pcsx2_ini_config.set('UI', 'PauseOnFocusLoss', 'false')
+         pcsx2_ini_config.set('UI', 'StartFullscreen', 'true')

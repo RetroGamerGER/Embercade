@@ -201,13 +201,17 @@ class NetworkPageTests(unittest.TestCase):
         (self.games / "bios").mkdir()
         self.assertEqual(self.ui.page, "quick")
         self.ui.guide._preview = Mock()
+        # A missing staged system catalog must fail the test, not open a
+        # modal error dialog on an unattended display.
+        self.ui._message = Mock()
         self.choose("(NAS)")
         self.assertEqual(self.ui.page, "network")
         self.drain(lambda: self.ui.network_page.cancel_token is None)
         self.choose(self.games.name)
         self.drain(lambda: self.ui.network_page.view == "folder")
         self.choose("Diesen Ordner wählen")
-        self.drain(lambda: self.ui.guide._preview.called)
+        self.drain(lambda: self.ui.guide._preview.called or self.ui._message.called)
+        self.ui._message.assert_not_called()
         selection = self.ui.guide._preview.call_args.args[0]
         self.assertEqual(selection.library, self.games / "roms")
         self.assertEqual(selection.collection.cores, (self.games / "cores",))

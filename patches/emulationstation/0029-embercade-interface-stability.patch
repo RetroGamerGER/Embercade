@@ -1,0 +1,846 @@
+--- a/es-app/src/Gamelist.cpp
++++ b/es-app/src/Gamelist.cpp
+@@ -153,6 +153,11 @@
+ 
+ 	if (checkSize != SIZE_MAX)
+ 	{
++		// Old recovery files have only the size. For new ones require the revision too.
++		const auto parent = root.attribute("parentRevision");
++		if (parent && (system->getGamelistRevision() == "error" ||
++			system->getGamelistRevision() != parent.value()))
++			return ret;
+ 		auto parentSize = root.attribute("parentHash").as_uint();
+ 		if (parentSize != checkSize)
+ 		{
+@@ -241,6 +246,8 @@
+ {
+ 	std::string xmlpath = system->getGamelistPath(false);
+ 
++	// Remember the exact list from which the in-memory metadata was loaded.
++	system->setGamelistRevision(EmbercadeGamelist::revision(xmlpath));
+ 	auto size = Utils::FileSystem::getFileSize(xmlpath);
+ 	if (size != 0)
+ 		loadGamelistFile(xmlpath, system, fileMap, SIZE_MAX, true);
+@@ -298,6 +305,8 @@
+ 	const char* tag = file->getType() == GAME ? "game" : "folder";
+ 
+ 	root.append_attribute("parentHash").set_value(system->getGamelistHash());
++	if (!fullPaths && !system->getGamelistRevision().empty())
++		root.append_attribute("parentRevision").set_value(system->getGamelistRevision().c_str());
+ 
+ 	if (addFileDataNode(root, file, tag, system, fullPaths))
+ 	{
+@@ -371,7 +380,7 @@
+ 	return false;
+ }
+ 
+-void updateGamelist(SystemData* system)
++bool updateGamelist(SystemData* system)
+ {
+ 	// We do this by reading the XML again, adding changes and then writing it back,
+ 	// because there might be information missing in our systemdata which would then miss in the new XML.
+@@ -379,16 +388,16 @@
+ 	// we already have in the system from the XML, and then add it back from its GameData information...
+ 
+ 	if (system == nullptr || Settings::IgnoreGamelist())
+-		return;
++		return false;
+ 
+ 	if (!system->isGameSystem() || system->isCollection() || (!Settings::HiddenSystemsShowGames() && system->isHidden()))
+-		return;
++		return false;
+ 
+ 	FolderData* rootFolder = system->getRootFolder();
+ 	if (rootFolder == nullptr)
+ 	{
+ 		LOG(LogError) << "Found no root folder for system \"" << system->getName() << "\"!";
+-		return;
++		return false;
+ 	}
+ 
+ 	std::vector<FileData*> dirtyFiles;
+@@ -398,11 +407,8 @@
+ 		if (file->getSystem() == system && file->getMetadata().wasChanged())
+ 			dirtyFiles.push_back(file);
+ 
+-	if (dirtyFiles.size() == 0)
+-	{
+-		clearTemporaryGamelistRecovery(system);
+-		return;
+-	}
++	if (dirtyFiles.empty())
++		return true;
+ 
+ 	int numUpdated = 0;
+ 
+@@ -411,21 +417,28 @@
+ 	std::string xmlReadPath = system->getGamelistPath(false);
+ 	const std::string revision = EmbercadeGamelist::revision(xmlReadPath);
+ 
+-	if(Utils::FileSystem::exists(xmlReadPath))
++	// Re-reading XML preserves other records, but a stale dirty record would still
++	// overwrite edits made on a second PC. The writer also checks at publication.
++	if (revision == "error" || revision != system->getGamelistRevision())
++	{
++		LOG(LogWarning) << "Game list changed since loading, skipping stale write.";
++		return false;
++	}
++	if (revision != "absent")
+ 	{
+ 		//parse an existing file first
+ 		pugi::xml_parse_result result = doc.load_file(WINSTRINGW(xmlReadPath).c_str());
+ 		if(!result)
+ 		{
+ 			LOG(LogError) << "Error parsing XML file \"" << xmlReadPath << "\"!\n	" << result.description();
+-			return;
++			return false;
+ 		}
+ 
+ 		root = doc.child("gameList");
+ 		if(!root)
+ 		{
+ 			LOG(LogError) << "Could not find <gameList> node in gamelist \"" << xmlReadPath << "\"!";
+-			return;
++			return false;
+ 		}
+ 	}
+ 	else //set up an empty gamelist to append to		
+@@ -476,12 +489,19 @@
+ 		LOG(LogInfo) << "Added/Updated " << numUpdated << " entities in '" << xmlReadPath << "'";
+ 
+ 		if (!EmbercadeGamelist::save(doc, xmlWritePath, revision))
++		{
+ 			LOG(LogError) << "Error saving gamelist.xml to \"" << xmlWritePath << "\" (for system " << system->getName() << ")!";
+-		else
+-			clearTemporaryGamelistRecovery(system);
+-	}
+-	else
+-		clearTemporaryGamelistRecovery(system);
++			return false;
++		}
++
++		// Recovery entries written after a mid-session save belong to the new XML.
++		system->setGamelistRevision(EmbercadeGamelist::revision(xmlWritePath));
++		system->setGamelistHash(Utils::FileSystem::getFileSize(xmlWritePath));
++		for (auto file : dirtyFiles)
++			file->getMetadata().resetChangedFlag();
++	}
++	clearTemporaryGamelistRecovery(system);
++	return true;
+ }
+ 
+ void resetGamelistUsageData(SystemData* system)
+@@ -533,7 +553,8 @@
+ 
+ 	std::string xmlReadPath = system->getGamelistPath(false);
+ 	const std::string revision = EmbercadeGamelist::revision(xmlReadPath);
+-	if (!Utils::FileSystem::exists(xmlReadPath))
++	if (revision == "error" || revision == "absent" ||
++		(!system->getGamelistRevision().empty() && revision != system->getGamelistRevision()))
+ 		return;
+ 
+ 	pugi::xml_document doc;
+@@ -629,7 +650,11 @@
+ 		if (!EmbercadeGamelist::save(doc, xmlWritePath, revision))
+ 			LOG(LogError) << "Error saving gamelist.xml to \"" << xmlWritePath << "\" (for system " << system->getName() << ")!";
+ 		else
++		{
++			system->setGamelistRevision(EmbercadeGamelist::revision(xmlWritePath));
++			system->setGamelistHash(Utils::FileSystem::getFileSize(xmlWritePath));
+ 			clearTemporaryGamelistRecovery(system);
++		}
+ 	}
+ 	else
+ 		clearTemporaryGamelistRecovery(system);
+@@ -649,7 +674,8 @@
+ 
+ 	std::string xmlReadPath = system->getGamelistPath(false);
+ 	const std::string revision = EmbercadeGamelist::revision(xmlReadPath);
+-	if (!Utils::FileSystem::exists(xmlReadPath))
++	if (revision == "error" || revision == "absent" ||
++		(!system->getGamelistRevision().empty() && revision != system->getGamelistRevision()))
+ 		return;
+ 
+ 	pugi::xml_document doc;
+@@ -820,6 +846,8 @@
+ 			LOG(LogError) << "Error saving gamelist.xml to \"" << xmlWritePath << "\" (for system " << system->getName() << ")!";
+ 			return;
+ 		}
++		system->setGamelistRevision(EmbercadeGamelist::revision(xmlWritePath));
++		system->setGamelistHash(Utils::FileSystem::getFileSize(xmlWritePath));
+ 	}
+ 	clearTemporaryGamelistRecovery(system);
+ 
+--- a/es-app/src/Gamelist.h
++++ b/es-app/src/Gamelist.h
+@@ -14,7 +14,7 @@
+ void parseGamelist(SystemData* system, std::unordered_map<std::string, FileData*>& fileMap);
+ 
+ // Writes currently loaded metadata for a SystemData to gamelist.xml.
+-void updateGamelist(SystemData* system);
++bool updateGamelist(SystemData* system);
+ void cleanupGamelist(SystemData* system);
+ void packGamelist(SystemData* system);
+ void resetGamelistUsageData(SystemData* system);
+--- a/es-app/src/SystemData.h
++++ b/es-app/src/SystemData.h
+@@ -178,6 +178,8 @@
+ 	Vector2f getGridSizeOverride();
+ 
+ 	void setGamelistHash(size_t size) { mGameListHash = size; }
++	const std::string& getGamelistRevision() const { return mGamelistRevision; }
++	void setGamelistRevision(const std::string& revision) { mGamelistRevision = revision; }
+ 	size_t getGamelistHash() { return mGameListHash; }
+ 
+ 	bool isNetplaySupported();
+@@ -240,6 +242,7 @@
+ 	static void createGroupedSystems();
+ 
+ 	size_t mGameListHash;
++	std::string mGamelistRevision;
+ 
+ 	bool mIsCollectionSystem;
+ 	bool mIsGameSystem;
+--- a/es-app/src/components/ScraperSearchComponent.cpp
++++ b/es-app/src/components/ScraperSearchComponent.cpp
+@@ -271,6 +271,7 @@
+ 
+ 	mInfoPaneCursor = -1;
+ 	mInitialSearch = params;
++	mInitialSearch.isManualScrape = true;
+ 	mBlockAccept = true;
+ 
+ 	for (auto scrapper : mScrapEngines)
+@@ -305,22 +306,11 @@
+ 		mScrapEngines.push_back(ss);
+ 	}
+ 	
+-	if (mScrapEngines.size() == 0)
+-	{
+-		std::string scraperName = Settings::getInstance()->getString("Scraper");
+-		auto scraper = Scraper::getScraper(scraperName);
+-
+-		ScraperSearch* ss = new ScraperSearch();
+-		ss->name = scraperName;
+-		ss->params = params;
+-		ss->params.isManualScrape = true;
+-
+-		if (params.nameOverride.empty() && scraper != nullptr && scraper->isSupportedPlatform(params.system))
+-			ss->searchHandle = std::make_unique<ScraperAsyncRequestsBuilder>(scraper, ss);		
+-		else
+-			ss->searchHandle = Scraper::getScraper(ss->name)->search(params);
+-
+-		mScrapEngines.push_back(ss);
++	// Never fall back to a disabled, unsupported or obsolete provider.
++	if (mScrapEngines.empty())
++	{
++		onSearchDone();
++		return;
+ 	}
+ 
+ 	updateBusyAnim();
+@@ -380,23 +370,28 @@
+ 
+ 	if (isReallyFinished && !hasResults)
+ 	{
+-		// Check if the scraper used is still valid
+-		if (!Scraper::isValidConfiguredScraper())
+-		{
+-			mWindow->pushGui(new GuiMsgBox(mWindow, Utils::String::toUpper("Configured scraper is no longer available.\nPlease change the scraping source in the settings."),
+-				"FINISH", mSkipCallback));
+-		}
+-		else
+-		{
+-			ComponentListRow row;
+-			row.addElement(std::make_shared<TextComponent>(mWindow, _("NO GAMES FOUND - SKIP"), font, color), true);
+-
+-			if (mSkipCallback)
+-				row.makeAcceptInputHandler(mSkipCallback);
+-
+-			mResultList->addRow(row);
+-			mGrid.resetCursor();
+-		}
++		// Preserve matches from other services. If none matched, explain a rate limit.
++		for (auto engine : mScrapEngines)
++			if (engine->limited)
++			{
++				onSearchError(engine->name + " - " + engine->error);
++				return;
++			}
++
++		for (auto engine : mScrapEngines)
++			if (!engine->error.empty())
++			{
++				onSearchError(engine->name + " - " + engine->error);
++				return;
++			}
++
++		const auto message = mScrapEngines.empty() ? _("No active scraper supports this system.") : _("NO GAMES FOUND - SKIP");
++		ComponentListRow row;
++		row.addElement(std::make_shared<TextComponent>(mWindow, message, font, color), true);
++		if (mSkipCallback)
++			row.makeAcceptInputHandler(mSkipCallback);
++		mResultList->addRow(row);
++		mGrid.resetCursor();
+ 	}
+ 	else
+ 	{
+@@ -455,7 +450,7 @@
+ 		mBlockAccept = false;
+ 		updateInfoPane();
+ 
+-		if (mSearchDoneCallback)
++		if (mSearchDoneCallback && !mScrapEngines.empty())
+ 			mSearchDoneCallback();
+ 	}
+ 	
+@@ -465,10 +460,14 @@
+ {
+ 	LOG(LogInfo) << "ScraperSearchComponent search error: " << error;
+ 
+-	mWindow->pushGui(new GuiMsgBox(mWindow, _("AN ERROR OCCURRED") + ":\n" + Utils::String::toUpper(error),
+-		_("RETRY"), std::bind(&ScraperSearchComponent::search, this, mInitialSearch),
+-		_("SKIP"), mSkipCallback,
+-		_("CANCEL"), mCancelCallback, ICON_ERROR)); 
++	const auto retry = std::bind(&ScraperSearchComponent::search, this, mInitialSearch);
++	const auto message = _("AN ERROR OCCURRED") + ":\n" + Utils::String::toUpper(error);
++	if (mSkipCallback)
++		mWindow->pushGui(new GuiMsgBox(mWindow, message, _("RETRY"), retry,
++			_("SKIP"), mSkipCallback, _("CANCEL"), mCancelCallback, ICON_ERROR));
++	else
++		mWindow->pushGui(new GuiMsgBox(mWindow, message, _("RETRY"), retry,
++			_("CANCEL"), mCancelCallback, ICON_ERROR));
+ }
+ 
+ int ScraperSearchComponent::getSelectedIndex()
+@@ -662,6 +661,9 @@
+ 		{
+ 			// we reset here because onSearchDone in auto mode can call mSkipCallback() which can call 
+ 			// another search() which will set our mSearchHandle to something important
++			const auto code = engine->searchHandle->getErrorCode();
++			engine->limited = code == HttpReq::REQ_429_TOOMANYREQUESTS ||
++				code == HttpReq::REQ_430_TOOMANYSCRAPS || code == HttpReq::REQ_430_TOOMANYFAILURES;
+ 			engine->searchHandle.reset();
+ 
+ 			if (status == ASYNC_DONE)
+@@ -671,12 +673,9 @@
+ 			}
+ 			else if (status == ASYNC_ERROR)
+ 			{
+-				engine->error = statusString;
+-
+-				if (mScrapEngines.size() > 1)
+-					checkDone = true;
+-				else
+-					onSearchError(statusString);
++				// Parser and setup errors can contain arbitrary server text.
++				engine->error = code == HttpReq::REQ_SUCCESS ? _("Scraping request failed.") : statusString;
++				checkDone = true;
+ 			}
+ 		}
+ 	}
+@@ -703,7 +702,8 @@
+ 		}
+ 		else if (mMDResolveHandle->status() == ASYNC_ERROR)
+ 		{
+-			onSearchError(mMDResolveHandle->getStatusString());
++			const auto limit = scrapeLimitMessage(mMDResolveHandle->getErrorCode(), true);
++			onSearchError(limit.empty() ? _("Could not download the selected media.") : limit);
+ 			mMDResolveHandle.reset();
+ 		}
+ 	}
+--- a/es-app/src/components/ScraperSearchComponent.h
++++ b/es-app/src/components/ScraperSearchComponent.h
+@@ -22,6 +22,7 @@
+ 	ScraperSearchParams params;
+ 	std::vector<ScraperSearchResult> results;
+ 	std::string error;
++	bool limited = false;
+ };
+ 
+ class ScraperSearchComponent : public GuiComponent
+--- a/es-app/src/guis/GuiGameOptions.cpp
++++ b/es-app/src/guis/GuiGameOptions.cpp
+@@ -10,6 +10,8 @@
+ #include "FileFilterIndex.h"
+ #include "FileSorts.h"
+ #include "GuiMetaDataEd.h"
++#include "Gamelist.h"
++#include "scrapers/ThreadedScraper.h"
+ #include "SystemData.h"
+ #include "LocaleES.h"
+ #include "guis/GuiMenu.h"
+@@ -441,7 +443,7 @@
+ 			scraperParams.game = game;
+ 			scraperParams.system = game->getSourceFileData()->getSystem();
+ 
+-			GuiGameScraper* scr = new GuiGameScraper(mWindow, scraperParams, [game, scraperParams](const ScraperSearchResult& result)
++			GuiGameScraper* scr = new GuiGameScraper(mWindow, scraperParams, [game, scraperParams, window = mWindow](const ScraperSearchResult& result)
+ 			{
+ 				game->importP2k(result.p2k);
+ 				game->getMetadata().importScrappedMetadata(result.mdl);	
+@@ -449,6 +451,20 @@
+ 				game->getMetadata().setScrapeDate(result.scraper);
+ 
+ 				ViewController::get()->onFileChanged(game, FILE_METADATA_CHANGED);
++
++				// Keep the controller UI responsive during slow collection writes.
++				if (!Settings::IgnoreGamelist() && Settings::SaveGamelistsOnExit())
++				{
++					saveToGamelistRecovery(game->getSourceFileData());
++					// A batch owns its metadata until it finishes. Leave its dirty flags intact.
++					if (!ThreadedScraper::isRunning())
++						window->pushGui(new GuiLoading<bool>(window, _("SAVING METADATA. PLEASE WAIT..."),
++							[system = scraperParams.system](IGuiLoadingHandler*) { return updateGamelist(system); },
++							[window](bool saved) {
++								if (!saved)
++									window->displayNotificationMessage(_("Could not save the game list. Check for changes on another device or a connection problem."));
++							}));
++				}
+ 			});
+ 
+ 			mWindow->pushGui(scr);
+--- a/es-app/src/guis/GuiLoading.h
++++ b/es-app/src/guis/GuiLoading.h
+@@ -12,6 +12,7 @@
+ #include "guis/GuiMsgBox.h"
+ #include <string>
+ #include <thread>
++#include <atomic>
+ #include <mutex>
+ #include "Settings.h"
+ #include "animations/LambdaAnimation.h"
+@@ -36,7 +37,7 @@
+ 		mTextChanged = false;
+ 
+ 		mRunning = true;
+-		mHandle = new std::thread(&GuiLoading::threadLoading, this);
++		mHandle = std::thread(&GuiLoading::threadLoading, this);
+ 		mBusyAnim.setText(title);
+ 		mBusyAnim.setSize(mSize);
+ 
+@@ -48,7 +49,7 @@
+ 	~GuiLoading()
+ 	{
+ 		mRunning = false;
+-		mHandle->join();
++		mHandle.join();
+ 	}
+ 
+ 	void setText(const std::string& text) override
+@@ -128,8 +129,8 @@
+ 	}
+ 
+     BusyComponent	mBusyAnim;
+-    std::thread*	mHandle;
+-    bool			mRunning;
++	std::thread mHandle;
++	std::atomic<bool> mRunning{false};
+ 
+ 	std::mutex		mTextMutex;
+ 	std::string		mText;
+--- a/es-app/src/scrapers/ArcadeDBJSONScraper.h
++++ b/es-app/src/scrapers/ArcadeDBJSONScraper.h
+@@ -38,6 +38,11 @@
+ 
+   protected:
+ 	bool process(const std::string& response, std::vector<ScraperSearchResult>& results) override;
++	// ArcadeDB also uses HTTP 400 for unrecognised game names.
++	bool isNoMatch(HttpReq::Status status) const override
++	{
++		return status == HttpReq::REQ_400_BADREQUEST || ScraperHttpRequest::isNoMatch(status);
++	}
+ 	bool isGameRequest() { return !mRequestQueue; }
+ 
+ 	std::queue<std::unique_ptr<ScraperRequest>>* mRequestQueue;
+--- a/es-app/src/scrapers/Scraper.cpp
++++ b/es-app/src/scrapers/Scraper.cpp
+@@ -1,4 +1,5 @@
+ #include "scrapers/Scraper.h"
++#include "LocaleES.h"
+ 
+ #include "FileData.h"
+ #include "ArcadeDBJSONScraper.h"
+@@ -193,6 +194,7 @@
+ std::unique_ptr<ScraperSearchHandle> Scraper::search(const ScraperSearchParams& params)
+ {
+ 	std::unique_ptr<ScraperSearchHandle> handle(new ScraperSearchHandle());
++	handle->mManual = params.isManualScrape;
+ 	generateRequests(params, handle->mRequestQueue, handle->mResults);
+ 	return handle;
+ }
+@@ -222,6 +224,7 @@
+ 		// a request can add more requests to the queue while running,
+ 		// so be careful with references into the queue
+ 		auto& req = *(mRequestQueue.front());
++		req.mInteractiveRequest = mManual;
+ 		AsyncHandleStatus status = req.status();
+ 
+ 		if(status == ASYNC_ERROR)
+@@ -256,6 +259,18 @@
+ 		setStatus(ASYNC_DONE);
+ 		return;
+ 	}
++}
++
++// Only background jobs wait and retry. Never echo server bodies or account URLs.
++std::string scrapeLimitMessage(int status, bool manual)
++{
++	if (manual && status == HttpReq::REQ_429_TOOMANYREQUESTS)
++		return _("Request limit reached. Please try again later.");
++	if (status == HttpReq::REQ_430_TOOMANYSCRAPS)
++		return _("Daily scraping limit reached. Please try again tomorrow.");
++	if (status == HttpReq::REQ_430_TOOMANYFAILURES)
++		return _("Too many failed searches. Please try again later.");
++	return {};
+ }
+ 
+ // ScraperHttpRequest
+@@ -338,6 +353,19 @@
+ 
+ 		setStatus(ASYNC_DONE); // if process() has an error, status will be changed to ASYNC_ERROR
+ 		process(mResponses[""], mResults);
++		// ScreenScraper may report a temporary quota in a successful HTTP response.
++		// Route it through the same bounded background retry as a real HTTP 429.
++		if (mStatus != ASYNC_ERROR || getErrorCode() != HttpReq::REQ_429_TOOMANYREQUESTS)
++			return;
++		status = HttpReq::REQ_429_TOOMANYREQUESTS;
++		mErrorCode = HttpReq::REQ_SUCCESS;
++		mError.clear();
++	}
++
++	const auto limit = scrapeLimitMessage(status, mInteractiveRequest);
++	if (!limit.empty())
++	{
++		setError(status, limit);
+ 		return;
+ 	}
+ 
+@@ -371,32 +399,29 @@
+ 		return;
+ 	}
+ 
+-	// Ignored errors
+-	if (status == HttpReq::REQ_404_NOTFOUND || status == HttpReq::REQ_IO_ERROR)
++	// HttpReq also maps HTTP 502/503 to REQ_IO_ERROR. Never retry by name
++	// after a transport failure or report it as an empty search.
++	if (isNoMatch(status))
+ 	{
+ 		setStatus(ASYNC_DONE);
+ 		return;
+ 	}
+ 
+-	// Blocking errors
+-	if (status != HttpReq::REQ_SUCCESS)
+-	{		
+-		setError(status, Utils::String::removeHtmlTags(mRequest->getErrorMsg()));
+-		return;
+-	}	
+-
+-	// everything else is some sort of error
+-	LOG(LogError) << "ScraperHttpRequest network error (status: " << status << ") - " << mRequest->getErrorMsg();
+-	setError(Utils::String::removeHtmlTags(mRequest->getErrorMsg()));
++	if (status == HttpReq::REQ_401_FORBIDDEN || status == HttpReq::REQ_403_BADLOGIN)
++		setError(status, _("Access denied. Check your scraper account."));
++	else if (status == HttpReq::REQ_IO_ERROR)
++		setError(status, _("Scraping service unreachable. Check your connection or try again later."));
++	else
++		setError(status, _("Scraping request failed.") + " (HTTP " + std::to_string(status) + ")");
+ }
+ 
+ std::unique_ptr<MDResolveHandle> ScraperSearchResult::resolveMetaDataAssets(const ScraperSearchParams& search)
+ {
+-	return std::unique_ptr<MDResolveHandle>(new MDResolveHandle(*this, search));
++	return std::unique_ptr<MDResolveHandle>(new MDResolveHandle(*this, search, search.isManualScrape));
+ }
+ 
+ // metadata resolving stuff
+-MDResolveHandle::MDResolveHandle(const ScraperSearchResult& result, const ScraperSearchParams& search) : mResult(result)
++MDResolveHandle::MDResolveHandle(const ScraperSearchResult& result, const ScraperSearchParams& search, bool manual) : mResult(result), mManual(manual)
+ {
+ 	mPercent = -1;
+ 
+@@ -526,7 +551,7 @@
+ 
+ 	return std::unique_ptr<ImageDownloadHandle>(new ImageDownloadHandle(url, saveAs, 
+ 		resize ? Settings::getInstance()->getInt("ScraperResizeWidth") : 0,
+-		resize ? Settings::getInstance()->getInt("ScraperResizeHeight") : 0, kind, overwrite));
++		resize ? Settings::getInstance()->getInt("ScraperResizeHeight") : 0, kind, overwrite, mManual));
+ }
+ 
+ // Identify the candidate before exposing it as an existing collection asset.
+@@ -594,8 +619,8 @@
+ 	return resizeImage(candidate, maxWidth, maxHeight);
+ }
+ 
+-ImageDownloadHandle::ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight, MetaDataId kind, bool overwrite) :
+-	mRequest(nullptr), mSavePath(path), mMediaKind(kind), mOverwriteMedia(overwrite), mMaxWidth(maxWidth), mMaxHeight(maxHeight)
++ImageDownloadHandle::ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight, MetaDataId kind, bool overwrite, bool manual) :
++	mRequest(nullptr), mSavePath(path), mMediaKind(kind), mOverwriteMedia(overwrite), mManual(manual), mMaxWidth(maxWidth), mMaxHeight(maxHeight)
+ {
+ 	mRetryCount = 0;
+ 	mOverQuotaPendingTime = 0;
+@@ -682,6 +707,11 @@
+ 	
+ 	if (status == HttpReq::REQ_429_TOOMANYREQUESTS)
+ 	{
++		if (mManual)
++		{
++			setError(status, "HTTP 429");
++			return;
++		}
+ 		mRetryCount++;
+ 		if (mRetryCount >= mOverQuotaRetryCount)
+ 		{
+@@ -715,7 +745,7 @@
+ 	// Blocking errors
+ 	if (status != HttpReq::REQ_SUCCESS)
+ 	{
+-		setError(status, Utils::String::removeHtmlTags(mRequest->getErrorMsg()));
++		setError(status, "Media request failed.");
+ 		return;
+ 	}
+ 
+--- a/es-app/src/scrapers/Scraper.h
++++ b/es-app/src/scrapers/Scraper.h
+@@ -71,8 +71,11 @@
+ 	std::unique_ptr<MDResolveHandle> resolveMetaDataAssets(const ScraperSearchParams& search);
+ };
+ 
++std::string scrapeLimitMessage(int status, bool manual);
++
+ class ScraperRequest : public AsyncHandle
+ {
++	friend class ScraperSearchHandle;
+ public:
+ 	ScraperRequest(std::vector<ScraperSearchResult>& resultsWrite) : mResults(resultsWrite) {};
+ 
+@@ -80,6 +83,7 @@
+ 	virtual void update() = 0;
+ 	
+ protected:
++	bool mInteractiveRequest = false;
+ 	std::vector<ScraperSearchResult>& mResults;
+ };
+ 
+@@ -94,6 +98,7 @@
+ 
+ 	virtual void update() override;
+ 	virtual bool retryOn249() { return true; }
++	virtual bool isNoMatch(HttpReq::Status status) const { return status == HttpReq::REQ_404_NOTFOUND; }
+ 
+ protected:
+ 	virtual bool process(const std::string& response, std::vector<ScraperSearchResult>& results) = 0;
+@@ -128,6 +133,7 @@
+ 	inline const std::vector<ScraperSearchResult>& getResults() const { assert(mStatus != ASYNC_IN_PROGRESS); return mResults; }
+ 
+ protected:
++	bool mManual = false;
+ 	std::queue<std::unique_ptr<ScraperRequest>> mRequestQueue;
+ 	std::vector<ScraperSearchResult> mResults;
+ };
+@@ -139,7 +145,7 @@
+ class ImageDownloadHandle : public AsyncHandle
+ {
+ public:
+-	ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight, MetaDataId kind, bool overwrite);
++	ImageDownloadHandle(const std::string& url, const std::string& path, int maxWidth, int maxHeight, MetaDataId kind, bool overwrite, bool manual = false);
+ 	~ImageDownloadHandle();
+ 
+ 	void update() override;
+@@ -159,6 +165,7 @@
+ 	std::string mPendingPath;
+ 	MetaDataId mMediaKind;
+ 	bool mOverwriteMedia;
++	bool mManual;
+ 	int mMaxWidth;
+ 	int mMaxHeight;
+ };
+@@ -168,7 +175,7 @@
+ class MDResolveHandle : public AsyncHandle
+ {
+ public:
+-	MDResolveHandle(const ScraperSearchResult& result, const ScraperSearchParams& search);
++	MDResolveHandle(const ScraperSearchResult& result, const ScraperSearchParams& search, bool manual = false);
+ 
+ 	void update() override;
+ 	inline const ScraperSearchResult& getResult() const { return mResult; } //  assert(mStatus == ASYNC_DONE); -> FCA : Why ???
+@@ -189,6 +196,7 @@
+ 
+ private:
+ 	ScraperSearchResult mResult;
++	bool mManual;
+ 
+ 	class ResolvePair
+ 	{	
+--- a/es-app/src/scrapers/ScreenScraper.cpp
++++ b/es-app/src/scrapers/ScreenScraper.cpp
+@@ -5,6 +5,7 @@
+ #include "utils/StringUtil.h"
+ #include "FileData.h"
+ #include "Log.h"
++#include "LocaleES.h"
+ #include "PlatformId.h"
+ #include "Settings.h"
+ #include "SystemData.h"
+@@ -332,6 +333,7 @@
+ 	auto& platforms = params.system->getPlatformIds();
+ 	std::vector<unsigned short> p_ids;
+ 
++	bool unfiltered = false;
+ 	// Get the IDs of each platform from the ScreenScraper list
+ 	for (auto platformIt = platforms.cbegin(); platformIt != platforms.cend(); platformIt++)
+ 	{
+@@ -341,8 +343,7 @@
+ 		else
+ 		{
+ 			LOG(LogWarning) << "ScreenScraper: no support for platform " << getPlatformName(*platformIt);
+-			// Add the scrape request without a platform/system ID
+-			requests.push(std::unique_ptr<ScraperRequest>(new ScreenScraperRequest(requests, results, path, params.game->getFileName())));
++			unfiltered = true;
+ 		}
+ 	}
+ 
+@@ -351,12 +352,14 @@
+ 	auto last = std::unique(p_ids.begin(), p_ids.end());
+ 	p_ids.erase(last, p_ids.end());
+ 
+-	for (auto platform = p_ids.cbegin(); platform != p_ids.cend(); platform++)
+-	{
+-		path += "&systemeid=";
+-		path += HttpReq::urlEncode(std::to_string(*platform));
+-		requests.push(std::unique_ptr<ScraperRequest>(new ScreenScraperRequest(requests, results, path, params.game->getFileName())));
++	// A second platform must never inherit the first platform's filter.
++	for (auto id : p_ids)
++	{
++		const auto filtered = path + "&systemeid=" + HttpReq::urlEncode(std::to_string(id));
++		requests.push(std::make_unique<ScreenScraperRequest>(requests, results, filtered, params.game->getFileName()));
+ 	}
++	if (unfiltered)
++		requests.push(std::make_unique<ScreenScraperRequest>(requests, results, path, params.game->getFileName()));
+ }
+ 
+ // Process should return false only when we reached a maximum scrap by minute, to retry
+@@ -365,26 +368,21 @@
+ 	if (response.empty())
+ 		return false;
+ 
+-	if (response.find("<html") == 0)
+-	{
+-		setError("ScreenScraper: invalid server response. Please try again later.");
+-		return false;
+-	}
+-
++	const bool html = response.find("<html") == 0;
+ 	pugi::xml_document doc;
+-	pugi::xml_parse_result parseResult = doc.load_string(response.c_str());
+-
+-	if (!parseResult)
+-	{
+-		std::stringstream ss;
+-		ss << "ScreenScraperRequest - Error parsing XML." << std::endl << parseResult.description() << "";
+-		std::string err = ss.str();
+-		//setError(err); Don't consider it an error -> Request is a success. Simply : Game is not found		
+-		LOG(LogWarning) << err;
+-				
++	if (html || !doc.load_string(response.c_str()))
++	{
+ 		if (Utils::String::toLower(response).find("maximum threads per minute reached") != std::string::npos)
++		{
++			setError(HttpReq::REQ_429_TOOMANYREQUESTS, _("Request limit reached. Please try again later."));
+ 			return false;
+-		
++		}
++		if (html)
++		{
++			setError("ScreenScraper: invalid server response. Please try again later.");
++			return false;
++		}
++		// ScreenScraper also sends plain text when it cannot identify a game.
+ 		return true;
+ 	}
+ 
+--- a/es-core/src/guis/GuiMsgBox.cpp
++++ b/es-core/src/guis/GuiMsgBox.cpp
+@@ -116,8 +116,38 @@
+ 			mAcceleratorFunc = mButtons.back()->getPressedFunc();
+ 	}
+ 
+-	// put the buttons into a ComponentGrid
+-	mButtonGrid = makeButtonGrid(mWindow, mButtons);
++	// Keep short choices in one row. Count the gaps used by makeButtonGrid too.
++	const float available = Renderer::getScreenWidth() - 4 * HORIZONTAL_PADDING_PX;
++	float rowWidth = Renderer::getScreenWidth() * 0.0052083333f * mButtons.size();
++	for (const auto& button : mButtons)
++		rowWidth += button->getSize().x();
++
++	if (rowWidth <= available)
++		mButtonGrid = makeButtonGrid(mWindow, mButtons);
++	else
++	{
++		// One focusable cell per row gives the controller native up/down navigation.
++		mButtonGrid = std::make_shared<ComponentGrid>(mWindow, Vector2i(1, (int)mButtons.size()));
++		float widest = 0, tallest = 0;
++		for (const auto& button : mButtons)
++		{
++			if (button->getSize().x() > available)
++			{
++				const auto label = button->getText();
++				button->setText(theme->Text.font->wrapText(label, available * 0.94f), label, false);
++			}
++			widest = Math::max(widest, button->getSize().x());
++			tallest = Math::max(tallest, button->getSize().y());
++		}
++		for (int i = 0; i < (int)mButtons.size(); ++i)
++		{
++			mButtons[i]->setSize(widest, tallest);
++			mButtonGrid->setEntry(mButtons[i], Vector2i(0, i), true, false);
++		}
++		const float gap = Renderer::getScreenHeight() * 0.015f;
++		mButtonGrid->setSize(widest, (tallest + gap) * mButtons.size() + gap);
++	}
++	width = Math::max(width, mButtonGrid->getSize().x());
+ 	mGrid.setEntry(mButtonGrid, Vector2i(0, 1), true, false, Vector2i(2, 1), GridFlags::BORDER_TOP);
+ 
+ 	// decide final width
+@@ -216,5 +246,7 @@
+ 
+ std::vector<HelpPrompt> GuiMsgBox::getHelpPrompts()
+ {
++	if (mButtons.size() > 1 && mButtonGrid && mButtonGrid->getGridSize().x() == 1)
++		return mButtonGrid->getHelpPrompts();
+ 	return mGrid.getHelpPrompts();
+ }
+--- a/locale/lang/de/LC_MESSAGES/emulationstation2.po
++++ b/locale/lang/de/LC_MESSAGES/emulationstation2.po
+@@ -4972,3 +4972,30 @@
+ msgctxt "embercade-keys"
+ msgid "Identical controllers share a profile. Player 1 controls shortcuts."
+ msgstr "Gleiche Controller teilen ein Profil. Spieler 1 steuert die Hotkeys."
++
++msgid "Request limit reached. Please try again later."
++msgstr "Anfragelimit erreicht. Bitte versuche es später erneut."
++
++msgid "Daily scraping limit reached. Please try again tomorrow."
++msgstr "Tageslimit für Spieldaten erreicht. Bitte versuche es morgen erneut."
++
++msgid "Too many failed searches. Please try again later."
++msgstr "Zu viele erfolglose Suchen. Bitte versuche es später erneut."
++
++msgid "Could not save the game list. Check for changes on another device or a connection problem."
++msgstr "Spieleliste nicht gespeichert. Prüfe die Verbindung, Schreibrechte und Änderungen auf anderen Geräten."
++
++msgid "Access denied. Check your scraper account."
++msgstr "Zugriff verweigert. Prüfe deine Zugangsdaten für den Scraper."
++
++msgid "Scraping service unreachable. Check your connection or try again later."
++msgstr "Scraper nicht erreichbar. Prüfe deine Verbindung oder versuche es später erneut."
++
++msgid "Scraping request failed."
++msgstr "Die Anfrage beim Scraper ist fehlgeschlagen."
++
++msgid "No active scraper supports this system."
++msgstr "Kein aktiver Scraper unterstützt dieses System."
++
++msgid "Could not download the selected media."
++msgstr "Die ausgewählten Medien konnten nicht heruntergeladen werden."

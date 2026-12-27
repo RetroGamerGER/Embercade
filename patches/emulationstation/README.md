@@ -79,3 +79,14 @@ Program rollback stays in **Emulator Updates**.
 The settings writer checks the temporary file before replacing the target
 of the desktop compatibility link. The frontend never installs an emulator
 or restores player files directly.
+
+## Single-game scraping and controller dialogs
+
+Patch 0029 adapts upstream work on
+[saving individual scrapes](https://github.com/batocera-linux/batocera-emulationstation/commit/48b823f46972dc87f9d27e0b2d34f9a4b32c56fc),
+[long dialog choices](https://github.com/batocera-linux/batocera-emulationstation/commit/96f5461384035321d0c8ca3e5bf84b1066ee4989),
+[ArcadeDB misses](https://github.com/batocera-linux/batocera-emulationstation/commit/1917f6e6fa55c79658c6c0fd4bc75b1eddb289e8)
+and [request limits](https://github.com/batocera-linux/batocera-emulationstation/commit/8daf3899f3037261ad6a3b79982cf0aa41e3ad2e).
+It uses the existing loading indicator, commit queue and controller grid.
+The desktop revision guard checks the list loaded into memory and the
+commit queue checks the destination again before publication.

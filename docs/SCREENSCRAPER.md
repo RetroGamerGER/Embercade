@@ -54,7 +54,20 @@ acceptance, which remains a separate laptop check.
 
 ## Metadata and media writes
 
-The pinned frontend writes `gamelist.xml` directly via pugixml. Its downloads
+In 1.0.17, accepting an individual game search saves the system's pending
+edits immediately when list saving is enabled. During a running batch the
+existing recovery and batch save paths take priority. Changes to the list
+since loading it prevent a stale write. Reopen the collection to see changes
+made on another PC before repeating the edit. Avoid simultaneous editing
+from two computers. The checks do not merge competing versions.
+
+Manual searches distinguish a service limit, an unreachable service and
+an empty search. Results from other providers remain selectable. ScreenScraper
+requests use one system filter per platform ID and at most one unfiltered
+request for unknown platforms. An unrecognized ArcadeDB name can return
+HTTP 400 and counts as an empty result only for that provider.
+
+The pinned frontend serializes `gamelist.xml` via pugixml. Its downloads
 write a temporary file and rename it inside the destination media directory.
 `Scraper::getSaveAsPath()` uses exactly `images`, `videos`, `manuals` and
 `magazines`; screenshots, covers, wheel/marquee, thumbnail, fanart, maps and
@@ -65,9 +78,9 @@ listed in its staged catalog. It preserves existing gamelists and media. If a
 system has no original gamelist but an existing upstream fallback in isolated
 ES config, that list is retained by copying it to the system directory without
 changing the fallback. Otherwise an empty valid gamelist is created exclusively.
-The system directory itself is **not** mounted writable. Only the gamelist file
-and four media directories receive writable binds at both collection aliases;
-ROM contents, other files, BIOS and immutable resources remain read-only.
+With the desktop commit queue, the host publishes only approved game lists.
+Only the four media directories receive writable mounts. ROM contents,
+other files, BIOS and immutable resources remain read-only.
 
 Escaping paths and symlinked/nonregular metadata destinations are refused.
 Unavailable collection permissions do not prevent frontend/game launch; that

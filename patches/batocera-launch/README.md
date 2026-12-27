@@ -165,3 +165,19 @@ Patch 0049 uses the bundled HIDAPI directory for Wii games with a DolphinBar.
 Only Dolphin gets the extra library path, and only
 when the final `WiimoteNew.ini` selects a real remote for player one.
 Dry runs and light gun sessions keep their usual environment.
+
+## Controller profiles and shutdown in 1.0.17
+
+Patch 0050 adapts [Dolphin's pad profile selection](https://github.com/batocera-linux/batocera.linux/commit/8cc6cc5690bd8c9307ed56910e70bd414a9e392f)
+to the pinned launcher. An exact evdev index wins over a shared profile.
+An emulated Wii Remote retains the configured source. A real remote still
+uses the existing DolphinBar path.
+
+Patch 0051 adapts the [Xenia profile change](https://github.com/batocera-linux/batocera.linux/commit/edfc5e9df23d40eabece6b918c6220de5a841dc8)
+and [follow-up](https://github.com/batocera-linux/batocera.linux/commit/222b2de238b58ee2b0a7a5ac3c76cc1a3a94e545)
+to both Linux launchers. Unused sign-in slots receive empty command-line
+overrides for that game only. Configuration mode receives no overrides.
+
+Patch 0052 stops overwriting an explicit PCSX2 shutdown confirmation choice.
+Fresh Embercade profiles keep the existing default. The native hotkey uses
+`ShutdownVM`. Any memory card busy warning depends on the installed PCSX2.

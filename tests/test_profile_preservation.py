@@ -188,7 +188,7 @@ class ProfileGeneratorTests(unittest.TestCase):
     def configure_xenia(self):
         trial = SimpleNamespace(
             config=self.settings({"xenia_edge_limit_hard": "2304"}), config_dir=self.toml.parent,
-            rom=self.home / "fixture.iso",
+            rom=self.home / "fixture.iso", controllers=[],
         )
         asyncio.run(self.xenia.XeniaEdge.configure(trial))
 

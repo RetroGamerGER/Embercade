@@ -143,6 +143,51 @@ def configure_layer(window, layer):
         layer.set_margin(window, edge, 0)
 
 
+def paint_decoration(context, decoration: Decoration, width: int, height: int, set_source) -> None:
+    """Keep side artwork outside the widest possible game or cutscene."""
+    if width <= 0 or height <= 0:
+        return
+    left, right = safe_margins(decoration, width, height)
+    if not (left or right):
+        return
+    scale = min(width / decoration.width, height / decoration.height)
+    if width * decoration.height < height * decoration.width:
+        # A 16:9 image on e.g. 16:10 leaves narrower bars around a full-height
+        # game. Fit each complete side into its own bar without squeezing it.
+        # Use the same scale on both sides, including asymmetric .info layouts.
+        # Round inward so Cairo's antialiasing cannot tint a protected pixel.
+        if decoration.left:
+            scale = min(scale, int(left) / decoration.left)
+        if decoration.right:
+            scale = min(scale, int(right) / decoration.right)
+        for is_right, side in ((False, decoration.left), (True, decoration.right)):
+            room = side * scale
+            if room <= 0:
+                continue
+            context.save()
+            context.rectangle(width - room if is_right else 0, 0, room, height)
+            context.clip()
+            context.translate(width - decoration.width * scale if is_right else 0,
+                              (height - decoration.height * scale) / 2)
+            context.scale(scale, scale)
+            set_source(context)
+            context.paint_with_alpha(decoration.opacity)
+            context.restore()
+        return
+
+    # Keep the original single pass on native and wider displays.
+    context.save()
+    context.rectangle(0, 0, left, height)
+    context.rectangle(width - right, 0, right, height)
+    context.clip()
+    context.translate((width - decoration.width * scale) / 2,
+                      (height - decoration.height * scale) / 2)
+    context.scale(scale, scale)
+    set_source(context)
+    context.paint_with_alpha(decoration.opacity)
+    context.restore()
+
+
 def main() -> int:
     backend, owner_text, executable_text, descriptor = sys.argv[1:]
     owner, executable = int(owner_text), Path(executable_text)
@@ -197,16 +242,8 @@ def main() -> int:
         # Do not paint a cropped frame during a monitor/scale configure event.
         if not gamescope and (monitor_key is None or (width, height) != monitor_key[2:]):
             return True
-        left, right = safe_margins(decoration, width, height)
-        context.rectangle(0, 0, left, height)
-        context.rectangle(width - right, 0, right, height)
-        context.clip()
-        scale = min(width / decoration.width, height / decoration.height)
-        context.translate((width - decoration.width * scale) / 2,
-                          (height - decoration.height * scale) / 2)
-        context.scale(scale, scale)
-        Gdk.cairo_set_source_pixbuf(context, pixbuf, 0, 0)
-        context.paint_with_alpha(decoration.opacity)
+        paint_decoration(context, decoration, width, height,
+                         lambda ctx: Gdk.cairo_set_source_pixbuf(ctx, pixbuf, 0, 0))
         return True
 
     ipc = hyprland_socket_dir(os.environ) if backend == 'hyprland' else None

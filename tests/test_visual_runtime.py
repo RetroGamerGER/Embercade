@@ -1080,13 +1080,20 @@ class VisualRuntimeTests(unittest.TestCase):
             )
 
             ini = config_dir / "inis/PCSX2.ini"
+            self.assertIn("ConfirmShutdown = false", generated)
+            card = paths.saves / "ps2/pcsx2/memcards/Mcd001.ps2"
+            card.parent.mkdir(parents=True, exist_ok=True)
+            card.write_bytes(b"existing test card")
             with settings_changes("pcsx2", paths, runtime):
-                ini.write_text(generated.replace("Cross = SDL-0/FaceSouth", "Cross = SDL-0/FaceNorth"))
+                ini.write_text(generated.replace("Cross = SDL-0/FaceSouth", "Cross = SDL-0/FaceNorth")
+                               .replace("ConfirmShutdown = false", "ConfirmShutdown = true"))
             subprocess.run(injected.command, env=dict(injected.environment), capture_output=True,
                            text=True, timeout=30, check=True)
             ini_text = ini.read_text()
             self.assertIn("Cross = SDL-0/FaceNorth", ini_text)
             self.assertIn("ShutdownVM = SDL-0/Back & SDL-0/Start", ini_text)
+            self.assertIn("ConfirmShutdown = true", ini_text)
+            self.assertEqual(card.read_bytes(), b"existing test card")
 
     def test_xemu_generator_writes_only_isolated_desktop_configuration(self) -> None:
         project = Path(__file__).resolve().parents[1]

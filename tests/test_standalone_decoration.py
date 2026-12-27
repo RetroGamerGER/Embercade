@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from embercade.backend import backend_command
 from embercade.launcher import LaunchPlan, run_launch
-from embercade.decoration_window import GamescopeWindows, configure_layer
+from embercade.decoration_window import GamescopeWindows, configure_layer, paint_decoration
 from embercade.drm_output import active_output_size, gamescope_drm_nodes, gamescope_device_hint, decoration_drm_nodes, single_output, Resources, Crtc, U32
 from embercade.standalone_decoration import (
     Decoration, belongs_to_launch, decoration_backend,
@@ -105,6 +105,58 @@ class StandaloneDecorationTests(unittest.TestCase):
             self.assertEqual(protected_ratio(system, {'tv_mode': '1'}), 16/9)
             self.assertIsNone(protected_ratio(system, {'dolphin_aspect_ratio': '3'}))
             self.assertIsNone(protected_ratio(system, {'dolphin_aspect_ratio': 'unknown'}))
+
+    def test_narrow_output_preserves_both_outer_and_inner_edges_and_leaves_game_clear(self):
+        import cairo
+
+        # A marker on each side of both panels makes a cropped inner edge
+        # obvious. The opaque middle must never cover the emulated display.
+        original = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1920, 1080)
+        brush = cairo.Context(original)
+        brush.set_source_rgb(1, 0, 0)
+        brush.paint()
+        brush.set_source_rgb(0, 1, 0)
+        for x in (210, 1680):
+            brush.rectangle(x, 0, 30, 1080)
+        brush.fill()
+        for width, height in ((1280, 800), (2560, 1600), (1920, 1080), (3840, 2160)):
+            for ratio in (4/3, 3/2, 16/9):
+                with self.subTest(size=(width, height), ratio=ratio):
+                    target = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+                    ctx = cairo.Context(target)
+                    paint_decoration(ctx, self.decoration(ratio=ratio), width, height,
+                                     lambda c: c.set_source_surface(original))
+                    target.flush()
+                    pixels = target.get_data().cast('I')
+                    center = (height // 2) * width
+                    margin = max(0, int((width - height * ratio) / 2) - 1)
+                    self.assertFalse(any(pixels[center + margin:center + width - margin]))
+                    if not margin:
+                        self.assertFalse(any(pixels[center:center + width]))
+                    elif width * 9 < height * 16 or ratio == 4/3:
+                        for x in (3, width - 4):
+                            self.assertEqual(pixels[center + x], 0xffff0000)
+                        for x in (margin - 3, width - margin + 2):
+                            self.assertEqual(pixels[center + x], 0xff00ff00)
+
+    def test_narrow_output_keeps_asymmetric_panels_proportional(self):
+        import cairo
+
+        for left, right in ((250, 265), (250, 0), (0, 265), (0, 0)):
+            with self.subTest(layout=(left, right)):
+                transforms = []
+                def capture(ctx):
+                    transforms.append(ctx.get_matrix())
+                    ctx.set_source_rgba(0, 0, 0, 0)
+
+                ctx = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1280, 800))
+                paint_decoration(ctx, self.decoration(left=left, right=right), 1280, 800, capture)
+                self.assertEqual(len(transforms), bool(left) + bool(right))
+                for matrix in transforms:
+                    self.assertEqual(matrix.xx, matrix.yy)
+                    self.assertAlmostEqual(matrix.xx, 105 / max(left, right))
+                    self.assertAlmostEqual(matrix.y0 + 540 * matrix.yy, 400)
+                self.assertEqual(ctx.get_matrix(), cairo.Matrix())
 
     def test_visibility_requires_matching_fullscreen_on_exact_monitor(self):
         active = {'mapped': True, 'hidden': False, 'fullscreen': 2, 'at': [0, 0], 'size': [1920, 1080]}

@@ -97,3 +97,16 @@ artwork cache was changed. The README now records the known 16:10 limitation
 and the existing Decoration=None opt-out. Correct proportions remain OPEN;
 restored visibility is not full bezel acceptance. The Cairo dependency repair
 does not depend on changing this geometry.
+
+## 1.0.17 follow-up for narrower displays
+
+For standalone games on screens narrower than the source artwork, the
+renderer fits the left and right panels into the available side margins at
+a common scale. Each panel stays against its screen edge, centered vertically.
+This can leave space above and below the artwork. A full-width game or
+cutscene can leave no safe room for a bezel. The original PNGs, aspect
+settings and native or wider display path are unchanged.
+
+This adjustment applies to the standalone overlay. RetroArch uses its own
+viewport and overlay generator. Custom layouts and actual display scaling
+still need visual checks on the target device.

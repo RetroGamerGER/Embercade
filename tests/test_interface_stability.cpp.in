@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+// Generated probes use patched EmulationStation routines, no player files or network.
+#include <algorithm>
+#include <cassert>
+#include <cerrno>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <queue>
+#include <string>
+#include <sys/stat.h>
+#include <vector>
+#include <pugixml.hpp>
+
+using namespace std;
+namespace fs = std::filesystem;
+#define LOG(level) std::cerr
+#define _(s) string(s)
+#define WINSTRINGW(x) (x)
+
+namespace Settings {
+bool enabled = true, ignore = false;
+bool IgnoreGamelist() { return ignore; }
+bool SaveGamelistsOnExit() { return enabled; }
+bool HiddenSystemsShowGames() { return false; }
+}
+namespace Utils::FileSystem {
+using fs::exists;
+string getCanonicalPath(string p) { return p; }
+string resolveRelativePath(string p, string, bool) { return p; }
+string getParent(string) { return "."; }
+void createDirectory(string) {}
+auto getFileSize(string p) { return fs::file_size(p); }
+}
+namespace EmbercadeGamelist {
+bool refuse = false;
+int attempts = 0;
+// INSERT REVISION
+bool save(pugi::xml_document& doc, string path, string expected) {
+    ++attempts;
+    assert(revision(path) == expected);
+    return !refuse && doc.save_file(path.c_str());
+}
+}
+constexpr int GAME = 1, FOLDER = 2;
+struct SystemData;
+struct FileData {
+    SystemData* system;
+    bool changed = true;
+    SystemData* getSystem() { return system; }
+    FileData* getSourceFileData() { return this; }
+    string getPath() { return "one.rom"; }
+    int getType() { return GAME; }
+    FileData& getMetadata() { return *this; }
+    bool wasChanged() { return changed; }
+    void resetChangedFlag() { changed = false; }
+};
+struct FolderData {
+    FileData* file;
+    vector<FileData*> getFilesRecursive(int, bool, void*, bool) { return {file}; }
+};
+struct SystemData {
+    FolderData folder;
+    size_t hash = 0;
+    string loaded = EmbercadeGamelist::revision("gamelist.xml");
+    const string& getGamelistRevision() const { return loaded; }
+    void setGamelistRevision(const string& revision) { loaded = revision; }
+    bool isGameSystem() { return true; }
+    bool isCollection() { return false; }
+    bool isHidden() { return false; }
+    FolderData* getRootFolder() { return &folder; }
+    string getStartPath() { return "."; }
+    string getName() { return "fixture"; }
+    string getGamelistPath(bool) { return "gamelist.xml"; }
+    void setGamelistHash(size_t v) { hash = v; }
+};
+bool addFileDataNode(pugi::xml_node root, FileData* file, const char* tag, SystemData*) {
+    auto entry = root.append_child(tag);
+    entry.append_child("path").text().set(file->getPath().c_str());
+    entry.append_child("name").text().set("new");
+    return true;
+}
+bool recovery = false;
+void saveToGamelistRecovery(FileData*) { recovery = true; }
+void clearTemporaryGamelistRecovery(SystemData*) { recovery = false; }
+namespace ThreadedScraper {
+bool active = false;
+bool isRunning() { return active; }
+}
+struct IGuiLoadingHandler {};
+struct Window;
+template<class T> struct GuiLoading {
+    function<void()> finish;
+    GuiLoading(Window*, string, function<T(IGuiLoadingHandler*)> job, function<void(T)> done)
+        : finish([=] { done(job(nullptr)); }) {}
+};
+struct Window {
+    bool warned = false;
+    void pushGui(GuiLoading<bool>* dialog) {
+        dialog->finish();
+        delete dialog;
+    }
+    void displayNotificationMessage(string message) { warned = !message.empty(); }
+};
+// INSERT UPDATE
+void singleScrape(FileData* game, Window* window) {
+    struct { SystemData* system; } scraperParams{game->getSystem()};
+    // INSERT SAVE
+}
+
+struct HttpReq {
+    enum Status {REQ_400_BADREQUEST = 400, REQ_404_NOTFOUND = 404, REQ_429_TOOMANYREQUESTS = 429,
+                 REQ_430_TOOMANYSCRAPS = 430, REQ_430_TOOMANYFAILURES = 431};
+    static string urlEncode(string s) { return s; }
+};
+struct ScraperHttpRequest {
+    // INSERT NORMAL
+};
+struct ArcadeDB : ScraperHttpRequest {
+    // INSERT ARCADE
+};
+// INSERT LIMIT
+struct ScreenScraperRequest {
+    string url;
+    template<class Q> ScreenScraperRequest(Q&, int, string path, string): url(path) {}
+};
+void checkSystems() {
+    queue<unique_ptr<ScreenScraperRequest>> requests;
+    string path = "lookup";
+    int results = 0;
+    struct Game { string getFileName() { return "one.rom"; } } game;
+    struct { Game* game; } params{&game};
+    auto getPlatformName = [](int v){ return v; };
+    vector<int> platforms{11, 12, 9, 13, 9};
+    map<int, int> screenscraper_platformid_map{{11, 7}, {12, 3}, {13, 7}};
+    vector<unsigned short> p_ids;
+    // INSERT FILTERS
+    for (string expected : {"lookup&systemeid=3", "lookup&systemeid=7", "lookup"}) {
+        assert(!requests.empty() && requests.front()->url == expected);
+        requests.pop();
+    }
+    assert(requests.empty());
+}
+
+namespace Renderer {
+int getScreenWidth() { return 1280; }
+int getScreenHeight() { return 800; }
+}
+#define HORIZONTAL_PADDING_PX (Renderer::getScreenWidth() * 0.01)
+namespace Math { using std::max; }
+template<class T> struct Vec {
+    T a, b;
+    Vec(T x = 0, T y = 0): a(x), b(y) {}
+    T x() const { return a; }
+    T y() const { return b; }
+    Vec operator+(Vec r) const { return {a+r.a, b+r.b}; }
+    Vec& operator+=(Vec r) { return *this = *this + r; }
+};
+using Vector2i = Vec<int>;
+struct Input { string key; int value = 1; };
+struct InputConfig { bool isMappedLike(string k, Input i) { return k == i.key; } };
+struct Button {
+    Vec<float> size;
+    int hits = 0;
+    bool input(InputConfig*, Input key) {
+        if (key.key != "ok" || !key.value) return false;
+        ++hits; return true;
+    }
+    auto getSize() { return size; }
+    void setSize(float w, float h) { size = {w,h}; }
+    string getText() { return "long button"; }
+    void setText(string, string, bool) { setSize(1100, 60); }
+    string wrapText(string label, float) { return label; }
+};
+struct ComponentGrid {
+    struct GridEntry { shared_ptr<Button> component; bool canFocus; };
+    map<pair<int,int>, GridEntry> cells;
+    Vector2i mGridSize, mCursor;
+    Vec<float> size;
+    function<bool(InputConfig*, Input)> mUnhandledInputCallback;
+    ComponentGrid(int, Vector2i dim): mGridSize(dim) {}
+    void onCursorMoved(Vector2i, Vector2i) {}
+    void setEntry(shared_ptr<Button> b, Vector2i p, bool enabled, bool) {
+        cells[{p.a,p.b}] = {b, enabled};
+    }
+    GridEntry* getCellAt(Vector2i p) {
+        auto i = cells.find({p.a,p.b});
+        return i == cells.end() ? nullptr : &i->second;
+    }
+    void setSize(float w, float h) { size = {w,h}; }
+    auto getSize() { return size; }
+    bool input(InputConfig*, Input);
+    bool moveCursor(Vector2i);
+};
+// INSERT MOVE
+// INSERT INPUT
+auto makeButtonGrid(int window, vector<shared_ptr<Button>>& buttons) {
+    auto grid = make_shared<ComponentGrid>(window, Vector2i(buttons.size(),1));
+    float total = 0;
+    for (int i = 0; i < int(buttons.size()); ++i) {
+        total += buttons[i]->size.a + 6.67f;
+        grid->setEntry(buttons[i], {i,0}, true, false);
+    }
+    grid->setSize(total, 40);
+    return grid;
+}
+void dialog(float length, bool stacked) {
+    float width = 768;
+    int mWindow = 0;
+    struct { struct { Button* font; } Text; } menu;
+    auto theme = &menu;
+    Button font;
+    menu.Text.font = &font;
+    vector<shared_ptr<Button>> mButtons;
+    for (int j = 0; j < 3; ++j) mButtons.push_back(make_shared<Button>(Button{{length,30}}));
+    shared_ptr<ComponentGrid> mButtonGrid;
+    // INSERT DIALOG
+    assert(width <= available && mButtonGrid->mGridSize.y() == (stacked ? 3 : 1));
+    InputConfig config;
+    Input next{stacked ? "down" : "right"}, prev{stacked ? "up" : "left"};
+    assert(!mButtonGrid->input(&config, {next.key, 0}));
+    for (int j = 0; j < 3; ++j) {
+        assert(mButtonGrid->input(&config, {"ok"}) && mButtons[j]->hits == 1);
+        assert(mButtonGrid->input(&config, next) == (j < 2));
+    }
+    assert(mButtonGrid->input(&config, prev));
+    assert(mButtonGrid->input(&config, {"ok"}) && mButtons[1]->hits == 2);
+}
+
+int main(int argc, char** argv) {
+    string scenario = argv[1];
+    if (scenario == "buttons") {
+        dialog(110, false); dialog(400, false); dialog(405, true); dialog(1500, true);
+    } else if (scenario == "arcade") {
+        assert(ArcadeDB().isNoMatch(HttpReq::REQ_400_BADREQUEST));
+        assert(!ScraperHttpRequest().isNoMatch(HttpReq::REQ_400_BADREQUEST));
+        assert(ArcadeDB().isNoMatch(HttpReq::REQ_404_NOTFOUND));
+        assert(!ArcadeDB().isNoMatch(HttpReq::REQ_429_TOOMANYREQUESTS));
+    } else if (scenario == "limits") {
+        assert(scrapeLimitMessage(429,true).find("Request limit") != string::npos);
+        assert(scrapeLimitMessage(429,false).empty());
+        assert(scrapeLimitMessage(430,true).find("Daily") != string::npos);
+        assert(scrapeLimitMessage(431,false).find("failed searches") != string::npos);
+        assert(scrapeLimitMessage(404,true).empty());
+    } else if (scenario == "systems") {
+        checkSystems();
+    } else {
+        const string original = scenario == "corrupt" ? "<bad" :
+            "<gameList><game><path>one.rom</path><name>old</name></game>"
+            "<game><path>other.rom</path><name>untouched</name></game></gameList>";
+        ofstream("gamelist.xml") << original;
+        Window window;
+        SystemData system;
+        FileData game{&system};
+        system.folder.file = &game;
+        EmbercadeGamelist::refuse = scenario == "refused";
+        Settings::enabled = scenario != "disabled";
+        Settings::ignore = scenario == "ignore";
+        ThreadedScraper::active = scenario == "batch";
+        if (scenario == "replaced") {
+            string external = original;
+            external.replace(external.find("old"), 3, "NAS");
+            ofstream("other.xml") << external;
+            fs::rename("other.xml", "gamelist.xml");
+        }
+        if (scenario == "removed")
+            fs::remove("gamelist.xml");
+        singleScrape(&game, &window);
+        if (scenario == "saved") {
+            assert(!window.warned && !game.changed && !recovery);
+            assert(system.hash == fs::file_size("gamelist.xml"));
+            pugi::xml_document doc;
+            assert(doc.load_file("gamelist.xml"));
+            const auto games = doc.child("gameList");
+            assert(string(games.first_child().child_value("name")) == "untouched");
+            assert(string(games.last_child().child_value("name")) == "new");
+            assert(updateGamelist(&system) && EmbercadeGamelist::attempts == 1);
+            game.changed = true;
+            singleScrape(&game, &window);
+            assert(!window.warned && !game.changed && EmbercadeGamelist::attempts == 2);
+        } else if (scenario == "removed" || scenario == "replaced") {
+            assert(game.changed && recovery && window.warned);
+            assert(!updateGamelist(&system) && EmbercadeGamelist::attempts == 0);
+            if (scenario == "removed")
+                assert(!fs::exists("gamelist.xml"));
+            else {
+                ifstream input("gamelist.xml");
+                assert(string(istreambuf_iterator<char>(input), {}).find("NAS") != string::npos);
+            }
+        } else {
+            ifstream input("gamelist.xml");
+            assert(string(istreambuf_iterator<char>(input), {}) == original);
+            bool enabled = Settings::enabled && !Settings::ignore;
+            assert(game.changed && recovery == enabled && window.warned == (enabled && !ThreadedScraper::active));
+            assert(EmbercadeGamelist::attempts == (scenario == "refused" ? 1 : 0));
+        }
+    }
+}

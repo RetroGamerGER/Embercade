@@ -165,7 +165,7 @@ from unittest.mock import AsyncMock, patch
 from batocera_launch import BatoceraException, Emulator
 from batocera_launch.emulators.xenia_canary import XeniaCanary
 assert Emulator._load_class('xenia-canary') is XeniaCanary
-session = SimpleNamespace(rom=Path(sys.argv[1]), config_dir=Path(sys.argv[2]))
+session = SimpleNamespace(rom=Path(sys.argv[1]), config_dir=Path(sys.argv[2]), controllers=[])
 with patch('batocera_launch.emulators.xenia_canary.get_vulkan_info', AsyncMock(return_value=object())):
     command = asyncio.run(XeniaCanary.configure(session))
     print(json.dumps(list(map(str, command.args))))

@@ -1,0 +1,94 @@
+Match Dolphin pad profiles by device index and remap shared bindings.
+Adapted for Batocera 44 from batocera-linux/batocera.linux commit
+8cc6cc5690bd8c9307ed56910e70bd414a9e392f (Dolphin pad profiles).
+
+--- a/python-src/batocera-launch-dolphin/batocera_launch_dolphin/controllers.py
++++ b/python-src/batocera-launch-dolphin/batocera_launch_dolphin/controllers.py
+@@ -637,7 +637,7 @@
+             f.write(f'Device = evdev/{nsamepad!s}/{pad.real_name.strip()}\n')
+ 
+             if emulator.config.get_bool('use_pad_profiles'):
+-                if not _generate_controller_config_any_from_profiles(f, pad, emulator, extra_options or {}):
++                if not _generate_controller_config_any_from_profiles(f, pad, nsamepad, emulator, extra_options or {}):
+                     _generate_controller_config_any_auto(
+                         f,
+                         pad,
+@@ -824,7 +824,7 @@
+ 
+ 
+ def _generate_controller_config_any_from_profiles(
+-    f: SupportsWrite[str], pad: Controller, emulator: Emulator, extra_options: Mapping[str, str], /
++    f: SupportsWrite[str], pad: Controller, nsamepad: int, emulator: Emulator, extra_options: Mapping[str, str], /
+ ) -> bool:
+     glob_path: Path | None = None
+     if emulator.system == 'gamecube':
+@@ -835,33 +835,45 @@
+     if glob_path is None:
+         return False
+ 
+-    for profile_file in glob_path.glob('*.ini'):
++    pad_name = pad.real_name.strip()
++    selected: tuple[int, CaseSensitiveConfigParser] | None = None
++    # Dolphin numbers devices with the same name separately, starting at zero.
++    # A single profile can still serve all pads unless a more specific one exists.
++    for profile_file in sorted(glob_path.glob('*.ini')):
+         try:
+-            _logger.debug('Looking profile : %s', profile_file)
+-            profile_config = CaseSensitiveConfigParser(interpolation=None)
+-            profile_config.read(profile_file)
+-            profile_device = profile_config.get('Profile', 'Device')
+-            _logger.debug('Profile device : %s', profile_device)
+-
+-            device_vals = re.match('^([^/]*)/[0-9]*/(.*)$', profile_device)
+-            if (
+-                device_vals is not None
+-                and device_vals.group(1) == 'evdev'
+-                and device_vals.group(2).strip() == pad.real_name.strip()
+-            ):
+-                _logger.debug('Eligible profile device found')
+-                # Profiles don't store Source, so without it Dolphin leaves Wiimotes 2-4 at None
+-                for key, val in extra_options.items():
+-                    if not profile_config.has_option('Profile', key):
+-                        f.write(f'{key} = {val}\n')
+-                for key, val in profile_config.items('Profile'):
+-                    if key != 'Device':
+-                        f.write(f'{key} = {val}\n')
+-                return True
++            profile = CaseSensitiveConfigParser(interpolation=None)
++            profile.read(profile_file)
++            device = re.fullmatch(r'evdev/([0-9]+)/(.+)', profile.get('Profile', 'Device'))
++            if device is None or device[2].strip() != pad_name:
++                continue
++            index = int(device[1])
+         except Exception:
+             _logger.exception('profile %s : FAILED', profile_file)
+-
+-    return False
++            continue
++
++        if index == nsamepad:
++            selected = (index, profile)
++            break
++        if selected is None:
++            selected = (index, profile)
++
++    if selected is None:
++        return False
++
++    index, profile = selected
++    # Profiles often omit Source, which enables additional emulated Wiimotes.
++    for key, val in extra_options.items():
++        if not profile.has_option('Profile', key):
++            f.write(f'{key} = {val}\n')
++    for key, val in profile.items('Profile'):
++        if key == 'Device':
++            continue
++        if index != nsamepad:
++            # Rebind only this device and its motion sensor, never a similarly named pad.
++            for suffix in (':', ' Motion Sensors:'):
++                val = val.replace(f'evdev/{index}/{pad_name}{suffix}', f'evdev/{nsamepad}/{pad_name}{suffix}')
++        f.write(f'{key} = {val}\n')
++    return True
+ 
+ 
+ def _write_key(

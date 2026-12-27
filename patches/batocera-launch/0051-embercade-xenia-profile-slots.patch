@@ -1,0 +1,41 @@
+--- a/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
++++ b/python-src/batocera-launch/batocera_launch/emulators/xenia_edge.py
+@@ -19,6 +19,12 @@
+ 
+ _XENIA_EDGE_BIN: Final = Path('/usr/bin/xenia-edge/xenia_edge')
+ _XBOX360_SAVES: Final = SAVES / 'xbox360'
++
++
++def xbox360_profile_args(controller_count: int) -> list[str]:
++    """Suppress automatic sign-in on unused slots for this launch only."""
++    # Keep player one for keyboard play. Never clear the saved profile IDs.
++    return [f'--logged_profile_slot_{slot}_xuid=' for slot in range(max(1, controller_count), 4)]
+ 
+ 
+ def xbox360_target(rom: Path) -> Path:
+@@ -212,6 +218,7 @@
+             f'--cache_root={cache_root}',
+         ]
+         if not configure_emulator(rom):
++            args.extend(xbox360_profile_args(len(self.controllers)))
+             args.append(rom)
+ 
+         return Command(
+--- a/python-src/batocera-launch/batocera_launch/emulators/xenia_canary.py
++++ b/python-src/batocera-launch/batocera_launch/emulators/xenia_canary.py
+@@ -11,7 +11,7 @@
+ from batocera_launch.paths import configure_emulator
+ from batocera_launch.profile_files import check_profile
+ 
+-from .xenia_edge import xbox360_target
++from .xenia_edge import xbox360_profile_args, xbox360_target
+ 
+ 
+ @cached_dataclass
+@@ -58,5 +58,6 @@
+             '--gpu=vulkan', '--hid=sdl', '--guide_button=false', '--discord=false',
+         ]
+         if not configure_emulator(self.rom):
++            args.extend(xbox360_profile_args(len(self.controllers)))
+             args.extend(('--fullscreen=true', xbox360_target(self.rom)))
+         return Command(args, env={'SDL_JOYSTICK_HIDAPI': '0', 'XDG_DATA_HOME': CONFIGS})

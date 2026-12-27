@@ -1,5 +1,22 @@
 # Embercade Project State
 
+## Stability and controller comfort in 1.0.17
+
+- Dolphin can distinguish profiles for identical evdev gamepads. Xenia Edge
+  and Linux Canary sign in only the active controller slots, keeping player
+  one available for keyboard play. Existing Xbox 360 saves stay shared.
+- PCSX2 keeps the user's shutdown confirmation choice. The native
+  `ShutdownVM` action lets the installed emulator handle memory card activity.
+  Embercade neither determines when a write ends nor patches the host binary.
+- The game menu saves an accepted single scrape promptly when list saving
+  is enabled. A changed list on a second PC blocks a stale write. See
+  [scraper behavior](SCREENSCRAPER.md#metadata-and-media-writes).
+- Message boxes keep short actions in a row. Long choices stack when the
+  row would overflow. Use the D-pad to select and the usual buttons to
+  confirm or go back. No extra menu or configuration step is required.
+- [Standalone bezels](LAPTOP_STANDALONE_BEZELS.md) fit narrower displays
+  using the existing artwork. The RetroBat collection remains unchanged.
+
 ## Amiga 1200 and CD32 decorations in 1.0.16
 
 The prepared RetroBat collection again includes both original system frames

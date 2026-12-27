@@ -83,6 +83,13 @@ The RetroBat `default_unglazed` set once again includes the original Amiga 1200
 and Amiga CD32 bezels. Existing decoration choices still apply, including the
 older `consoles` setting.
 
+## 1.0.17 — stability and controller comfort
+
+Improve multiplayer controller profiles, preserve PCSX2 shutdown choices,
+save single scrapes promptly and handle service limits. Keep long dialog
+choices reachable with the D-pad and fit existing standalone bezels to
+narrower screens. See [project state](docs/PROJECT_STATE.md).
+
 ### Other ideas for later review — stability first
 
 1. **Check free space before a batch.** Include space for downloads,
